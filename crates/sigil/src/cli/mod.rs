@@ -36,6 +36,8 @@ macro_rules! commands {
 commands! {
     Panel,
     Version,
+    Add in add,
+    Show in show,
 }
 
 /// Run the capture panel. Everything after `panel` goes to Rune (--snap, --tree, --script; --help lists them).
