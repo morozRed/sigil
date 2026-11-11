@@ -1,1 +1,11 @@
+//! Hooks are YAML files under `hooks/`. Each run writes one record under `state/runs/`.
 
+pub mod hook;
+pub mod runlog;
+pub mod runner;
+pub mod schedule;
+
+pub use hook::{Action, Hook, Hooks, LoadError, MissedPolicy, Trigger};
+pub use runlog::{Claim, FiredBy, RunId, RunLog, RunOutcome, RunRecord, SlotKey};
+pub use runner::{Ran, StepError};
+pub use schedule::{Schedule, Slot, WeekdaySet};

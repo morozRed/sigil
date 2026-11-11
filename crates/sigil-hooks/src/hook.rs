@@ -1,0 +1,310 @@
+use std::fmt;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use sigil_core::{AgentId, HookId, NoteKind};
+
+use crate::schedule::Schedule;
+
+/// One `hooks/<id>.yaml` file, parsed. The id is the file name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hook {
+    pub id: HookId,
+    pub title: String,
+    pub enabled: bool,
+    pub trigger: Trigger,
+    pub steps: Vec<Action>,
+    pub missed: MissedPolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HookFile {
+    title: String,
+    #[serde(default = "enabled")]
+    enabled: bool,
+    trigger: Trigger,
+    steps: Steps,
+    #[serde(default)]
+    missed: MissedPolicy,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<Action>")]
+struct Steps(Vec<Action>);
+
+impl TryFrom<Vec<Action>> for Steps {
+    type Error = &'static str;
+
+    fn try_from(steps: Vec<Action>) -> Result<Steps, &'static str> {
+        match steps.is_empty() {
+            true => Err("steps is empty, so the hook does nothing"),
+            false => Ok(Steps(steps)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    Schedule(Schedule),
+    Manual,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    RunAgent {
+        agent: AgentId,
+        prompt: PromptRef,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+        #[serde(default = "agent_timeout", with = "duration")]
+        timeout: Duration,
+    },
+    SaveNote {
+        path: PathTemplate,
+        #[serde(default = "hook_output")]
+        kind: NoteKind,
+        #[serde(default)]
+        template: Template,
+    },
+    Notify {
+        title: Template,
+        #[serde(default)]
+        link: Option<String>,
+    },
+}
+
+fn agent_timeout() -> Duration {
+    Duration::from_secs(10 * 60)
+}
+
+fn hook_output() -> NoteKind {
+    NoteKind::HookOutput
+}
+
+/// What a scheduled hook does about a slot it missed, such as one that passed while the Mac slept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissedPolicy {
+    CatchUpWithin(#[serde(with = "duration")] Duration),
+    Skip,
+}
+
+impl Default for MissedPolicy {
+    fn default() -> MissedPolicy {
+        MissedPolicy::CatchUpWithin(Duration::from_secs(2 * 60 * 60))
+    }
+}
+
+/// Text with `{{name}}` variables, expanded when a step runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct Template(String);
+
+impl Template {
+    pub fn new(text: impl Into<String>) -> Template {
+        Template(text.into())
+    }
+
+    /// Fails with the first variable that `lookup` does not know, or with an unclosed `{{`.
+    pub fn expand(&self, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+        let mut out = String::with_capacity(self.0.len());
+        let mut rest = self.0.as_str();
+        while let Some(open) = rest.find("{{") {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 2..];
+            let close = after.find("}}").ok_or_else(|| {
+                format!(
+                    "{{{{ at byte {} is never closed",
+                    self.0.len() - rest.len() + open
+                )
+            })?;
+            let name = after[..close].trim();
+            out.push_str(&lookup(name).ok_or_else(|| format!("unknown variable {{{{{name}}}}}"))?);
+            rest = &after[close + 2..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+}
+
+/// A note path under the notes folder: relative, with no `..`, ending in `.md`. Variables expand
+/// to dates, times and ids, so the expanded path keeps those properties.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct PathTemplate(Template);
+
+impl PathTemplate {
+    pub fn template(&self) -> &Template {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PathTemplate {
+    type Error = String;
+
+    fn try_from(path: String) -> Result<PathTemplate, String> {
+        if !path.ends_with(".md") {
+            return Err(format!("note path {path:?} does not end in .md"));
+        }
+        inside(&path).map_err(|why| format!("note path {path:?} {why}"))?;
+        Ok(PathTemplate(Template(path)))
+    }
+}
+
+/// A prompt file under `prompts/`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct PromptRef(PathBuf);
+
+impl PromptRef {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PromptRef {
+    type Error = String;
+
+    fn try_from(path: String) -> Result<PromptRef, String> {
+        inside(&path).map_err(|why| format!("prompt {path:?} {why}"))?;
+        Ok(PromptRef(path.into()))
+    }
+}
+
+fn inside(path: &str) -> Result<(), &'static str> {
+    let normal = |c: Component| matches!(c, Component::Normal(_) | Component::CurDir);
+    match Path::new(path) {
+        p if p.as_os_str().is_empty() => Err("is empty"),
+        p if !p.components().all(normal) => Err("must be relative, with no .."),
+        _ => Ok(()),
+    }
+}
+
+/// Durations read as `90s`, `2h 30m` or ISO 8601 `PT2H30M`, and are written in the short form.
+pub(crate) mod duration {
+    use std::time::Duration;
+
+    use jiff::SignedDuration;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let signed: SignedDuration = text
+            .parse()
+            .map_err(|e| serde::de::Error::custom(format!("{text:?} is not a duration: {e}")))?;
+        Duration::try_from(signed)
+            .map_err(|_| serde::de::Error::custom(format!("{text:?} is negative")))
+    }
+
+    pub fn serialize<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+        let signed = SignedDuration::try_from(*duration).map_err(serde::ser::Error::custom)?;
+        serializer.collect_str(&format_args!("{signed:#}"))
+    }
+}
+
+/// A hook file that did not load. It names the file, and the YAML error names the line.
+#[derive(Debug)]
+pub struct LoadError {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.reason)
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// Every hook in the folder, sorted by id. A file that does not load is reported and does not
+/// hide the others. A missing folder holds no hooks.
+#[derive(Debug, Default)]
+pub struct Hooks {
+    pub hooks: Vec<Hook>,
+    pub errors: Vec<LoadError>,
+}
+
+impl Hooks {
+    pub fn load(dir: &Path) -> Hooks {
+        let mut found = Hooks::default();
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return found,
+            Err(e) => {
+                found.errors.push(LoadError {
+                    path: dir.to_owned(),
+                    reason: e.to_string(),
+                });
+                return found;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || path.extension().is_none_or(|e| e != "yaml") {
+                continue;
+            }
+            match load(&path) {
+                Ok(hook) => found.hooks.push(hook),
+                Err(error) => found.errors.push(error),
+            }
+        }
+        found.hooks.sort_by(|a, b| a.id.cmp(&b.id));
+        found.errors.sort_by(|a, b| a.path.cmp(&b.path));
+        found
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Hook> {
+        self.hooks.iter().find(|hook| hook.id.as_str() == id)
+    }
+
+    /// The load error of `hooks/<id>.yaml`, when that file is the one that failed.
+    pub fn error_for(&self, id: &str) -> Option<&LoadError> {
+        self.errors
+            .iter()
+            .find(|error| error.path.file_stem().is_some_and(|stem| stem == id))
+    }
+}
+
+pub fn load(path: &Path) -> Result<Hook, LoadError> {
+    let error = |reason: String| LoadError {
+        path: path.to_owned(),
+        reason,
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let id: HookId = stem
+        .parse()
+        .map_err(|e| error(format!("the file name {e}")))?;
+    let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    parse(id, &text).map_err(error)
+}
+
+/// Enums read as one-key maps, such as `trigger: {schedule: ...}`, not as YAML `!tags`.
+pub fn parse(id: HookId, text: &str) -> Result<Hook, String> {
+    let yaml = serde_yaml_ng::Deserializer::from_str(text);
+    let file: HookFile = serde_yaml_ng::with::singleton_map_recursive::deserialize(yaml)
+        .map_err(|e| e.to_string())?;
+    Ok(Hook {
+        id,
+        title: file.title,
+        enabled: file.enabled,
+        trigger: file.trigger,
+        steps: file.steps.0,
+        missed: file.missed,
+    })
+}
+
+#[cfg(test)]
+#[path = "hook_tests.rs"]
+mod tests;
