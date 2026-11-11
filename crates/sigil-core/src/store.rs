@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::frontmatter::{self, Parsed};
 use crate::note::{Draft, Note, NoteId};
 use crate::paths::Paths;
-use crate::writer::{Mode, create_dir_durable, sync_dir, write_atomic};
+use crate::writer::{Mode, create_dir_durable, remove_file, sync_dir, write_atomic};
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -142,7 +142,7 @@ impl Store {
 
     fn remove_draft(&self) -> Result<()> {
         let path = self.paths.draft();
-        match std::fs::remove_file(&path) {
+        match remove_file(&path) {
             Ok(()) => sync_dir(&self.paths.state),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(Error::io(path)(e)),

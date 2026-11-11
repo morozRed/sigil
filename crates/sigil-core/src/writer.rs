@@ -32,7 +32,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Mode) -> Result<()> {
             .open(&temp)
             .map_err(Error::io(dir))?;
         file.write_all(bytes).map_err(Error::io(&temp))?;
-        fsync(&file).map_err(Error::io(&temp))?;
+        fsync(&file, &temp).map_err(Error::io(&temp))?;
         drop(file);
         rename(&temp, path, mode).map_err(Error::io(path))
     })();
@@ -49,7 +49,7 @@ pub fn create_dir_durable(dir: &Path) -> Result<()> {
     }
     let parent = dir.parent().expect("the root folder exists");
     create_dir_durable(parent)?;
-    match fs::create_dir(dir) {
+    match seam("mkdir", dir, || fs::create_dir(dir)) {
         Ok(()) => sync_dir(parent),
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(Error::io(dir)(e)),
@@ -58,25 +58,39 @@ pub fn create_dir_durable(dir: &Path) -> Result<()> {
 
 pub fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
-        .and_then(|folder| fsync(&folder))
+        .and_then(|folder| fsync(&folder, dir))
         .map_err(Error::io(dir))
 }
 
 /// Not `File::sync_all`: on macOS std makes that `F_FULLFSYNC`, whose p95 of about 20 ms
 /// (spike A2) breaks the commit budget, while `fsync` measured p95 0.5 ms.
-fn fsync(file: &File) -> io::Result<()> {
-    // SAFETY: the descriptor is open for as long as `file` is borrowed.
-    match unsafe { libc::fsync(file.as_raw_fd()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
+fn fsync(file: &File, path: &Path) -> io::Result<()> {
+    seam("fsync", path, || {
+        // SAFETY: the descriptor is open for as long as `file` is borrowed.
+        match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    })
 }
 
 fn rename(from: &Path, to: &Path, mode: Mode) -> io::Result<()> {
     match mode {
-        Mode::Replace => fs::rename(from, to),
-        Mode::CreateNew => rename_exclusive(from, to),
+        Mode::Replace => seam("rename", to, || fs::rename(from, to)),
+        Mode::CreateNew => seam("renamex_np", to, || rename_exclusive(from, to)),
     }
+}
+
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    seam("unlink", path, || fs::remove_file(path))
+}
+
+#[cfg(test)]
+use crate::fault::seam;
+
+#[cfg(not(test))]
+fn seam(_: &str, _: &Path, run: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    run()
 }
 
 #[cfg(target_os = "macos")]

@@ -1,5 +1,9 @@
 pub mod config;
+#[cfg(test)]
+mod crash_tests;
 mod error;
+#[cfg(test)]
+mod fault;
 pub mod frontmatter;
 pub mod note;
 pub mod paths;
