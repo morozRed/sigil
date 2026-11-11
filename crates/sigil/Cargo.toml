@@ -1,0 +1,20 @@
+[package]
+name = "sigil"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+rune-mac.workspace = true
+sigil-core = { path = "../sigil-core" }
+sigil-index = { path = "../sigil-index" }
+sigil-hooks = { path = "../sigil-hooks" }
+sigil-acp = { path = "../sigil-acp" }
+sigil-agents = { path = "../sigil-agents" }
+sigil-mac = { path = "../sigil-mac" }
+
+[dev-dependencies]
+serde_json.workspace = true
