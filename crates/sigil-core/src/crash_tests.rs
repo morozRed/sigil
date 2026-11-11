@@ -4,7 +4,7 @@
 //! - I1. Text the user typed is never lost.
 //! - I2. Text from a commit that returned success never comes back as a draft.
 //! - I3. One logical submission makes at most one note file.
-//! - I4. A success is reported only after the note and its folder are durable.
+//! - I4. A success is reported only after the note and every folder it made are durable.
 //! - I5. The note's `created` and file-name stamp are commit time.
 //!
 //! Run it with `cargo test -p sigil-core crash_tests -- --nocapture`.
@@ -32,6 +32,8 @@ enum Step {
     Again,
     /// The last autosave fires again late, with the draft as it was when it was scheduled.
     Stale,
+    /// The run's autosave number `n` fires again late.
+    Late(usize),
 }
 
 use Step::*;
@@ -126,7 +128,7 @@ struct Panel {
     live_no: usize,
     drafts: usize,
     submitted: Option<Draft>,
-    autosaved: Option<Draft>,
+    autosaves: Vec<Draft>,
     /// Each text's draft and its place in typing order.
     owner: HashMap<String, (usize, usize)>,
     entered: HashMap<String, Timestamp>,
@@ -139,7 +141,7 @@ impl Panel {
             live_no: 0,
             drafts: 1,
             submitted: None,
-            autosaved: None,
+            autosaves: Vec::new(),
             owner: HashMap::new(),
             entered: HashMap::new(),
         }
@@ -154,7 +156,7 @@ impl Panel {
                 self.owner.insert(text.into(), (self.live_no, typed));
                 if let Type(_) = step {
                     handle.save_draft(self.live.clone());
-                    self.autosaved = Some(self.live.clone());
+                    self.autosaves.push(self.live.clone());
                 }
             }
             Enter if self.live.text.is_empty() => {}
@@ -174,10 +176,11 @@ impl Panel {
                 }
             }
             Stale => {
-                if let Some(draft) = &self.autosaved {
+                if let Some(draft) = self.autosaves.last() {
                     handle.save_draft(draft.clone());
                 }
             }
+            Late(n) => handle.save_draft(self.autosaves[n].clone()),
         }
     }
 
@@ -226,9 +229,20 @@ fn run(scenario: &Scenario, plan: &Plan) -> Run {
     let violations = Arc::new(Mutex::new(Vec::new()));
     let reports = Arc::new(Mutex::new(Vec::new()));
     let committed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let save_failed = Arc::new(Mutex::new(false));
     let store = Store::new(paths.clone());
+    let spawn = |store: &Store| {
+        spawn(
+            store,
+            &disk,
+            &reports,
+            &violations,
+            &committed,
+            &save_failed,
+        )
+    };
 
-    let handle = spawn(&store, &disk, &reports, &violations, &committed);
+    let handle = spawn(&store);
     let mut panel = Panel::new();
     let mut ends = Vec::new();
     for (i, &step) in scenario.steps.iter().enumerate() {
@@ -256,6 +270,9 @@ fn run(scenario: &Scenario, plan: &Plan) -> Run {
     }
     drop(handle);
     let ops = disk.ops();
+    // With no crash and no failed save, every autosave the store took must survive, including
+    // one it dropped without writing.
+    let strict = !disk.dead() && !*save_failed.lock().expect("save_failed");
 
     disk.restart();
     let restored = match store.load_draft() {
@@ -288,7 +305,7 @@ fn run(scenario: &Scenario, plan: &Plan) -> Run {
             .entered
             .entry(draft.text.clone())
             .or_insert_with(Timestamp::now);
-        let handle = spawn(&store, &disk, &reports, &violations, &committed);
+        let handle = spawn(&store);
         handle.commit(draft.clone());
         handle.flush();
         drop(handle);
@@ -311,7 +328,7 @@ fn run(scenario: &Scenario, plan: &Plan) -> Run {
         .expect("writers are gone")
         .into_inner()
         .expect("violations");
-    check_notes(&store, &panel, &log, &mut violations);
+    check_notes(&store, &panel, &log, strict, &mut violations);
     Run {
         ops,
         log,
@@ -326,12 +343,14 @@ fn spawn(
     reports: &Arc<Mutex<Vec<Report>>>,
     violations: &Arc<Mutex<Vec<(&'static str, String)>>>,
     committed: &Arc<Mutex<Vec<String>>>,
+    save_failed: &Arc<Mutex<bool>>,
 ) -> StoreHandle {
-    let (disk, reports, violations, committed) = (
+    let (disk, reports, violations, committed, save_failed) = (
         Arc::clone(disk),
         Arc::clone(reports),
         Arc::clone(violations),
         Arc::clone(committed),
+        Arc::clone(save_failed),
     );
     let store_for_reads = store.clone();
     StoreHandle::spawn(store.clone(), move |written| {
@@ -354,6 +373,10 @@ fn spawn(
                 Commit::Draft(draft) => Report::Failed(draft),
                 Commit::Note(_) => return,
             },
+            Written::DraftFailed(_) => {
+                *save_failed.lock().expect("save_failed") = true;
+                return;
+            }
             _ => return,
         };
         reports.lock().expect("reports").push(report);
@@ -361,8 +384,26 @@ fn spawn(
     .expect("spawn")
 }
 
-/// I4: the last rename that put the note at `path` is followed by a folder fsync that worked.
+/// I4: the last rename that put the note at `path` is followed by a folder fsync that worked,
+/// and every folder on its path that was made is followed by an fsync of its parent that worked.
 fn durable(log: &[Entry], path: &Path) -> Option<String> {
+    let synced_after = |at: usize, dir: &Path| {
+        log[at..]
+            .iter()
+            .any(|e| e.ok && e.op == "fsync" && e.path == dir)
+    };
+    for (at, made) in log.iter().enumerate() {
+        if made.ok && made.op == "mkdir" && path.starts_with(&made.path) {
+            let parent = made.path.parent().expect("a made folder has a parent");
+            if !synced_after(at, parent) {
+                return Some(format!(
+                    "Committed {} under {}, made at log #{at} with no fsync of its parent after",
+                    path.file_name().expect("name").to_string_lossy(),
+                    made.path.file_name().expect("name").to_string_lossy()
+                ));
+            }
+        }
+    }
     let Some(placed) = log
         .iter()
         .rposition(|e| e.ok && e.op.starts_with("rename") && e.path == path)
@@ -372,11 +413,7 @@ fn durable(log: &[Entry], path: &Path) -> Option<String> {
             path.display()
         ));
     };
-    let folder = path.parent().expect("a folder");
-    if log[placed..]
-        .iter()
-        .any(|e| e.ok && e.op == "fsync" && e.path == folder)
-    {
+    if synced_after(placed, path.parent().expect("a folder")) {
         return None;
     }
     Some(format!(
@@ -397,6 +434,7 @@ fn check_notes(
     store: &Store,
     panel: &Panel,
     log: &[Entry],
+    strict: bool,
     violations: &mut Vec<(&'static str, String)>,
 ) {
     let mut notes: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
@@ -441,10 +479,18 @@ fn check_notes(
 
     // Typing order decides which text is newest, not the order writes reached the disk, so a
     // stale autosave that overwrites newer text on disk still counts as a loss.
+    let on_disk = log
+        .iter()
+        .filter(|e| e.ok)
+        .filter_map(|e| e.text.as_deref())
+        .map(body);
+    let taken = panel
+        .autosaves
+        .iter()
+        .filter(|_| strict)
+        .map(|d| d.text.as_str());
     let mut newest: BTreeMap<usize, (usize, &str)> = BTreeMap::new();
-    for entry in log.iter().filter(|e| e.ok) {
-        let Some(text) = &entry.text else { continue };
-        let text = body(text);
+    for text in on_disk.chain(taken) {
         if let Some(&(no, typed)) = panel.owner.get(text) {
             let slot = newest.entry(no).or_insert((typed, text));
             if typed >= slot.0 {
@@ -583,4 +629,92 @@ fn check(scenario: Scenario) {
     }
     println!("{out}");
     panic!("{out}");
+}
+
+#[test]
+fn a_late_autosave_after_the_next_enter() {
+    check(Scenario {
+        steps: &[Type("x1"), Enter, Key("x2"), Enter, Stale],
+        race: None,
+    });
+}
+
+#[test]
+fn the_next_drafts_autosave_while_a_commit_runs() {
+    check(Scenario {
+        steps: &[Type("y1"), Enter],
+        race: Some((1, &[Type("y2")])),
+    });
+}
+
+#[test]
+fn a_retry_after_the_next_drafts_autosave() {
+    check(Scenario {
+        steps: &[Type("z1"), Enter, Enter],
+        race: Some((1, &[Type("z2")])),
+    });
+}
+
+#[test]
+fn r1_a_late_autosave_after_the_next_draft_commits() {
+    check(Scenario {
+        steps: &[Type("r1"), Enter, Type("r2"), Enter, Late(0)],
+        race: None,
+    });
+}
+
+#[test]
+fn r2_a_retry_beside_the_next_drafts_autosave() {
+    check(Scenario {
+        steps: &[Type("s1"), Enter],
+        race: Some((1, &[Type("s2"), Again])),
+    });
+}
+
+#[test]
+fn r3_an_unsaved_draft_whose_commit_fails_beside_the_next_autosave() {
+    check(Scenario {
+        steps: &[Key("t1"), Enter],
+        race: Some((1, &[Type("t2")])),
+    });
+}
+
+#[test]
+fn r4_a_retry_after_a_new_folder_failed_to_sync() {
+    check(Scenario {
+        steps: &[Type("u1"), Enter, Enter],
+        race: None,
+    });
+}
+
+#[test]
+fn codex1_an_edit_after_a_commit_whose_last_state_sync_failed() {
+    check(Scenario {
+        steps: &[Type("c1"), Enter, Type("c1 c2")],
+        race: None,
+    });
+}
+
+#[test]
+fn codex4_a_stale_autosave_queued_behind_a_newer_one() {
+    check(Scenario {
+        steps: &[Type("k1")],
+        race: Some((0, &[Type("k1 k2"), Late(0)])),
+    });
+}
+
+#[test]
+fn codex3_a_repeat_enter_after_the_next_drafts_autosave() {
+    check(Scenario {
+        steps: &[Type("v1"), Enter, Type("v2"), Again],
+        race: None,
+    });
+}
+
+#[test]
+fn r1_a_late_autosave_while_the_next_draft_is_typed() {
+    check(Scenario {
+        steps: &[Type("w1"), Enter, Type("w2"), Late(0)],
+        race: None,
+    });
 }
