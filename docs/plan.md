@@ -11,7 +11,7 @@ PR ids in batch order are SG-01 scaffold and plate, SG-02 store, then SG-03 capt
 
 One box is one unit of work. Every box names the evidence that checks it. A nested box is a sub-step of the box above it. Check a box only when its evidence exists, a file, a log line, a screenshot, a test run, or a SHA. The body is a how-to. The appendices explain and record.
 
-The program runs `pstack/skills/poteto-mode/playbooks/autopilot-stack.md`. Owners build and verify every PR to green and stop. The operator lands every PR, SG-01 through SG-18, bottom-up, and any Rune bump PR too. All of them are the operator's items that stop at merge-ready. SG-03, SG-08, SG-09, SG-10, SG-11, SG-12, SG-13, SG-15, SG-16 and SG-18 also wait for the operator's review in chat.
+The program runs `pstack/skills/poteto-mode/playbooks/autopilot-full.md`. The operator asked on 11 Nov 2026 for a full autopilot build from start to finish, with `pstack/skills/arena/SKILL.md` checking the work. Each PR is built as an arena. Three candidates (Opus at high effort, the session model, and Codex CLI) build the same section of this plan in separate worktrees, the root scores them against the section's boxes, picks a base and grafts from the others. One owner then carries the grafted branch through the PR, CI and the swarm verdict, and squash-merges it. Owners never stack. Dependent work starts from `main` after its parent merges. Interaction PRs are reviewed after merge, not before. The root posts their screenshots and video in chat when they land, and the operator can ask for a follow-up or a revert. Publishing a release in SG-17 still stops for the operator, because it ships to people outside this repo.
 
 SG-18 (Sparkle auto-updates) is optional. The program closes without it. The root starts it only on the operator's explicit go after SG-17 lands, and until then `brew upgrade` is the update path.
 
@@ -27,7 +27,7 @@ Every Rune API this plan cites was read at upstream `origin/dev` `3675303d` (11 
 
 - [ ] State the protocol and this plan to the operator, then stop. Start execution only on the operator's explicit go.
 - [ ] Read these at program start. Re-read them at every tick. pstack is a Claude Code plugin and is not in this repo, so its files are read from `PSTACK=/Users/morozred/.claude/plugins/cache/cursor-plugins/pstack/<installed version>/skills` (`0.15.36` on 9 Nov 2026). Where the tick prompt says "from trunk", it means `$PSTACK` for pstack files and `origin/main` for this repo's files.
-  - [ ] `cat "$PSTACK/poteto-mode/playbooks/autopilot-stack.md"`
+  - [ ] `cat "$PSTACK/poteto-mode/playbooks/autopilot-full.md"` and `cat "$PSTACK/arena/SKILL.md"`
   - [ ] `cat "$PSTACK/swarm/SKILL.md"`
   - [ ] `git -C "$RUNE_SRC" show "$RUNE_REV":crates/rune/README.md`, sections Agent tooling, App lifetime, Launching fast, Logging frame and input timing, Resizing and centring a window, Finite choreography and Text fields. This stands in for the missing control skill.
   - [ ] `cat "$PSTACK/poteto-mode/playbooks/opening-a-pr.md"`
@@ -74,7 +74,7 @@ Every Rune API this plan cites was read at upstream `origin/dev` `3675303d` (11 
   - [ ] SG-16 touches only `crates/sigil/src/panel/tabs/**`, `crates/sigil/src/summary/**`, `defaults/prompts/today.md` and one `include_str!` line in `crates/sigil-hooks/src/defaults.rs`.
   - [ ] SG-17 touches only `packaging/**`, `scripts/release/**` and `.github/workflows/release.yml`.
   - [ ] SG-18 touches only `crates/sigil/src/app/update.rs`, `packaging/sparkle/**`, `packaging/Info.extra.plist`, `packaging/sigil-notes.rb` and `scripts/release/appcast`.
-- [ ] Hold the review gate. SG-03, SG-08, SG-09, SG-10, SG-11, SG-12, SG-13, SG-15, SG-16 and SG-18 change an interaction. They wait for the operator's review in chat with screenshots and a video before merge.
+- [ ] Hold the review record. SG-03, SG-08, SG-09, SG-10, SG-11, SG-12, SG-13, SG-15, SG-16 and SG-18 change an interaction. The root posts their screenshots and a video in chat when each one merges. Under the operator's full-autopilot grant of 11 Nov 2026 they do not wait for review before merge.
 
 ### PR mechanics, for every PR
 
@@ -91,7 +91,7 @@ Every Rune API this plan cites was read at upstream `origin/dev` `3675303d` (11 
 - [ ] A full swarm runs once, at the code-ready head. Another full swarm runs only for new behavior, a redesign, or a large new diff. A rebase, a merge-conflict resolution, or a minor fix gets a single verifier at the new head, and a wording-only change gets none. Run each full swarm per `pstack/skills/swarm/SKILL.md`. One gates lane. The ten live lanes from the PR's **Verify, live** block. The perf lane from its **Verify, perf** block. Two or more audit lanes, each with its own focus, that read the diff and the receipts and distrust the PR body. The root audits the receipts in the merge-ready report before the verdict.
 - [ ] Measure the noise floor before any relative perf rule. The perf lane first runs trunk against trunk, interleaved, on the same Mac in the same session, and records the p50 difference. Wherever this plan fails a PR for a p50 that regresses "by more than 1 ms", read it as the larger of 1 ms and twice that noise floor. Absolute budgets are unchanged.
 - [ ] Judge every finding by the execution playbook's blocking rule. The verdict is clean when none blocks. A failure on trunk behavior in a lane marked `Regression lane against trunk.` is recorded against trunk and does not block the PR. A new head gets a fresh verdict, except for results that stay valid under the patch-id rule in `playbooks/shipping.md`.
-- [ ] Stop each PR at verified and green and hand it to the operator, per autopilot-stack step 1. The root records the verdict SHA and `git patch-id` in the trail. After a restack, a PR whose patch-id is unchanged keeps its verdict and any other PR gets a fresh verifier. The operator lands the lowest unmerged PR first and reads it back with `gh pr view <pr> --json state,mergedAt,baseRefName`.
+- [ ] The owner merges only what the root verified, per autopilot-full step 5. The root records the verdict SHA and `git patch-id` in the trail. A head whose patch-id is unchanged after a rebase keeps its verdict, and any other head gets a fresh verifier. The owner squash-merges with `gh pr merge <pr> --squash --delete-branch` and reads it back with `gh pr view <pr> --json state,mergedAt`.
 
 ### Rune pin, and bumps only on demand
 
@@ -175,7 +175,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-01 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-01 on the root's clean verdict.
 
 ## Define the note model and the Markdown store under ~/.sigil (SG-02)
 
@@ -236,7 +236,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-02 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-02 on the root's clean verdict.
 
 ## Ship the single-line capture panel behind ⌘⇧Space (SG-03)
 
@@ -292,18 +292,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record SG-01's idle numbers at trunk first, then the head.
 - [ ] Rule. Fail when `summon_to_drawn_ms` p95 exceeds 33 ms (four 120 Hz frames), `key_to_encode_ms` p95 exceeds 8.3 ms, `draft_durable_ms` p95 exceeds 150 ms after the last keystroke, Esc-to-restored-input or Enter-to-restored-input p95 exceeds 200 ms, any first key is dropped in 100 warm summons, or hidden idle CPU or wakeups exceed the SG-01 baseline by more than 0.05 percent or 0.5 per second.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 9 screenshots into `/tmp/sigil-review/SG-03-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run. Save it as `/tmp/sigil-review/SG-03-review.mp4`, made with `sigil panel --desktop backdrop.png --script capture.json --video SG-03-review.mp4 --keys`, plus a native `screencapture -v` clip of the toast.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-03 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-03 on the root's clean verdict.
 
 ## Build the derived search index (SG-04)
 
@@ -358,7 +358,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-04 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-04 on the root's clean verdict.
 
 ## Define YAML hooks and the run log with manual firing (SG-05)
 
@@ -415,7 +415,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-05 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-05 on the root's clean verdict.
 
 ## Talk to a local agent over ACP from the CLI (SG-06)
 
@@ -472,7 +472,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-06 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-06 on the root's clean verdict.
 
 ## Track live agent sessions through Claude Code hooks (SG-07)
 
@@ -531,7 +531,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-07 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-07 on the root's clean verdict.
 
 ## Play the design's four-stage opening (SG-08)
 
@@ -586,18 +586,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk `summon_to_drawn_ms` and first-key `key_to_encode_ms` p50 and p95 first.
 - [ ] Rule. Fail when head `summon_to_drawn_ms` p95 exceeds 33 ms, head first-key `key_to_encode_ms` p95 exceeds trunk by more than one 120 Hz frame (8.3 ms), opening frame encode p95 exceeds 8.3 ms, more than 2 frame gaps over 16.7 ms occur in any one opening, or any first-key frame is not the settled pose.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 5 and 6 screenshots into `/tmp/sigil-review/SG-08-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run, the opening at full speed three times with no key, once with a key typed 100 ms in to show the snap, and once with `K` at 7 as the design's slow motion. Save it as `/tmp/sigil-review/SG-08-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-08 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-08 on the root's clean verdict.
 
 ## Bundle the app with a login agent, URL scheme and notifications (SG-09)
 
@@ -647,18 +647,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk hotkey `summon_to_drawn_ms` first.
 - [ ] Rule. Fail when head hotkey p50 exceeds trunk p50 by more than 1 ms, `url_to_drawn_ms` p95 exceeds 80 ms, or cold `ready_ms` median exceeds 400 ms.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 5 screenshots into `/tmp/sigil-review/SG-09-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `screencapture -v`. Save it as `/tmp/sigil-review/SG-09-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-09 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-09 on the root's clean verdict.
 
 ## Stamp the frontmost app and show the save hint (SG-10)
 
@@ -708,18 +708,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk `summon_to_drawn_ms` and `key_to_encode_ms` p50 and p95 first.
 - [ ] Rule. Fail when head summon p50 exceeds trunk p50 by more than 1 ms, head `key_to_encode_ms` p95 exceeds 8.3 ms, `frontmost()` p95 exceeds 0.5 ms, or `infer()` p95 exceeds 50 microseconds.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 7 screenshots into `/tmp/sigil-review/SG-10-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `--desktop --script --video --keys`, typing the four design lines. Save it as `/tmp/sigil-review/SG-10-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-10 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-10 on the root's clean verdict.
 
 ## Add the tab shell and the Today list (SG-11)
 
@@ -770,18 +770,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk `summon_to_drawn_ms` and `key_to_encode_ms` first.
 - [ ] Rule. Fail when head summon p95 exceeds 33 ms or regresses p50 by more than 1 ms, tab switch to drawn p95 exceeds 8.3 ms, `key_to_encode_ms` p95 exceeds 8.3 ms, or headless frame CPU p95 exceeds 1 ms.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 5 screenshots into `/tmp/sigil-review/SG-11-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `--desktop --script tabs.json --video --keys`. Save it as `/tmp/sigil-review/SG-11-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Ask the operator to confirm the Enter split in risk 16. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Apply the Enter split in risk 16 as written and say so in the post. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-11 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-11 on the root's clean verdict.
 
 ## Show running agents in the Agents tab (SG-12)
 
@@ -826,18 +826,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk tab switch time and hidden idle first.
 - [ ] Rule. Fail when tab switch to drawn p95 exceeds 8.3 ms, a refresh tick exceeds 2 ms of main-thread time, or hidden idle wakeups exceed trunk by more than 0.1 per second.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 4 and 6 screenshots into `/tmp/sigil-review/SG-12-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `screencapture -v`, from a running session to waiting to done. Save it as `/tmp/sigil-review/SG-12-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-12 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-12 on the root's clean verdict.
 
 ## Show next runs and last results in the Hooks tab (SG-13)
 
@@ -882,18 +882,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk tab switch time first.
 - [ ] Rule. Fail when `load` p95 exceeds 20 ms or tab switch to drawn p95 exceeds 8.3 ms.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 4 screenshots into `/tmp/sigil-review/SG-13-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `screencapture -v`. Save it as `/tmp/sigil-review/SG-13-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-13 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-13 on the root's clean verdict.
 
 ## Fire scheduled hooks from launchd and catch up on wake (SG-14)
 
@@ -948,7 +948,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-14 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-14 on the root's clean verdict.
 
 ## Run hooks through agents and ship the morning brief (SG-15)
 
@@ -1000,18 +1000,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk's `hooks tick` time, trunk summon time, and that trunk cannot run an agent step.
 - [ ] Rule. Fail when context assembly exceeds 300 ms p95, the `fake_agent` end-to-end run exceeds 1.5 s p95, or summon onto the Brief tab exceeds 33 ms p95.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 10 screenshots into `/tmp/sigil-review/SG-15-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `screencapture -v`, from the notification to the Brief tab. Save it as `/tmp/sigil-review/SG-15-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-15 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-15 on the root's clean verdict.
 
 ## Add the Summary view to every tab (SG-16)
 
@@ -1061,18 +1061,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record trunk summon p50 and p95 first.
 - [ ] Rule. Fail when head summon p95 exceeds 33 ms in any cache state, head p50 regresses more than 1 ms, or the toggle to drawn exceeds 8.3 ms p95.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 5 screenshots into `/tmp/sigil-review/SG-16-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run, every tab in Summary and List. Save it as `/tmp/sigil-review/SG-16-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-16 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-16 on the root's clean verdict.
 
 ## Ship a signed, notarized build and a cask (SG-17)
 
@@ -1129,7 +1129,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-17 to the stack as verified, and the operator lands it bottom-up.
+- [ ] The owner squash-merges SG-17 on the root's clean verdict.
 
 ## Add Sparkle auto-updates, optional (SG-18)
 
@@ -1178,18 +1178,18 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 - [ ] Baseline. Record the trunk release values first.
 - [ ] Rule. Fail when head `ready_ms` median exceeds trunk by more than 20 ms, summon p50 regresses more than 1 ms, hidden idle wakeups exceed trunk by more than 0.1 per second, or the bundle grows more than 10 MB.
 
-**Review gate.** The operator reviews before merge.
+**Review gate.** The operator reviews after merge, from the chat post.
 
 - [ ] Copy lane 2, 3 and 7 screenshots into `/tmp/sigil-review/SG-18-review-<slug>.png`.
 - [ ] Record a 30 to 60 second video of the change on a lane run with `screencapture -v`, from the notification to the relaunched app. Save it as `/tmp/sigil-review/SG-18-review.mp4`.
-- [ ] Post the screenshots and the video in chat. Stop at merge-ready. Wait for the operator's click.
+- [ ] Post the screenshots and the video in chat. Post them when the PR merges, for the operator to review. Do not wait for a reply.
 
 **Merge.**
 
 - [ ] Root's clean verdict at the exact head SHA.
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
-- [ ] The root appends SG-18 to the stack as verified, and the operator lands it bottom-up after the review.
+- [ ] The owner squash-merges SG-18 on the root's clean verdict.
 
 ## Close the program
 
