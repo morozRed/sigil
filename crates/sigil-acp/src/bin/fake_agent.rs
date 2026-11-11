@@ -1,0 +1,262 @@
+//! A scripted ACP agent for Sigil's tests and perf probe. It answers `initialize`,
+//! `session/new` and `session/prompt` over stdio, as its flags script it.
+
+use std::fs::OpenOptions;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, ContentBlock, ContentChunk, Implementation, InitializeResponse,
+    NewSessionResponse, PermissionOption, PermissionOptionKind, PromptCapabilities, PromptResponse,
+    ReadTextFileRequest, RequestPermissionRequest, SessionNotification, SessionUpdate, StopReason,
+    TextContent, ToolCallUpdate, ToolCallUpdateFields,
+};
+use serde_json::{Value, json};
+
+const USAGE: &str = "fake_agent [--updates N] [--size BYTES] [--delay-ms MS] [--crash-after N] \
+                     [--read PATH] [--ask-permission] [--record FILE] [--emit-only]";
+
+#[derive(Default)]
+struct Script {
+    updates: usize,
+    size: Option<usize>,
+    delay: Duration,
+    crash_after: Option<usize>,
+    read: Option<PathBuf>,
+    ask_permission: bool,
+    record: Option<PathBuf>,
+    emit_only: bool,
+}
+
+fn parse() -> Script {
+    let mut script = Script::default();
+    let mut args = std::env::args().skip(1);
+    let fail = |why: String| -> ! {
+        eprintln!("fake_agent: {why}\nusage: {USAGE}");
+        std::process::exit(2)
+    };
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next()
+                .unwrap_or_else(|| fail(format!("{flag} needs a value")))
+        };
+        let mut number = || {
+            let raw = value();
+            raw.parse::<usize>()
+                .unwrap_or_else(|_| fail(format!("{raw:?} is not a number")))
+        };
+        match flag.as_str() {
+            "--updates" => script.updates = number(),
+            "--size" => script.size = Some(number()),
+            "--delay-ms" => script.delay = Duration::from_millis(number() as u64),
+            "--crash-after" => script.crash_after = Some(number()),
+            "--read" => script.read = Some(value().into()),
+            "--record" => script.record = Some(value().into()),
+            "--ask-permission" => script.ask_permission = true,
+            "--emit-only" => script.emit_only = true,
+            other => fail(format!("unknown flag {other}")),
+        }
+    }
+    script
+}
+
+impl Script {
+    /// `pong` alone by default. Numbered chunks let a test check order and loss.
+    fn chunks(&self) -> Vec<String> {
+        if self.updates == 0 {
+            return vec!["pong".into()];
+        }
+        (0..self.updates)
+            .map(|i| {
+                let mut chunk = format!("{i} ");
+                let pad = self
+                    .size
+                    .map_or(0, |size| size.saturating_sub(chunk.len() + 1));
+                chunk.extend(std::iter::repeat_n('.', pad));
+                chunk.push('\n');
+                chunk
+            })
+            .collect()
+    }
+}
+
+struct Agent {
+    script: Script,
+    incoming: Receiver<Value>,
+    session: String,
+    next_id: u64,
+}
+
+fn main() {
+    let script = parse();
+    let session = format!(
+        "fake-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    if script.emit_only {
+        for chunk in script.chunks() {
+            send(&notification(&session, chunk));
+        }
+        return;
+    }
+    let (tx, incoming) = mpsc::channel();
+    let record = script.record.clone();
+    std::thread::spawn(move || {
+        let mut log = record.map(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("the record file opens")
+        });
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(log) = &mut log {
+                let _ = writeln!(log, "{line}");
+            }
+            if let Ok(message) = serde_json::from_str::<Value>(&line)
+                && tx.send(message).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut agent = Agent {
+        script,
+        incoming,
+        session,
+        next_id: 0,
+    };
+    while let Ok(message) = agent.incoming.recv() {
+        agent.handle(message);
+    }
+}
+
+impl Agent {
+    fn handle(&mut self, message: Value) {
+        let Some(method) = message["method"].as_str() else {
+            return;
+        };
+        let id = message["id"].clone();
+        match method {
+            "initialize" => {
+                let caps = AgentCapabilities::new()
+                    .prompt_capabilities(PromptCapabilities::new().embedded_context(true));
+                respond(
+                    &id,
+                    InitializeResponse::new(ProtocolVersion::V1)
+                        .agent_capabilities(caps)
+                        .agent_info(Implementation::new("fake_agent", "1.0.0")),
+                )
+            }
+            "session/new" => respond(&id, NewSessionResponse::new(self.session.clone())),
+            "session/prompt" => self.prompt(&id),
+            _ if !id.is_null() => send(&json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {"code": -32601, "message": format!("fake_agent has no {method}")}
+            })),
+            _ => {}
+        }
+    }
+
+    fn prompt(&mut self, id: &Value) {
+        let mut preface = String::new();
+        if let Some(path) = self.script.read.clone() {
+            let answer = self.call(
+                "fs/read_text_file",
+                ReadTextFileRequest::new(self.session.clone(), path.clone()),
+            );
+            preface += &format!("read {}: {answer}\n", path.display());
+        }
+        if self.script.ask_permission {
+            let tool = ToolCallUpdate::new(
+                "fake-write",
+                ToolCallUpdateFields::new().title("Write made.txt"),
+            );
+            let options = vec![
+                PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+            ];
+            let answer = self.call(
+                "session/request_permission",
+                RequestPermissionRequest::new(self.session.clone(), tool, options),
+            );
+            preface += &format!("permission: {answer}\n");
+        }
+        let chunks = std::iter::once(preface)
+            .filter(|p| !p.is_empty())
+            .chain(self.script.chunks());
+        for (sent, chunk) in chunks.enumerate() {
+            if self.script.crash_after == Some(sent) {
+                crash(sent);
+            }
+            if self.cancelled() {
+                return respond(id, PromptResponse::new(StopReason::Cancelled));
+            }
+            send(&notification(&self.session, chunk));
+            std::thread::sleep(self.script.delay);
+        }
+        respond(id, PromptResponse::new(StopReason::EndTurn));
+    }
+
+    /// Sends a request to the client and waits for its answer, as a compact JSON string.
+    fn call(&mut self, method: &str, params: impl serde::Serialize) -> String {
+        self.next_id += 1;
+        let id = json!(format!("fake-{}", self.next_id));
+        send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        while let Ok(message) = self.incoming.recv() {
+            if message["id"] == id && message.get("method").is_none() {
+                let answer = message.get("result").or(message.get("error"));
+                return answer.map_or("null".into(), Value::to_string);
+            }
+        }
+        std::process::exit(0)
+    }
+
+    fn cancelled(&self) -> bool {
+        loop {
+            match self.incoming.try_recv() {
+                Ok(message) if message["method"] == "session/cancel" => return true,
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => std::process::exit(0),
+            }
+        }
+    }
+}
+
+fn crash(sent: usize) -> ! {
+    eprintln!("fake_agent: crashing after {sent} updates, as --crash-after asked");
+    std::process::exit(3)
+}
+
+fn notification(session: &str, text: String) -> Value {
+    let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+        TextContent::new(text),
+    )));
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": SessionNotification::new(session.to_owned(), update),
+    })
+}
+
+fn respond(id: &Value, result: impl serde::Serialize) {
+    send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+}
+
+fn send(message: &Value) {
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{message}")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        std::process::exit(0);
+    }
+}

@@ -1,0 +1,201 @@
+use std::fmt::Write as _;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use serde_yaml_ng::{Mapping, Value};
+use sigil_core::writer::{Mode, create_dirs_synced, write_atomic};
+use sigil_core::{AgentId, Note, NoteId, NoteKind, Paths, SessionId, Source, frontmatter};
+
+use crate::policy::Verdict;
+
+/// The ACP stop reasons, kept apart from the wire type so the crate's public surface does not
+/// change when the protocol crate does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+}
+
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopReason::EndTurn => "end_turn",
+            StopReason::MaxTokens => "max_tokens",
+            StopReason::MaxTurnRequests => "max_turn_requests",
+            StopReason::Refusal => "refusal",
+            StopReason::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Stopped(StopReason),
+    /// The turn ended without a stop reason, because the agent died or broke the protocol.
+    Failed(String),
+}
+
+/// What happened in a turn besides the reply text, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Tool {
+        id: String,
+        title: String,
+        status: Option<String>,
+    },
+    Read {
+        path: PathBuf,
+        verdict: Verdict,
+    },
+    Write {
+        path: PathBuf,
+    },
+    Permission {
+        tool: String,
+        verdict: Verdict,
+    },
+    CancelSent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attached {
+    pub id: Option<NoteId>,
+    pub path: PathBuf,
+}
+
+/// One prompt turn with one agent. It is saved as an `agent_session` note when the turn ends,
+/// however it ends, so a crash still leaves the reply streamed so far.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSession {
+    pub session: SessionId,
+    pub agent: AgentId,
+    pub cwd: PathBuf,
+    pub started: Timestamp,
+    pub ended: Option<Timestamp>,
+    pub outcome: Option<Outcome>,
+    pub transcript: NoteId,
+    pub prompt: String,
+    pub attached: Option<Attached>,
+    pub reply: String,
+    pub activity: Vec<Activity>,
+}
+
+impl AgentSession {
+    pub fn tool(&mut self, id: String, title: Option<String>, status: Option<String>) {
+        let known = self.activity.iter_mut().find_map(|entry| match entry {
+            Activity::Tool {
+                id: known,
+                title,
+                status,
+            } if *known == id => Some((title, status)),
+            _ => None,
+        });
+        match known {
+            Some((known_title, known_status)) => {
+                if let Some(title) = title {
+                    *known_title = title;
+                }
+                if status.is_some() {
+                    *known_status = status;
+                }
+            }
+            None => self.activity.push(Activity::Tool {
+                title: title.unwrap_or_else(|| id.clone()),
+                id,
+                status,
+            }),
+        }
+    }
+
+    pub fn note(&self) -> Note {
+        let source = Source::Agent {
+            agent: self.agent.clone(),
+            session: self.session.clone(),
+        };
+        let mut note = Note::with_id(self.transcript, self.body(), source);
+        note.kind = NoteKind::AgentSession;
+        note.created = self.started;
+        let mut extra = Mapping::new();
+        let mut put = |key: &str, value: String| {
+            extra.insert(Value::from(key), Value::from(value));
+        };
+        put("cwd", self.cwd.display().to_string());
+        if let Some(ended) = self.ended {
+            put("ended", ended.to_string());
+        }
+        match &self.outcome {
+            Some(Outcome::Stopped(reason)) => put("stop_reason", reason.as_str().into()),
+            Some(Outcome::Failed(error)) => put("error", error.clone()),
+            None => {}
+        }
+        if let Some(id) = self.attached.as_ref().and_then(|a| a.id) {
+            put("attached", id.to_string());
+        }
+        note.extra = extra;
+        note
+    }
+
+    fn body(&self) -> String {
+        let mut body = format!("## Prompt\n\n{}\n", self.prompt.trim_end());
+        if let Some(attached) = &self.attached {
+            let _ = writeln!(body, "\nAttached `{}`.", attached.path.display());
+        }
+        let _ = write!(body, "\n## Reply\n\n{}\n", self.reply.trim_end());
+        if !self.activity.is_empty() {
+            body.push_str("\n## Activity\n\n");
+            for entry in &self.activity {
+                let _ = writeln!(body, "- {}", describe(entry));
+            }
+        }
+        body
+    }
+
+    /// `notes/agents/YYYY/MM/<session>.md`, by the UTC month the turn started, as the inbox is.
+    pub fn write(&self, paths: &Paths) -> sigil_core::Result<PathBuf> {
+        let dir = paths
+            .notes
+            .join("agents")
+            .join(self.started.strftime("%Y/%m").to_string());
+        create_dirs_synced(&paths.notes, &dir)?;
+        let text = frontmatter::render(&self.note());
+        let mut path = dir.join(format!("{}.md", self.session));
+        if let Err(sigil_core::Error::Io { source, .. }) =
+            write_atomic(&path, text.as_bytes(), Mode::CreateNew)
+            && source.kind() == ErrorKind::AlreadyExists
+        {
+            path = dir.join(format!("{}-{}.md", self.session, self.transcript));
+            write_atomic(&path, text.as_bytes(), Mode::CreateNew)?;
+        }
+        Ok(path)
+    }
+}
+
+pub fn describe(entry: &Activity) -> String {
+    let verdict = |verdict: &Verdict| match verdict {
+        Verdict::Allow => "allowed".to_owned(),
+        Verdict::Deny(why) => format!("denied, {why}"),
+    };
+    match entry {
+        Activity::Tool { title, status, .. } => match status {
+            Some(status) => format!("Tool `{title}`, {status}"),
+            None => format!("Tool `{title}`"),
+        },
+        Activity::Read { path, verdict: v } => format!("Read `{}`: {}", path.display(), verdict(v)),
+        Activity::Write { path } => format!(
+            "Write `{}`: denied, Sigil offers agents no file writes",
+            path.display()
+        ),
+        Activity::Permission { tool, verdict: v } => {
+            format!("Permission for `{tool}`: {}", verdict(v))
+        }
+        Activity::CancelSent => "Cancel sent".into(),
+    }
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;
