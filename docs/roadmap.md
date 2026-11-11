@@ -44,11 +44,11 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 
 ## Batch 2
 
-**SG-02 store.** We get notes saved as Markdown in `~/.sigil/notes/`, `config.yaml`, and the CLI `sigil add "text"` and `sigil show <id>`. Crash-safe writes on a background thread, with plain `fsync` on the file and the folder. The Disk spike measured that at 0.5 ms p95, where Rust's `sync_all` takes about 20 ms on macOS.
+**SG-02 store.** Merged on 11 Nov 2026 as PR #2. We get notes saved as Markdown in `~/.sigil/notes/`, `config.yaml`, and the CLI `sigil add "text"` and `sigil show <id>`. Crash-safe writes on a background thread, with plain `fsync` on the file and the folder. The Disk spike measured that at 0.5 ms p95, where Rust's `sync_all` takes about 20 ms on macOS.
 
 ## Batch 3 (parallel)
 
-- **SG-03 capture.** ⌘⇧Space opens the panel over any app with a one-line field, "What just happened?". Enter saves and shows "Saved locally". Esc or a click away hides it and keeps the draft. Focus returns to the app you were in. **First usable Sigil.**
+- **SG-03 capture.** ⌘⇧Space opens the panel over any app with a one-line field, "What just happened?", and the panel stays open. Enter saves the line, shows "Saved locally" in the panel and clears the field for the next line. Clicking another app leaves the panel on screen. ⌘⇧Space again or Esc closes it and keeps the draft, and focus returns to the app you were in. `hotkey` in `config.yaml` changes the chord. Two Rune limits stay for now. A key typed in the first few milliseconds after the chord can land in the app you were in, and typed text shows up in the field about a quarter second after the panel opens. **First usable Sigil.**
 - **SG-04 search.** `sigil search <words>` over all notes, from a rebuildable index. `--timing` prints how long the index check and the query took.
 - **SG-05 hooks.** Hooks in `~/.sigil/hooks/*.yaml`, run by hand with `sigil hooks run`, with a run log.
 - **SG-06 agents from the CLI.** `sigil ask "…" --note <id>` talks to Claude or another agent over ACP and saves the transcript as a note. Claude runs through `@agentclientprotocol/claude-agent-acp` on your existing Claude Code login. Every session starts with Claude's write and shell tools off, because the adapter otherwise edits files without asking.
@@ -95,13 +95,13 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 
 | Spike | Question | Gates | Status |
 | --- | --- | --- | --- |
-| Focus | Does Esc return keys to the prior app, including full-screen Spaces, while the "Saved locally" toast still shows? | SG-03 | Open |
+| Focus | Does Esc return keys to the prior app, including full-screen Spaces, and do the first keys reach the panel? | SG-03 | Ran 11 Nov 2026. Keys return within 10 ms. First keys and a 256 ms key delay are Rune limits, accepted |
 | Disk | How fast are crash-safe writes and the folder scan on 10,000 notes? | SG-02, SG-04 | Passed 11 Nov 2026 |
 | ACP | Does the Claude Code ACP adapter work from a Rust client, which auth does it use, and can it start with its own write and execute tools off? | SG-06, SG-15 | Passed 11 Nov 2026 |
 | Live agents | Which Claude Code and Codex hooks report start, waiting, and end? | SG-07 | Passed 11 Nov 2026 |
 | launchd | Do calendar jobs fire once after sleep and after a reboot, and can a launchd job find `node` and the Claude login? | SG-14, SG-15 | Open |
 | Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 | Open |
-| Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 | Open |
+| Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 | Passed 11 Nov 2026, with the plate morphing inside a fixed window |
 
 ## Later, not v1
 
@@ -112,7 +112,7 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 
 ## Speed targets
 
-- First frame drawn and keys accepted within 33 ms of the hotkey, with no dropped first key. The first key cuts the opening short, so typed text is readable on the frame that draws it.
-- Keystroke to draft on disk under 150 ms. Esc back to your app under 200 ms.
+- First frame drawn within 33 ms of the hotkey. A key typed 60 ms or more after the hotkey is never dropped. Until Rune fixes its post-summon stall, those keys show up about 256 ms after the hotkey. The first key cuts the opening short, so typed text is readable on the frame that draws it.
+- Keystroke to draft on disk under 150 ms. Esc or the hotkey back to your app under 200 ms.
 - Search query under 25 ms on 10,000 notes, measured inside the process. A CLI search also pays process start and the index check (up to 150 ms).
 - Under 0.1% CPU and at most 1 wakeup per second while hidden.
