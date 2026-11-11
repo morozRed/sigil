@@ -116,7 +116,7 @@ Lanes run on the operator's Apple silicon Mac, not on cloud VMs, because the pan
 
 ## Scaffold the workspace, pin Rune and draw the plate (SG-01)
 
-SG-01 merged on 11 Nov 2026 as https://github.com/morozRed/sigil/pull/1, squash commit `230bad3`. Every box below is checked against that PR's body. An independent swarm verified head `cbae2fbc`. The audit fixes in head `6dcce10` were checked by the local gates run the PR body lists, because GitHub Actions could not start.
+SG-01 merged on 11 Nov 2026 as https://github.com/morozRed/sigil/pull/1, squash commit `230bad3`. Every box below is checked against that PR's body. An independent swarm verified head `cbae2fbc`. A single independent verifier then checked the audit fixes in head `6dcce10`. It confirmed the diff held only those fixes, reran the gates, and proved the two new failure paths against `cbae2fbc`. GitHub Actions could not start, so local gates stood in for CI at both heads.
 
 **Depends on.** None.
 
