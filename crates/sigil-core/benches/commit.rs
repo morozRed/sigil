@@ -23,11 +23,10 @@ fn main() {
     report("commit", note);
 
     let draft = timed(|| {
-        let mut draft = Draft::new(body.as_str());
+        let draft = Draft::new(body.as_str());
         store.save_draft(&draft).expect("typed");
         let start = Instant::now();
-        store.commit_draft(&mut draft).expect("commit");
-        store.clear_draft(draft.id).expect("clear");
+        store.commit_draft(&draft).expect("commit");
         start.elapsed()
     });
     report("draft commit", draft);

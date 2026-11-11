@@ -6,6 +6,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::{Error, Result};
 use crate::note::{CaptureContext, Draft, Intent, Note, NoteId, NoteKind, SCHEMA, Source, Tag};
+use crate::store::Saved;
 
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
@@ -144,24 +145,46 @@ pub fn parse(path: &Path, text: &str) -> Result<Parsed> {
 #[derive(Serialize, Deserialize)]
 struct DraftHead {
     id: NoteId,
-    started: Timestamp,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<NoteId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    committed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<CaptureContext>,
 }
 
-pub fn render_draft(draft: &Draft) -> String {
+pub(crate) fn render_draft(saved: &Saved) -> String {
+    let (draft, note, committed) = match saved {
+        Saved::Typing(d) => (d.clone(), None, false),
+        Saved::Committing(d, note) => (d.clone(), Some(*note), false),
+        Saved::Committed { draft, note } => (
+            Draft {
+                id: *draft,
+                revision: 0,
+                text: String::new(),
+                context: None,
+            },
+            Some(*note),
+            true,
+        ),
+    };
     let head = DraftHead {
         id: draft.id,
-        started: draft.started,
-        context: draft.context.clone(),
+        revision: draft.revision,
+        note,
+        committed,
+        context: draft.context,
     };
+    let text = draft.text;
     let Value::Mapping(map) = serde_yaml_ng::to_value(head).expect("plain data") else {
         unreachable!("a struct serializes to a mapping")
     };
-    join(&map, &draft.text)
+    join(&map, &text)
 }
 
-pub fn parse_draft(path: &Path, text: &str) -> Result<Draft> {
+pub(crate) fn parse_draft(path: &Path, text: &str) -> Result<Saved> {
     let bad = |reason: String| Error::Note {
         path: path.to_owned(),
         reason,
@@ -171,12 +194,21 @@ pub fn parse_draft(path: &Path, text: &str) -> Result<Draft> {
         .ok_or_else(|| bad("a draft starts with frontmatter".into()))?;
     let head: DraftHead = serde_yaml_ng::from_value(Value::Mapping(mapping(yaml).map_err(bad)?))
         .map_err(|e| bad(e.to_string()))?;
-    Ok(Draft {
+    let draft = Draft {
         id: head.id,
+        revision: head.revision,
         text: body.to_owned(),
         context: head.context,
-        started: head.started,
-    })
+    };
+    match (head.note, head.committed) {
+        (None, false) => Ok(Saved::Typing(draft)),
+        (Some(note), false) => Ok(Saved::Committing(draft, note)),
+        (Some(note), true) => Ok(Saved::Committed {
+            draft: draft.id,
+            note,
+        }),
+        (None, true) => Err(bad("a committed draft names its note".into())),
+    }
 }
 
 fn join(head: &Mapping, body: &str) -> String {

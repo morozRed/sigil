@@ -30,56 +30,81 @@ enum Step {
     Enter,
     /// The last Enter is delivered a second time.
     Again,
-    /// The autosave timer of the draft just committed fires late, with that draft.
+    /// The last autosave fires again late, with the draft as it was when it was scheduled.
     Stale,
 }
 
 use Step::*;
 
 struct Scenario {
-    name: &'static str,
     steps: &'static [Step],
     /// Issued all at once while the writer is held inside `steps[at]`.
     race: Option<(usize, &'static [Step])>,
 }
 
-const SCENARIOS: &[Scenario] = &[
-    Scenario {
-        name: "type, enter, retry",
+#[test]
+fn type_enter_and_retry() {
+    check(Scenario {
         steps: &[Type("a1"), Type("a1 a2"), Enter, Enter],
         race: None,
-    },
-    Scenario {
-        name: "append to a failed commit, then enter",
+    });
+}
+
+#[test]
+fn append_to_a_failed_commit_then_enter() {
+    check(Scenario {
         steps: &[Type("b1"), Enter, Type("b1 b2"), Enter],
         race: None,
-    },
-    Scenario {
-        name: "the same enter twice",
+    });
+}
+
+#[test]
+fn the_same_enter_twice() {
+    check(Scenario {
         steps: &[Type("c1"), Enter, Again],
         race: None,
-    },
-    Scenario {
-        name: "the same enter twice in one batch",
+    });
+}
+
+#[test]
+fn the_same_enter_twice_in_one_batch() {
+    check(Scenario {
         steps: &[Type("d1")],
         race: Some((0, &[Enter, Again])),
-    },
-    Scenario {
-        name: "a late autosave while the commit runs",
+    });
+}
+
+#[test]
+fn a_late_autosave_while_the_commit_runs() {
+    check(Scenario {
         steps: &[Type("e1"), Enter],
         race: Some((1, &[Stale])),
-    },
-    Scenario {
-        name: "a late autosave beside the next commit",
+    });
+}
+
+#[test]
+fn a_late_autosave_beside_the_next_commit() {
+    check(Scenario {
         steps: &[Type("f1"), Enter],
         race: Some((1, &[Stale, Key("f2"), Enter])),
-    },
-    Scenario {
-        name: "an autosave beside its own commit",
+    });
+}
+
+#[test]
+fn an_autosave_beside_its_own_commit() {
+    check(Scenario {
         steps: &[Type("g1")],
         race: Some((0, &[Type("g1 g2"), Enter])),
-    },
-];
+    });
+}
+
+#[test]
+fn a_late_autosave_older_than_the_commit() {
+    check(Scenario {
+        steps: &[Type("h1"), Key("h1 h2"), Enter],
+        race: Some((2, &[Stale])),
+    });
+}
 
 #[derive(Clone, Debug)]
 struct Plan {
@@ -101,7 +126,9 @@ struct Panel {
     live_no: usize,
     drafts: usize,
     submitted: Option<Draft>,
-    owner: HashMap<String, usize>,
+    autosaved: Option<Draft>,
+    /// Each text's draft and its place in typing order.
+    owner: HashMap<String, (usize, usize)>,
     entered: HashMap<String, Timestamp>,
 }
 
@@ -112,6 +139,7 @@ impl Panel {
             live_no: 0,
             drafts: 1,
             submitted: None,
+            autosaved: None,
             owner: HashMap::new(),
             entered: HashMap::new(),
         }
@@ -121,9 +149,12 @@ impl Panel {
         match step {
             Type(text) | Key(text) => {
                 self.live.text = text.into();
-                self.owner.insert(text.into(), self.live_no);
+                self.live.revision += 1;
+                let typed = self.owner.len();
+                self.owner.insert(text.into(), (self.live_no, typed));
                 if let Type(_) = step {
                     handle.save_draft(self.live.clone());
+                    self.autosaved = Some(self.live.clone());
                 }
             }
             Enter if self.live.text.is_empty() => {}
@@ -143,7 +174,7 @@ impl Panel {
                 }
             }
             Stale => {
-                if let Some(draft) = &self.submitted {
+                if let Some(draft) = &self.autosaved {
                     handle.save_draft(draft.clone());
                 }
             }
@@ -154,7 +185,7 @@ impl Panel {
     fn read(&mut self, reports: &[Report]) {
         for report in reports {
             if let Report::Failed(draft) = report {
-                self.live_no = self.owner[&draft.text];
+                self.live_no = self.owner[&draft.text].0;
                 self.live = draft.clone();
             }
         }
@@ -408,19 +439,26 @@ fn check_notes(
         }
     }
 
-    let mut latest: BTreeMap<usize, &str> = BTreeMap::new();
+    // Typing order decides which text is newest, not the order writes reached the disk, so a
+    // stale autosave that overwrites newer text on disk still counts as a loss.
+    let mut newest: BTreeMap<usize, (usize, &str)> = BTreeMap::new();
     for entry in log.iter().filter(|e| e.ok) {
         let Some(text) = &entry.text else { continue };
         let text = body(text);
-        if let Some(&no) = panel.owner.get(text) {
-            latest.insert(no, text);
+        if let Some(&(no, typed)) = panel.owner.get(text) {
+            let slot = newest.entry(no).or_insert((typed, text));
+            if typed >= slot.0 {
+                *slot = (typed, text);
+            }
         }
     }
-    for (no, text) in latest {
+    for (no, (_, text)) in newest {
         if !notes.contains_key(text) {
             violations.push((
                 "I1",
-                format!("draft {no}'s last saved text {text:?} is in no note and was not restored"),
+                format!(
+                    "draft {no}'s newest saved text {text:?} is in no note and was not restored"
+                ),
             ));
         }
     }
@@ -517,7 +555,8 @@ fn describe(plan: &Plan, log: &[Entry]) -> String {
     }
 }
 
-fn report(scenario: &Scenario) -> Option<String> {
+fn check(scenario: Scenario) {
+    let scenario = &scenario;
     let plans = plans(scenario);
     let mut found: BTreeMap<&'static str, (usize, String)> = BTreeMap::new();
     for plan in &plans {
@@ -530,10 +569,11 @@ fn report(scenario: &Scenario) -> Option<String> {
             slot.0 += 1;
         }
     }
-    let mut out = format!("{}: {} runs", scenario.name, plans.len());
+    let name = std::thread::current().name().unwrap_or("?").to_owned();
+    let mut out = format!("{name}: {} runs", plans.len());
     if found.is_empty() {
         println!("{out}, all invariants hold");
-        return None;
+        return;
     }
     for (invariant, (count, example)) in &found {
         let _ = write!(
@@ -542,11 +582,5 @@ fn report(scenario: &Scenario) -> Option<String> {
         );
     }
     println!("{out}");
-    Some(out)
-}
-
-#[test]
-fn every_crash_failure_and_race_keeps_the_invariants() {
-    let failures: Vec<String> = SCENARIOS.iter().filter_map(report).collect();
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    panic!("{out}");
 }

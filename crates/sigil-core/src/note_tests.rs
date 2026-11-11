@@ -58,7 +58,9 @@ fn draft_becomes_a_panel_note_with_its_context() {
         bundle_id: "com.apple.TextEdit".into(),
         ..CaptureContext::default()
     });
-    let note = draft.clone().into_note();
+    let id = NoteId::generate();
+    let note = draft.clone().into_note(id);
+    assert_eq!(note.id, id);
     assert_eq!(note.body, "want to bench");
     assert_eq!(note.source, Source::Panel);
     assert_eq!(note.kind, NoteKind::Scrap);

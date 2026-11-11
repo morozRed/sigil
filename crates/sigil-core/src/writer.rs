@@ -128,9 +128,8 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-/// A draft's note is stamped when its commit starts, not when the draft started. A failed commit
-/// hands the draft back with the id it was given, and committing that again cannot write a
-/// second note.
+/// A failed commit hands back what it was given. Committing that draft again with the same text
+/// cannot write a second note.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Commit {
     Note(Note),
@@ -157,9 +156,10 @@ pub enum Written {
     CommitFailed { commit: Box<Commit>, error: Error },
 }
 
-/// Calls return without touching disk. Drafts are latest-wins and commits are written in order.
-/// A draft commit that lands deletes its draft, pending or saved, before it reports `Committed`.
-/// A commit that fails leaves the draft on disk.
+/// Calls return without touching disk. Drafts are latest-wins, and every job runs in the order
+/// of the calls, so a late autosave runs after the commit it lost to and is dropped. A draft
+/// commit that lands marks its draft committed before it reports `Committed`. A commit that
+/// fails leaves the draft on disk.
 pub struct StoreHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -174,7 +174,8 @@ struct Shared {
 #[derive(Default)]
 struct Jobs {
     commits: VecDeque<Commit>,
-    draft: Option<(Draft, Instant)>,
+    /// The latest draft, when it was handed over, and how many queued commits came before it.
+    draft: Option<(Draft, Instant, usize)>,
     busy: bool,
     closing: bool,
 }
@@ -212,8 +213,9 @@ impl StoreHandle {
     }
 
     pub fn save_draft(&self, draft: Draft) {
-        self.shared
-            .update(|jobs| jobs.draft = Some((draft, Instant::now())));
+        self.shared.update(|jobs| {
+            jobs.draft = Some((draft, Instant::now(), jobs.commits.len()));
+        });
     }
 
     pub fn commit(&self, commit: impl Into<Commit>) {
@@ -255,39 +257,40 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
             jobs.busy = true;
             (std::mem::take(&mut jobs.commits), jobs.draft.take())
         };
-        for mut commit in commits {
-            let landed = match &mut commit {
+        for (i, commit) in commits.into_iter().enumerate() {
+            if let Some(pending) = draft.take_if(|(.., before)| *before == i) {
+                save(store, pending, &mut report);
+            }
+            let landed = match &commit {
                 Commit::Note(note) => store.commit(note).map(|path| (note.id, path)),
-                Commit::Draft(committing) => {
-                    draft.take_if(|(pending, _)| pending.started == committing.started);
-                    store
-                        .commit_draft(committing)
-                        .map(|path| (committing.id, path))
-                }
+                Commit::Draft(draft) => store.commit_draft(draft),
             };
-            match landed {
-                Ok((id, path)) => {
-                    if let Err(error) = store.clear_draft(id) {
-                        report(Written::DraftFailed(error));
-                    }
-                    report(Written::Committed { id, path });
-                }
-                Err(error) => report(Written::CommitFailed {
+            report(match landed {
+                Ok((id, path)) => Written::Committed { id, path },
+                Err(error) => Written::CommitFailed {
                     commit: Box::new(commit),
                     error,
-                }),
-            }
+                },
+            });
         }
-        if let Some((draft, asked)) = draft {
-            match store.save_draft(&draft) {
-                Ok(()) => report(Written::Draft {
-                    durable: asked.elapsed(),
-                }),
-                Err(error) => report(Written::DraftFailed(error)),
-            }
+        if let Some(pending) = draft {
+            save(store, pending, &mut report);
         }
         shared.update(|jobs| jobs.busy = false);
     }
+}
+
+fn save(
+    store: &Store,
+    (draft, asked, _): (Draft, Instant, usize),
+    report: &mut impl FnMut(Written),
+) {
+    report(match store.save_draft(&draft) {
+        Ok(()) => Written::Draft {
+            durable: asked.elapsed(),
+        },
+        Err(error) => Written::DraftFailed(error),
+    });
 }
 
 #[cfg(test)]

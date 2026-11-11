@@ -179,11 +179,12 @@ fn a_commit_through_the_handle_reports_and_clears_the_draft() {
 fn committed_is_reported_after_the_draft_is_gone() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());
-    let draft_file = store.paths().draft();
     let (tx, rx) = mpsc::channel();
+    let reader = store.clone();
     let handle = StoreHandle::spawn(store.clone(), move |written| {
         if let Written::Committed { .. } = written {
-            tx.send(draft_file.exists()).expect("receiver alive");
+            let left = reader.load_draft().expect("loads");
+            tx.send(left).expect("receiver alive");
         }
     })
     .expect("spawn");
@@ -196,9 +197,8 @@ fn committed_is_reported_after_the_draft_is_gone() {
         }
         handle.commit(draft);
         handle.flush();
-        let draft_left = rx.recv_timeout(Duration::from_secs(5)).expect("Committed");
-        assert!(!draft_left, "the draft was still on disk at Committed");
-        assert!(!store.paths().draft().exists());
+        let left = rx.recv_timeout(Duration::from_secs(5)).expect("Committed");
+        assert_eq!(left, None, "the draft would come back at Committed");
     }
 }
 
@@ -213,9 +213,9 @@ fn a_draft_committed_days_after_it_started_is_stamped_at_commit() {
     let started = Timestamp::now() - SignedDuration::from_hours(48);
     let draft = Draft {
         id: id_at(started.as_millisecond() as u64, 7),
+        revision: 0,
         text: "typed over two days".into(),
         context: None,
-        started,
     };
     handle.save_draft(draft.clone());
     handle.flush();
@@ -262,35 +262,30 @@ fn every_step_of_a_draft_commit_leaves_a_draft_to_restore_or_one_note() {
     store.save_draft(&typed).expect("draft");
 
     std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o555)).expect("chmod");
-    let mut failed = typed.clone();
-    let result = store.commit_draft(&mut failed);
+    let result = store.commit_draft(&typed);
     std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
     result.expect_err("a read-only inbox");
-    assert_ne!(failed.id, typed.id, "the draft takes its commit id first");
-    assert_eq!(store.load_draft().expect("loads"), Some(failed));
+    assert_eq!(store.load_draft().expect("loads"), Some(typed.clone()));
 
-    let mut retried = typed.clone();
-    let path = store.commit_draft(&mut retried).expect("commit");
-    for mut again in [typed, retried.clone()] {
-        assert_eq!(store.commit_draft(&mut again).expect("again"), path);
-        assert_eq!(again.id, retried.id);
-    }
+    let (id, path) = store.commit_draft(&typed).expect("commit");
+    assert_eq!(
+        store.commit_draft(&typed).expect("again"),
+        (id, path.clone())
+    );
     assert_eq!(markdown_files(&inbox), [path]);
     assert_eq!(store.load_draft().expect("loads"), None, "its note exists");
 }
 
 #[test]
-fn committing_an_older_draft_leaves_a_later_one_on_disk() {
+fn committing_one_draft_leaves_another_drafts_text_on_disk() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());
-    let mut older = Draft::new("its first commit failed");
-    let mut later = Draft::new("typed after it");
-    later.started = older.started + SignedDuration::from_secs(1);
-    store.save_draft(&later).expect("draft");
+    let failed = Draft::new("its commit failed, so it is still a draft");
+    let next = Draft::new("typed and sent before the failure showed");
+    store.save_draft(&failed).expect("draft");
 
-    store.commit_draft(&mut older).expect("commit");
-    store.clear_draft(older.id).expect("clear");
-    assert_eq!(store.load_draft().expect("loads"), Some(later));
+    store.commit_draft(&next).expect("commit");
+    assert_eq!(store.load_draft().expect("loads"), Some(failed));
 }
 
 #[test]
@@ -325,25 +320,6 @@ fn a_failed_commit_keeps_the_draft() {
         Some(pending.text)
     );
     assert!(markdown_files(&inbox).is_empty());
-}
-
-#[test]
-fn a_draft_whose_note_was_saved_before_a_crash_is_not_restored() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = store_in(dir.path());
-    let draft = Draft::new("committed, then the process died");
-    store.save_draft(&draft).expect("draft");
-    store.commit(&draft.clone().into_note()).expect("commit");
-
-    assert_eq!(store.load_draft().expect("loads"), None);
-    assert!(
-        !store.paths().draft().exists(),
-        "the stale draft is deleted"
-    );
-
-    let unsaved = Draft::new("not committed yet");
-    store.save_draft(&unsaved).expect("draft");
-    assert_eq!(store.load_draft().expect("loads"), Some(unsaved));
 }
 
 #[test]

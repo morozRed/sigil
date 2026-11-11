@@ -7,6 +7,19 @@ use crate::note::{Draft, Note, NoteId};
 use crate::paths::Paths;
 use crate::writer::{Mode, create_dir_durable, remove_file, sync_dir, write_atomic};
 
+/// What `state/draft.md` holds. A draft keeps one id from its first autosave to its commit.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Saved {
+    Typing(Draft),
+    /// A commit of this text chose this note id. Whether the note landed is read from the inbox.
+    Committing(Draft, NoteId),
+    /// The note is durable. The text is gone, so nothing comes back as a draft.
+    Committed {
+        draft: NoteId,
+        note: NoteId,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     paths: Paths,
@@ -78,54 +91,84 @@ impl Store {
         Ok((text, parsed))
     }
 
+    /// A late autosave is dropped: one of a committed draft, or one older than the saved
+    /// revision. An autosave of a draft whose commit failed keeps the note id that commit chose,
+    /// so a retry with the same text finds its note.
     pub fn save_draft(&self, draft: &Draft) -> Result<()> {
-        create_dir_durable(&self.paths.state)?;
-        let text = frontmatter::render_draft(draft);
-        write_atomic(&self.paths.draft(), text.as_bytes(), Mode::Replace)
-    }
-
-    /// A draft whose note already exists was committed just before a crash, so it is deleted
-    /// instead of returned.
-    pub fn load_draft(&self) -> Result<Option<Draft>> {
-        let Some(draft) = self.saved_draft()? else {
-            return Ok(None);
-        };
-        if self.committed(draft.id).is_some() {
-            self.remove_draft()?;
-            return Ok(None);
-        }
-        Ok(Some(draft))
-    }
-
-    /// Stamps the note with the commit time. The draft takes a fresh id and is saved under it
-    /// before its note is written, so `load_draft` restores it until the note exists and drops
-    /// it after. A saved draft started later than this one is left alone. A retry whose earlier
-    /// try landed returns that note. The caller clears the draft by `draft.id` afterwards.
-    pub fn commit_draft(&self, draft: &mut Draft) -> Result<PathBuf> {
-        let saved = self.saved_draft().ok().flatten();
-        let same = saved.as_ref().filter(|s| s.started == draft.started);
-        for id in [Some(draft.id), same.map(|s| s.id)].into_iter().flatten() {
-            if let Some(path) = self.committed(id) {
-                draft.id = id;
-                return Ok(path);
+        let saved = match self.saved().ok().flatten() {
+            Some(Saved::Committed { draft: id, .. }) if id == draft.id => return Ok(()),
+            Some(Saved::Typing(old) | Saved::Committing(old, _))
+                if old.id == draft.id && old.revision > draft.revision =>
+            {
+                return Ok(());
             }
-        }
-        draft.id = NoteId::generate();
-        if saved.is_none_or(|s| s.started <= draft.started) {
-            self.save_draft(draft)?;
-        }
-        self.commit(&draft.clone().into_note())
+            Some(Saved::Committing(old, note)) if old.id == draft.id => {
+                Saved::Committing(draft.clone(), note)
+            }
+            _ => Saved::Typing(draft.clone()),
+        };
+        self.write_saved(&saved)
     }
 
-    /// Leaves the draft of any other note, so a commit never deletes text typed after it.
+    /// A commit cut short after its note landed is finished here instead of restored. Text
+    /// typed after a failed commit differs from that note, so it is restored.
+    pub fn load_draft(&self) -> Result<Option<Draft>> {
+        match self.saved()? {
+            Some(Saved::Typing(draft)) => Ok(Some(draft)),
+            Some(Saved::Committing(draft, note)) => match self.landed(note, &draft.text) {
+                Some(path) => self.finish(&draft, note, &path).map(|()| None),
+                None => Ok(Some(draft)),
+            },
+            None | Some(Saved::Committed { .. }) => Ok(None),
+        }
+    }
+
+    /// Stamps the note at commit time and returns its id and path. A retry, or a second
+    /// delivery of the same draft and text, returns the note an earlier try landed and syncs its
+    /// folder again. While `draft.md` holds another draft's uncommitted text, which happens when
+    /// that draft's commit failed, the note is written and `draft.md` is left alone.
+    pub fn commit_draft(&self, draft: &Draft) -> Result<(NoteId, PathBuf)> {
+        let saved = self.saved().ok().flatten();
+        let chosen = match &saved {
+            Some(Saved::Committing(s, note)) if s.id == draft.id => Some(*note),
+            Some(Saved::Committed { draft: id, note }) if *id == draft.id => Some(*note),
+            _ => None,
+        };
+        if let Some(note) = chosen
+            && let Some(path) = self.landed(note, &draft.text)
+        {
+            self.finish(draft, note, &path)?;
+            return Ok((note, path));
+        }
+        let other = matches!(
+            &saved,
+            Some(Saved::Typing(s) | Saved::Committing(s, _)) if s.id != draft.id
+        );
+        let note = NoteId::generate();
+        if !other {
+            self.write_saved(&Saved::Committing(draft.clone(), note))?;
+        }
+        let path = self.commit(&draft.clone().into_note(note))?;
+        if !other {
+            self.write_saved(&Saved::Committed {
+                draft: draft.id,
+                note,
+            })?;
+        }
+        Ok((note, path))
+    }
+
+    /// Leaves another draft, and a committed one, in place.
     pub fn clear_draft(&self, id: NoteId) -> Result<()> {
-        match self.saved_draft()? {
-            Some(draft) if draft.id == id => self.remove_draft(),
+        match self.saved()? {
+            Some(Saved::Typing(draft) | Saved::Committing(draft, _)) if draft.id == id => {
+                self.remove_draft()
+            }
             _ => Ok(()),
         }
     }
 
-    fn saved_draft(&self) -> Result<Option<Draft>> {
+    fn saved(&self) -> Result<Option<Saved>> {
         let path = self.paths.draft();
         match std::fs::read_to_string(&path) {
             Ok(text) => frontmatter::parse_draft(&path, &text).map(Some),
@@ -134,10 +177,34 @@ impl Store {
         }
     }
 
-    fn committed(&self, id: NoteId) -> Option<PathBuf> {
-        self.inbox_paths(id)
-            .into_iter()
-            .find(|path| self.holds(path, id))
+    fn write_saved(&self, saved: &Saved) -> Result<()> {
+        create_dir_durable(&self.paths.state)?;
+        let text = frontmatter::render_draft(saved);
+        write_atomic(&self.paths.draft(), text.as_bytes(), Mode::Replace)
+    }
+
+    /// Ids alone cannot tell a landed commit from text typed after it, so the body decides.
+    fn landed(&self, note: NoteId, text: &str) -> Option<PathBuf> {
+        self.inbox_paths(note).into_iter().find(|path| {
+            self.read(path)
+                .is_ok_and(|(_, parsed)| parsed.id() == Some(note) && parsed.body() == text)
+        })
+    }
+
+    /// The folder fsync may be what failed before. Text typed since stays a draft.
+    fn finish(&self, draft: &Draft, note: NoteId, path: &Path) -> Result<()> {
+        sync_dir(path.parent().expect("a note has a folder"))?;
+        match self.saved()? {
+            Some(Saved::Committing(saved, _))
+                if saved.id == draft.id && saved.text == draft.text =>
+            {
+                self.write_saved(&Saved::Committed {
+                    draft: draft.id,
+                    note,
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     fn remove_draft(&self) -> Result<()> {

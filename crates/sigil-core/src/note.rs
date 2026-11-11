@@ -287,27 +287,28 @@ impl Note {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
-    /// Replaced by a fresh id when a commit starts, and saved before the note is written under
-    /// it, so the note is stamped at commit time and a draft whose note exists is committed.
+    /// Names the draft from its first keystroke to its commit, retries included. Its note gets
+    /// a fresh id when the commit starts, so the note is stamped at commit time.
     pub id: NoteId,
+    /// The panel adds one per edit. An autosave that fires late with an older revision than the
+    /// saved draft is dropped, so it cannot overwrite newer text.
+    pub revision: u64,
     pub text: String,
     pub context: Option<CaptureContext>,
-    /// Names the draft across that id change. A commit never replaces a later-started draft.
-    pub started: Timestamp,
 }
 
 impl Draft {
     pub fn new(text: impl Into<String>) -> Draft {
         Draft {
             id: NoteId::generate(),
+            revision: 0,
             text: text.into(),
             context: None,
-            started: Timestamp::now(),
         }
     }
 
-    pub(crate) fn into_note(self) -> Note {
-        let mut note = Note::with_id(self.id, self.text, Source::Panel);
+    pub(crate) fn into_note(self, id: NoteId) -> Note {
+        let mut note = Note::with_id(id, self.text, Source::Panel);
         note.context = self.context;
         note
     }
