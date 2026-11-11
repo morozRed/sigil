@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sigil",
+    "crates/sigil-core",
+    "crates/sigil-index",
+    "crates/sigil-hooks",
+    "crates/sigil-acp",
+    "crates/sigil-agents",
+    "crates/sigil-mac",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# One pin for every rune crate. A bump PR (RB-n) changes these three revs and nothing else.
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "b5f8c8f394566d7ffb156b618f0dab0bb7465e3a" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "b5f8c8f394566d7ffb156b618f0dab0bb7465e3a" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "b5f8c8f394566d7ffb156b618f0dab0bb7465e3a" }
+clap = { version = "4.5", features = ["derive"] }
+serde_json = "1"
+
+# Full debug info for Rune made its own test builds take 18-23 GB of RAM (Rune's Cargo.toml).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Perf probes build with this, as Rune's bench scripts do: release codegen without incremental.
+[profile.perf]
+inherits = "release"
+opt-level = 3
+codegen-units = 16
+lto = false
+debug = false
+incremental = false
