@@ -29,29 +29,30 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
 
 ## Rune version
 
-SG-01 pins the newest Rune `dev` commit when it starts (`3675303d` on 11 Nov 2026, checked against GitHub. Rune has no releases or tags, so the `dev` tip is the latest Rune). After that the pin stays put. Rune moves only when you ask, or when a PR needs a Rune fix it lacks. Then a small bump PR moves Rune to the newest `dev`, changes nothing else, and must pass the Rune API compile check and the summon speed test. Your local Rune checkout (`tabular/pin`) is never used as the pin.
+SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 2026. That is one commit past `3675303d`, where the plan checked Rune's APIs. Rune has no releases or tags, so the `dev` tip is the latest Rune. After that the pin stays put. Rune moves only when you ask, or when a PR needs a Rune fix it lacks. Then a small bump PR moves Rune to the newest `dev`, changes nothing else, and must pass the Rune API compile check and the summon speed test. Your local Rune checkout (`tabular/pin`) is never used as the pin.
 
 ## Before batch 1 (you)
 
 - Create the GitHub repo `morozRed/sigil`, private until it is open-sourced. Done on 11 Nov 2026.
 - Grant Accessibility and Screen Recording to the terminal that runs native lanes.
+- Fix GitHub Actions billing. Actions cannot start on this repo, because the account's payments failed or its spending limit is too low. Until you fix it, each PR's checks (fmt, clippy, tests and the file-size script) run locally at the exact head in place of CI.
 - Free ⌘⇧Space before the SG-03 review. Sigil keeps ⌘⇧Space (decided 9 Nov 2026), and the chord is already registered on this Mac, most likely by 1Password Quick Access. Rebind or clear that shortcut in 1Password's settings. Test lanes use ⌃⌥⌘Space, so batch 1 to 3 work does not wait on this.
 
 ## Batch 1
 
-**SG-01 scaffold and plate.** We get a Rust workspace pinned to Rune upstream `dev`, a `sigil` binary, and a hidden Dock-less app that draws the design's plate (720 pt wide, 48 pt field, graphite `#1b1b1b` with a `#3a3a3a` edge, 14 pt corners, Inter, which Rune already ships). No hotkey yet. CI, an API compile check for Rune bumps, and baseline speed numbers.
+**SG-01 scaffold and plate.** Merged on 11 Nov 2026 as PR #1. We get a Rust workspace pinned to Rune upstream `dev`, a `sigil` binary, and a hidden Dock-less app that draws the design's plate (720 pt wide, 48 pt field, graphite `#1b1b1b` with a `#3a3a3a` edge, 14 pt circular corners, Inter with the design's `cv11` and `ss01` features, which Rune already ships). No hotkey yet. CI, an API compile check for Rune bumps, and baseline speed numbers. First pixels take 24 ms, and the hidden app uses 0.0034% CPU and 0.017 wakeups per second.
 
 ## Batch 2
 
-**SG-02 store.** We get notes saved as Markdown in `~/.sigil/notes/`, `config.yaml`, and the CLI `sigil add "text"` and `sigil show <id>`. Crash-safe writes on a background thread.
+**SG-02 store.** We get notes saved as Markdown in `~/.sigil/notes/`, `config.yaml`, and the CLI `sigil add "text"` and `sigil show <id>`. Crash-safe writes on a background thread, with plain `fsync` on the file and the folder. The Disk spike measured that at 0.5 ms p95, where Rust's `sync_all` takes about 20 ms on macOS.
 
 ## Batch 3 (parallel)
 
 - **SG-03 capture.** ⌘⇧Space opens the panel over any app with a one-line field, "What just happened?". Enter saves and shows "Saved locally". Esc or a click away hides it and keeps the draft. Focus returns to the app you were in. **First usable Sigil.**
 - **SG-04 search.** `sigil search <words>` over all notes, from a rebuildable index. `--timing` prints how long the index check and the query took.
 - **SG-05 hooks.** Hooks in `~/.sigil/hooks/*.yaml`, run by hand with `sigil hooks run`, with a run log.
-- **SG-06 agents from the CLI.** `sigil ask "…" --note <id>` talks to Claude or another agent over ACP and saves the transcript as a note.
-- **SG-07 agent tracking.** Claude Code's hooks report each session to Sigil as it starts, waits on you, and ends. Codex joins if its hooks allow it (to check). Live state is running, waiting on you, or done, with elapsed time. Percent progress like "60% into the atlas" is not something agents report, so it is out.
+- **SG-06 agents from the CLI.** `sigil ask "…" --note <id>` talks to Claude or another agent over ACP and saves the transcript as a note. Claude runs through `@agentclientprotocol/claude-agent-acp` on your existing Claude Code login. Every session starts with Claude's write and shell tools off, because the adapter otherwise edits files without asking.
+- **SG-07 agent tracking.** Claude Code's and Codex's hooks report each session to Sigil as it runs, waits on you, and ends. A permission request means waiting on you. Codex runs the hooks only after you trust them in its `/hooks` screen. Live state is running, waiting on you, or done, with elapsed time. Percent progress like "60% into the atlas" is not something agents report, so it is out.
 
 ## Batch 4 (parallel, after SG-03)
 
@@ -92,15 +93,15 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 
 ## Spikes before the PRs they gate
 
-| Spike | Question | Gates |
-| --- | --- | --- |
-| Focus | Does Esc return keys to the prior app, including full-screen Spaces, while the "Saved locally" toast still shows? | SG-03 |
-| Disk | How fast are crash-safe writes and the folder scan on 10,000 notes? | SG-02, SG-04 |
-| ACP | Does the Claude Code ACP adapter work from a Rust client, which auth does it use, and can it start with its own write and execute tools off? | SG-06, SG-15 |
-| Live agents | Which Claude Code and Codex hooks report start, waiting, and end? | SG-07 |
-| launchd | Do calendar jobs fire once after sleep and after a reboot, and can a launchd job find `node` and the Claude login? | SG-14, SG-15 |
-| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 |
-| Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 |
+| Spike | Question | Gates | Status |
+| --- | --- | --- | --- |
+| Focus | Does Esc return keys to the prior app, including full-screen Spaces, while the "Saved locally" toast still shows? | SG-03 | Open |
+| Disk | How fast are crash-safe writes and the folder scan on 10,000 notes? | SG-02, SG-04 | Passed 11 Nov 2026 |
+| ACP | Does the Claude Code ACP adapter work from a Rust client, which auth does it use, and can it start with its own write and execute tools off? | SG-06, SG-15 | Passed 11 Nov 2026 |
+| Live agents | Which Claude Code and Codex hooks report start, waiting, and end? | SG-07 | Passed 11 Nov 2026 |
+| launchd | Do calendar jobs fire once after sleep and after a reboot, and can a launchd job find `node` and the Claude login? | SG-14, SG-15 | Open |
+| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 | Open |
+| Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 | Open |
 
 ## Later, not v1
 
