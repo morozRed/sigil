@@ -87,32 +87,57 @@ impl Store {
     /// A draft whose note already exists was committed just before a crash, so it is deleted
     /// instead of returned.
     pub fn load_draft(&self) -> Result<Option<Draft>> {
-        let path = self.paths.draft();
-        let draft = match std::fs::read_to_string(&path) {
-            Ok(text) => frontmatter::parse_draft(&path, &text)?,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Error::io(path)(e)),
+        let Some(draft) = self.saved_draft()? else {
+            return Ok(None);
         };
-        if self
-            .inbox_paths(draft.id)
-            .iter()
-            .any(|p| self.holds(p, draft.id))
-        {
+        if self.committed(draft.id).is_some() {
             self.remove_draft()?;
             return Ok(None);
         }
         Ok(Some(draft))
     }
 
+    /// Stamps the note with the commit time. The draft takes a fresh id and is saved under it
+    /// before its note is written, so `load_draft` restores it until the note exists and drops
+    /// it after. A saved draft started later than this one is left alone. A retry whose earlier
+    /// try landed returns that note. The caller clears the draft by `draft.id` afterwards.
+    pub fn commit_draft(&self, draft: &mut Draft) -> Result<PathBuf> {
+        let saved = self.saved_draft().ok().flatten();
+        let same = saved.as_ref().filter(|s| s.started == draft.started);
+        for id in [Some(draft.id), same.map(|s| s.id)].into_iter().flatten() {
+            if let Some(path) = self.committed(id) {
+                draft.id = id;
+                return Ok(path);
+            }
+        }
+        draft.id = NoteId::generate();
+        if saved.is_none_or(|s| s.started <= draft.started) {
+            self.save_draft(draft)?;
+        }
+        self.commit(&draft.clone().into_note())
+    }
+
     /// Leaves the draft of any other note, so a commit never deletes text typed after it.
     pub fn clear_draft(&self, id: NoteId) -> Result<()> {
+        match self.saved_draft()? {
+            Some(draft) if draft.id == id => self.remove_draft(),
+            _ => Ok(()),
+        }
+    }
+
+    fn saved_draft(&self) -> Result<Option<Draft>> {
         let path = self.paths.draft();
         match std::fs::read_to_string(&path) {
-            Ok(text) if frontmatter::parse_draft(&path, &text)?.id == id => self.remove_draft(),
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Ok(text) => frontmatter::parse_draft(&path, &text).map(Some),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Error::io(path)(e)),
         }
+    }
+
+    fn committed(&self, id: NoteId) -> Option<PathBuf> {
+        self.inbox_paths(id)
+            .into_iter()
+            .find(|path| self.holds(path, id))
     }
 
     fn remove_draft(&self) -> Result<()> {

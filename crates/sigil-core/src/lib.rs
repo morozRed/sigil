@@ -15,4 +15,4 @@ pub use note::{
 };
 pub use paths::Paths;
 pub use store::Store;
-pub use writer::{StoreHandle, Written};
+pub use writer::{Commit, StoreHandle, Written};

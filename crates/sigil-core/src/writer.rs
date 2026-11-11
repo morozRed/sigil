@@ -114,17 +114,38 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
+/// A draft's note is stamped when its commit starts, not when the draft started. A failed commit
+/// hands the draft back with the id it was given, and committing that again cannot write a
+/// second note.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Commit {
+    Note(Note),
+    Draft(Draft),
+}
+
+impl From<Note> for Commit {
+    fn from(note: Note) -> Commit {
+        Commit::Note(note)
+    }
+}
+
+impl From<Draft> for Commit {
+    fn from(draft: Draft) -> Commit {
+        Commit::Draft(draft)
+    }
+}
+
 #[derive(Debug)]
 pub enum Written {
     Draft { durable: Duration },
     DraftFailed(Error),
     Committed { id: NoteId, path: PathBuf },
-    CommitFailed { note: Box<Note>, error: Error },
+    CommitFailed { commit: Box<Commit>, error: Error },
 }
 
 /// Calls return without touching disk. Drafts are latest-wins and commits are written in order.
-/// A commit that lands deletes its own draft, pending or saved, before it reports `Committed`.
-/// A commit that fails leaves the draft alone.
+/// A draft commit that lands deletes its draft, pending or saved, before it reports `Committed`.
+/// A commit that fails leaves the draft on disk.
 pub struct StoreHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -138,7 +159,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Jobs {
-    commits: VecDeque<Note>,
+    commits: VecDeque<Commit>,
     draft: Option<(Draft, Instant)>,
     busy: bool,
     closing: bool,
@@ -181,8 +202,9 @@ impl StoreHandle {
             .update(|jobs| jobs.draft = Some((draft, Instant::now())));
     }
 
-    pub fn commit(&self, note: Note) {
-        self.shared.update(|jobs| jobs.commits.push_back(note));
+    pub fn commit(&self, commit: impl Into<Commit>) {
+        let commit = commit.into();
+        self.shared.update(|jobs| jobs.commits.push_back(commit));
     }
 
     pub fn flush(&self) {
@@ -219,17 +241,25 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
             jobs.busy = true;
             (std::mem::take(&mut jobs.commits), jobs.draft.take())
         };
-        for note in commits {
-            match store.commit(&note) {
-                Ok(path) => {
-                    draft.take_if(|(draft, _)| draft.id == note.id);
-                    if let Err(error) = store.clear_draft(note.id) {
+        for mut commit in commits {
+            let landed = match &mut commit {
+                Commit::Note(note) => store.commit(note).map(|path| (note.id, path)),
+                Commit::Draft(committing) => {
+                    draft.take_if(|(pending, _)| pending.started == committing.started);
+                    store
+                        .commit_draft(committing)
+                        .map(|path| (committing.id, path))
+                }
+            };
+            match landed {
+                Ok((id, path)) => {
+                    if let Err(error) = store.clear_draft(id) {
                         report(Written::DraftFailed(error));
                     }
-                    report(Written::Committed { id: note.id, path });
+                    report(Written::Committed { id, path });
                 }
                 Err(error) => report(Written::CommitFailed {
-                    note: Box::new(note),
+                    commit: Box::new(commit),
                     error,
                 }),
             }

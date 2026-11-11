@@ -287,11 +287,12 @@ impl Note {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
-    /// The id its note is committed under, fixed when the draft starts, so a draft whose note
-    /// already exists is known to be committed.
+    /// Replaced by a fresh id when a commit starts, and saved before the note is written under
+    /// it, so the note is stamped at commit time and a draft whose note exists is committed.
     pub id: NoteId,
     pub text: String,
     pub context: Option<CaptureContext>,
+    /// Names the draft across that id change. A commit never replaces a later-started draft.
     pub started: Timestamp,
 }
 
@@ -305,7 +306,7 @@ impl Draft {
         }
     }
 
-    pub fn into_note(self) -> Note {
+    pub(crate) fn into_note(self) -> Note {
         let mut note = Note::with_id(self.id, self.text, Source::Panel);
         note.context = self.context;
         note

@@ -3,12 +3,13 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp};
 use ulid::Ulid;
 
 use super::*;
 use crate::config::Config;
 use crate::note::Source;
-use crate::writer::{StoreHandle, Written};
+use crate::writer::{Commit, StoreHandle, Written};
 
 const KILL_HOME: &str = "SIGIL_TEST_KILL_HOME";
 const BODY_END: &str = "\nthe last line of the note\n";
@@ -159,9 +160,7 @@ fn a_commit_through_the_handle_reports_and_clears_the_draft() {
     assert!(store.load_draft().expect("loads").is_some());
 
     draft.text = "typed".into();
-    let note = draft.into_note();
-    let id = note.id;
-    handle.commit(note);
+    handle.commit(draft);
     handle.flush();
     assert_eq!(store.load_draft().expect("loads"), None);
 
@@ -172,7 +171,7 @@ fn a_commit_through_the_handle_reports_and_clears_the_draft() {
             _ => None,
         })
         .expect("a Committed report");
-    assert_eq!(committed.0, id);
+    assert_eq!(store.find(committed.0).expect("found"), committed.1);
     assert_eq!(body_of(&store, &committed.1), "typed");
 }
 
@@ -195,12 +194,103 @@ fn committed_is_reported_after_the_draft_is_gone() {
         if wait {
             handle.flush();
         }
-        handle.commit(draft.into_note());
+        handle.commit(draft);
         handle.flush();
         let draft_left = rx.recv_timeout(Duration::from_secs(5)).expect("Committed");
         assert!(!draft_left, "the draft was still on disk at Committed");
         assert!(!store.paths().draft().exists());
     }
+}
+
+#[test]
+fn a_draft_committed_days_after_it_started_is_stamped_at_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let (tx, rx) = mpsc::channel();
+    let handle =
+        StoreHandle::spawn(store.clone(), move |w| tx.send(w).expect("alive")).expect("spawn");
+
+    let started = Timestamp::now() - SignedDuration::from_hours(48);
+    let draft = Draft {
+        id: id_at(started.as_millisecond() as u64, 7),
+        text: "typed over two days".into(),
+        context: None,
+        started,
+    };
+    handle.save_draft(draft.clone());
+    handle.flush();
+    let before = Timestamp::from_second(Timestamp::now().as_second()).expect("a whole second");
+    handle.commit(draft);
+    handle.flush();
+    let after = Timestamp::now();
+
+    let (id, path) = rx
+        .try_iter()
+        .find_map(|w| match w {
+            Written::Committed { id, path } => Some((id, path)),
+            _ => None,
+        })
+        .expect("a Committed report");
+    let Parsed::Note(note) = store.read(&path).expect("reads").1 else {
+        panic!("{} is not a schema 1 note", path.display());
+    };
+    assert_eq!(note.id, id);
+    assert!(
+        before <= note.created && note.created <= after,
+        "created {} is not the commit time, between {before} and {after}",
+        note.created
+    );
+    let month = note.created.strftime("%Y/%m").to_string();
+    let stamp = note.created.strftime("%Y%m%dT%H%M%SZ").to_string();
+    assert_eq!(
+        path.parent(),
+        Some(store.paths().inbox().join(month).as_path())
+    );
+    let name = path.file_name().expect("name").to_string_lossy();
+    assert!(name.starts_with(&stamp), "{name} is not stamped {stamp}");
+    assert_eq!(note.body, "typed over two days");
+    assert_eq!(store.load_draft().expect("loads"), None);
+}
+
+#[test]
+fn every_step_of_a_draft_commit_leaves_a_draft_to_restore_or_one_note() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let inbox = store.paths().inbox();
+    std::fs::create_dir_all(&inbox).expect("inbox");
+    let typed = Draft::new("typed, then committed");
+    store.save_draft(&typed).expect("draft");
+
+    std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let mut failed = typed.clone();
+    let result = store.commit_draft(&mut failed);
+    std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+    result.expect_err("a read-only inbox");
+    assert_ne!(failed.id, typed.id, "the draft takes its commit id first");
+    assert_eq!(store.load_draft().expect("loads"), Some(failed));
+
+    let mut retried = typed.clone();
+    let path = store.commit_draft(&mut retried).expect("commit");
+    for mut again in [typed, retried.clone()] {
+        assert_eq!(store.commit_draft(&mut again).expect("again"), path);
+        assert_eq!(again.id, retried.id);
+    }
+    assert_eq!(markdown_files(&inbox), [path]);
+    assert_eq!(store.load_draft().expect("loads"), None, "its note exists");
+}
+
+#[test]
+fn committing_an_older_draft_leaves_a_later_one_on_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let mut older = Draft::new("its first commit failed");
+    let mut later = Draft::new("typed after it");
+    later.started = older.started + SignedDuration::from_secs(1);
+    store.save_draft(&later).expect("draft");
+
+    store.commit_draft(&mut older).expect("commit");
+    store.clear_draft(older.id).expect("clear");
+    assert_eq!(store.load_draft().expect("loads"), Some(later));
 }
 
 #[test]
@@ -215,13 +305,13 @@ fn a_failed_commit_keeps_the_draft() {
     let saved = Draft::new("saved before the commit");
     handle.save_draft(saved.clone());
     handle.flush();
-    handle.commit(saved.clone().into_note());
+    handle.commit(saved.clone());
     handle.flush();
     let after_saved = store.load_draft();
 
     let pending = Draft::new("never saved on its own");
     handle.save_draft(pending.clone());
-    handle.commit(pending.clone().into_note());
+    handle.commit(pending.clone());
     handle.flush();
     let after_pending = store.load_draft();
 
@@ -322,7 +412,10 @@ fn a_failed_commit_hands_the_note_back() {
     handle.commit(Note::new("do not lose me", Source::Panel));
     drop(handle);
     match rx.recv_timeout(Duration::from_secs(5)).expect("a report") {
-        Written::CommitFailed { note, .. } => assert_eq!(note.body, "do not lose me"),
+        Written::CommitFailed { commit, .. } => match *commit {
+            Commit::Note(note) => assert_eq!(note.body, "do not lose me"),
+            other => panic!("expected the note back, got {other:?}"),
+        },
         other => panic!("expected CommitFailed, got {other:?}"),
     }
 }
