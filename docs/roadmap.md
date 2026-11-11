@@ -35,7 +35,7 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 
 - Create the GitHub repo `morozRed/sigil`, private until it is open-sourced. Done on 11 Nov 2026.
 - Grant Accessibility and Screen Recording to the terminal that runs native lanes.
-- Fix GitHub Actions billing. Actions cannot start on this repo, because the account's payments failed or its spending limit is too low. Until you fix it, each PR's checks (fmt, clippy, tests and the file-size script) run locally at the exact head in place of CI.
+- GitHub Actions cannot start on this repo, and you decided on 11 Nov 2026 not to fix that. Each PR's checks (fmt, clippy, tests and the file-size script) run locally at the exact head instead. The workflow file stays for when the repo goes public.
 - Free ⌘⇧Space before the SG-03 review. Sigil keeps ⌘⇧Space (decided 9 Nov 2026), and the chord is already registered on this Mac, most likely by 1Password Quick Access. Rebind or clear that shortcut in 1Password's settings. Test lanes use ⌃⌥⌘Space, so batch 1 to 3 work does not wait on this.
 
 ## Batch 1
