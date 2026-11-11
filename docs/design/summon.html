@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sigil Summon</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens follow the existing Pencil frame: graphite plate, one orange, two greys. */
+:root {
+  --k: 1.4;                     /* motion multiplier: 1.4 normal, 7 in slow motion */
+  --w: 720px;
+  --desk: #0c0c0c;
+  --plate: #1b1b1b;
+  --plate-edge: #3a3a3a;
+  --hair: #2a2a2a;
+  --seg: #242424;
+  --seg-on: #303030;
+  --ink: #f2f2f2;
+  --ink-2: #8e8e8e;
+  --ink-3: #5f5f5f;
+  --orange: #ff6a1f;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --roll: cubic-bezier(.55, 0, .15, 1);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: radial-gradient(90% 70% at 50% 30%, #1d1d1d, var(--desk));
+  color: var(--ink);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* the app you were in, dimmed */
+.window {
+  position: absolute; left: 50%; top: 10vh; transform: translateX(-50%);
+  width: min(1000px, calc(100vw - 40px)); height: 62vh; border-radius: 12px;
+  background: #151515; border: 1px solid #1f1f1f; padding: 48px 56px; opacity: .7;
+}
+.window i { display: block; height: 8px; border-radius: 4px; background: #222; margin-bottom: 16px; }
+
+/* ---------- panel ---------- */
+#panel { position: absolute; top: 20vh; left: 50%; width: var(--w); margin-left: calc(var(--w) / -2); }
+#panel[hidden] { display: none; }
+
+#shell {
+  position: absolute; left: 50%; top: 10px; width: 28px; height: 28px;
+  transform: translateX(-50%);
+  background: var(--plate); border: 1px solid var(--plate-edge); border-radius: 7px;
+  box-shadow: 0 30px 80px -20px rgba(0,0,0,.7), 0 2px 10px rgba(0,0,0,.4);
+  overflow: hidden; opacity: 0;
+  transition:
+    width calc(320ms * var(--k)) var(--roll),
+    height calc(340ms * var(--k)) var(--ease),
+    top calc(320ms * var(--k)) var(--roll),
+    border-radius calc(300ms * var(--k)) var(--roll),
+    opacity calc(90ms * var(--k)) linear;
+}
+.content { position: absolute; top: -1px; left: 50%; width: var(--w); transform: translateX(-50%); }
+
+.r-input { height: 48px; display: flex; align-items: center; gap: 16px; padding: 0 20px 0 54px; }
+#input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: none; padding: 0;
+  font: 400 17px/24px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: -.01em;
+  color: var(--ink); caret-color: var(--orange);
+}
+#input::placeholder { color: var(--ink-3); }
+.hint { flex: none; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
+.hint b { font-weight: 500; color: var(--ink-2); margin-left: 4px; }
+
+.r-tabs { height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0 20px; }
+.tabs { display: flex; gap: 6px; margin-left: -8px; }
+.tab {
+  font: 500 15px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
+  padding: 8px; border-radius: 7px; cursor: pointer; transition: color 120ms;
+}
+.tab[aria-selected="true"] { color: var(--ink); }
+.tab:hover { color: var(--ink); }
+.tab .num {
+  display: inline-block; max-width: 0; margin-left: 0; overflow: hidden; vertical-align: baseline;
+  font-size: 12px; font-weight: 400; color: var(--ink-3); opacity: 0;
+  transition: max-width 140ms var(--ease), margin-left 140ms var(--ease), opacity 120ms linear;
+}
+#panel.mods .tab .num { max-width: 28px; margin-left: 6px; opacity: 1; }
+.seg { display: flex; background: var(--seg); border-radius: 8px; padding: 3px; }
+.seg button {
+  font: 500 13.5px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
+  padding: 7px 12px; border-radius: 6px; cursor: pointer;
+}
+.seg button[aria-pressed="true"] { background: var(--seg-on); color: var(--ink); }
+
+.r-body { padding: 18px 20px 26px; min-height: 120px; }
+.label { font-size: 13.5px; color: var(--ink-2); margin: 0 0 12px; }
+.summary { margin: 0; font-size: 27px; line-height: 39px; font-weight: 500; letter-spacing: -.028em; color: var(--ink-2); }
+.summary .hi { color: var(--ink); }
+.summary .warn { color: var(--orange); }
+.list { margin: 0; padding: 0; list-style: none; }
+.list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
+.list time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.list .warn { color: var(--orange); }
+
+.r-foot {
+  height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 0 20px; border-top: 1px solid var(--hair); font-size: 12.5px; color: var(--ink-3); white-space: nowrap;
+}
+.keys { display: flex; gap: 20px; }
+.keys b { font-weight: 500; color: var(--ink-2); margin-right: 5px; }
+
+/* everything below the input waits for the panel to extend */
+.r-tabs, .r-body, .r-foot { opacity: 0; transform: translateY(-4px); transition: opacity calc(160ms * var(--k)) ease-out, transform calc(220ms * var(--k)) var(--ease); }
+.r-input > * { opacity: 0; transition: opacity calc(150ms * var(--k)) ease-out; }
+
+#panel[data-stage="field"] .r-input > *,
+#panel[data-stage="full"] .r-input > * { opacity: 1; transition-delay: calc(140ms * var(--k)); }
+#panel[data-stage="full"] .r-tabs { opacity: 1; transform: none; transition-delay: calc(40ms * var(--k)); }
+#panel[data-stage="full"] .r-body { opacity: 1; transform: none; transition-delay: calc(90ms * var(--k)); }
+#panel[data-stage="full"] .r-foot { opacity: 1; transform: none; transition-delay: calc(170ms * var(--k)); }
+#panel[data-stage="field"] .r-input > *, #panel[data-stage="full"] .r-input > * { transition-delay: calc(140ms * var(--k)); }
+
+/* ---------- the sigil ---------- */
+#badge {
+  position: absolute; top: 10px; left: 14px; width: 28px; height: 28px; pointer-events: none;
+  translate: calc(var(--w) / 2 - 28px) 0; rotate: 0deg; scale: .7; opacity: 0;
+  transition:
+    translate calc(320ms * var(--k)) var(--roll),
+    rotate calc(320ms * var(--k)) var(--roll),
+    scale calc(160ms * var(--k)) var(--ease),
+    opacity calc(120ms * var(--k)) linear;
+}
+#badge svg { display: block; width: 28px; height: 28px; overflow: visible; }
+#badge .star { fill: none; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
+  transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1); }
+#badge.drawn .star { stroke-dashoffset: 0; }
+#panel:not([data-stage="off"]) #badge { opacity: 1; scale: 1; }
+#panel[data-stage="field"] #badge, #panel[data-stage="full"] #badge { translate: 0 0; rotate: -360deg; }
+#panel[data-stage="field"] #shell, #panel[data-stage="full"] #shell {
+  top: 0; left: 50%; width: var(--w); height: 48px; border-radius: 14px; opacity: 1;
+}
+
+#toast {
+  position: absolute; top: 46px; left: 50%; transform: translateX(-50%);
+  font-size: 12.5px; color: var(--ink-2); white-space: nowrap; opacity: 0;
+  transition: opacity calc(150ms * var(--k)) linear;
+}
+#toast.on { opacity: 1; }
+
+/* ---------- review controls ---------- */
+.controls {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 18px; flex-wrap: wrap; justify-content: center;
+  width: max-content; max-width: calc(100vw - 32px); padding: 9px 14px;
+  border-radius: 12px; background: #161616; border: 1px solid #262626; font-size: 12.5px; color: var(--ink-2);
+}
+.controls button { font: inherit; color: var(--ink); background: #232323; border: 1px solid #2e2e2e; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+.controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.controls :focus-visible, .tab:focus-visible, .seg button:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.stages { display: flex; gap: 12px; margin: 0; padding: 0; list-style: none; color: var(--ink-3); }
+.stages li.lit { color: var(--ink); }
+
+@media (max-width: 560px) {
+  .seg, .keys, .stages { display: none; }
+  .summary { font-size: 22px; line-height: 31px; }
+}
+@media (prefers-reduced-motion: reduce) { :root { --k: 0.001; } }
+</style>
+</head>
+<body>
+<div class="window" aria-hidden="true">
+  <i style="width:34%"></i><i style="width:70%"></i><i style="width:58%"></i><i style="width:76%"></i><i style="width:46%"></i>
+</div>
+
+<div id="panel" data-stage="off" hidden role="dialog" aria-label="Sigil">
+  <div id="shell">
+    <div class="content" id="content">
+      <div class="r-input">
+        <input id="input" autocomplete="off" spellcheck="false" aria-label="Note" placeholder="What just happened?">
+        <span class="hint" id="hint">↵ save</span>
+      </div>
+      <div class="r-tabs">
+        <div class="tabs" role="tablist" id="tabs">
+          <button class="tab" role="tab" data-tab="today" aria-selected="true" aria-keyshortcuts="Meta+1">Today<span class="num">⌘1</span></button>
+          <button class="tab" role="tab" data-tab="brief" aria-selected="false" aria-keyshortcuts="Meta+2">Brief<span class="num">⌘2</span></button>
+          <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+3">Agents<span class="num">⌘3</span></button>
+          <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+4">Hooks<span class="num">⌘4</span></button>
+        </div>
+        <div class="seg" id="seg">
+          <button data-view="summary" aria-pressed="true">Summary</button>
+          <button data-view="list" aria-pressed="false">List</button>
+        </div>
+      </div>
+      <div class="r-body" id="body"></div>
+      <div class="r-foot">
+        <span>Saved locally the moment you type</span>
+        <span class="keys"><span><b>↵</b>open</span><span><b>⌘1–4</b>switch</span><span><b>esc</b>hide</span></span>
+      </div>
+    </div>
+  </div>
+  <div id="badge" aria-hidden="true">
+    <svg viewBox="0 0 26 26">
+      <path class="star" pathLength="1" stroke-linejoin="round" d="M10.70 9.02 L10.70 1.40 A2.3 2.3 0 0 1 15.30 1.40 L15.30 9.02 L21.90 5.21 A2.3 2.3 0 0 1 24.20 9.19 L17.60 13.00 L24.20 16.81 A2.3 2.3 0 0 1 21.90 20.79 L15.30 16.98 L15.30 24.60 A2.3 2.3 0 0 1 10.70 24.60 L10.70 16.98 L4.10 20.79 A2.3 2.3 0 0 1 1.80 16.81 L8.40 13.00 L1.80 9.19 A2.3 2.3 0 0 1 4.10 5.21 Z"/>
+    </svg>
+  </div>
+  <div id="toast" role="status"></div>
+</div>
+
+<footer class="controls">
+  <ol class="stages" aria-label="Opening stages"><li data-s="1">1 Sigil</li><li data-s="2">2 Roll</li><li data-s="3">3 Field</li><li data-s="4">4 Extend</li></ol>
+  <button id="b-summon" type="button">Summon  ⌘⇧Space</button>
+  <label><input type="checkbox" id="t-slow" autocomplete="off"> Slow motion</label>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const panel = $('#panel'), shell = $('#shell'), badge = $('#badge'), input = $('#input'),
+      hint = $('#hint'), body = $('#body'), toast = $('#toast'), content = $('#content');
+
+/* ---------- content, from the Pencil frame ---------- */
+const S = (cls, t) => `<span class="${cls}">${t}</span>`;
+const tabs = {
+  today: {
+    label: 'Today so far',
+    summary: [S('', 'The router race is ') + S('hi', 'fixed.'), S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
+    list: [['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
+  },
+  brief: {
+    label: 'Morning brief',
+    summary: [S('', 'Yesterday you ') + S('hi', 'shipped 3 fixes.'), S('hi', 'One review ') + S('warn', 'is waiting on you.'), S('', 'First up: ') + S('hi', 'benchmark virtual_rows.')],
+    list: [['Shipped', 'auth token refresh race, focus return, draft restore'], ['Waiting', '<span class="warn">codex retry policy question</span>'], ['Next', 'benchmark virtual_rows']],
+  },
+  agents: {
+    label: '2 agents running',
+    summary: [S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
+    list: [['codex', '<span class="warn">waiting on you</span> · rune/router'], ['claude', '60% · rune/docs atlas']],
+  },
+  hooks: {
+    label: 'Next runs',
+    summary: [S('hi', 'Morning brief ') + S('', 'at 8:30.'), S('hi', 'End-of-day changelog ') + S('', 'at 18:00.')],
+    list: [['08:30', 'Morning brief'], ['18:00', 'End-of-day changelog']],
+  },
+};
+const order = Object.keys(tabs);
+const st = { tab: 'today', view: 'summary', shown: false };
+
+function renderBody() {
+  const t = tabs[st.tab];
+  body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
+    ? `<p class="summary">${t.summary.join('<br>')}</p>`
+    : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
+  document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === st.tab));
+  document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === st.view));
+  fit();
+}
+
+/* what the note will become, folded into the save hint; the default (a plain note) says nothing extra */
+function infer(text) {
+  const t = text.toLowerCase();
+  const kind = /^(fixed|done|shipped|merged|landed)\b/.test(t) ? 'done' : /\b(tomorrow|todo|want to|need to)\b/.test(t) ? 'todo' : t.trim().endsWith('?') ? 'question' : '';
+  const tag = /router|auth/.test(t) ? '#router' : /bench|virtual_rows|perf/.test(t) ? '#perf' : /brief|hook/.test(t) ? '#hooks' : '';
+  return [kind, tag].filter(Boolean);
+}
+function updateStrip() {
+  const parts = infer(input.value.trim());
+  hint.innerHTML = '↵ save' + (parts.length ? ' as' + parts.map(p => `<b>${p}</b>`).join('') : '');
+}
+
+/* the shell's height is set explicitly so the reveal can animate */
+function fullHeight() {
+  const rows = ['.r-input', '.r-tabs', '.r-body', '.r-foot'].reduce((h, s) => h + $(s).offsetHeight, 0);
+  return rows + 2;
+}
+function fit() { if (panel.dataset.stage === 'full') shell.style.height = fullHeight() + 'px'; }
+
+/* ---------- stages ---------- */
+let gen = 0;
+const k = () => ($('#t-slow').checked ? 7 : 1.4);
+const later = (ms, g) => new Promise(r => setTimeout(r, ms * k())).then(() => g === gen);
+const W = () => Math.min(720, window.innerWidth - 32);
+function stage(name) {
+  panel.dataset.stage = name;
+  const n = { off: 0, sigil: 1, field: 3, full: 4 }[name];
+  document.querySelectorAll('.stages li').forEach(li => li.classList.toggle('lit', +li.dataset.s <= n));
+  if (name !== 'full') shell.style.height = '';
+  fit();
+}
+
+async function summon() {
+  if (st.shown) return;
+  const g = ++gen; st.shown = true;
+  document.documentElement.style.setProperty('--w', W() + 'px');
+  badge.classList.remove('drawn');   // reset while still hidden, so nothing animates backwards
+  toast.classList.remove('on');
+  stage('off');
+  panel.hidden = false;
+  void panel.offsetWidth;
+  input.focus({ preventScroll: true });      // keys typed from this moment land in the note
+
+  stage('sigil');                            // 1. the outlined * draws itself
+  badge.classList.add('drawn');
+  if (!await later(260, g)) return;
+
+  stage('field');                            // 2–3. it rolls aside and the input opens behind it
+  document.querySelectorAll('.stages li')[1].classList.add('lit');
+  if (!await later(320 + 200, g)) return;   // unveil, then a beat with only the input
+
+  renderBody(); updateStrip();
+  stage('full');                             // 4. the panel extends down to today's context
+}
+
+async function hide({ msg = '' } = {}) {
+  if (!st.shown) return;
+  clearMods();
+  const g = ++gen; st.shown = false;
+  input.blur();
+  if (panel.dataset.stage === 'full') { stage('field'); if (!await later(300, g)) return; }
+  stage('sigil');                            // the input rolls back into the bare *
+  if (!await later(320, g)) return;
+  if (msg) {
+    toast.textContent = msg; toast.classList.add('on');
+    if (!await later(750, g)) return;
+    toast.classList.remove('on');
+  }
+  stage('off');
+  if (!await later(140, g)) return;
+  panel.hidden = true;
+}
+
+/* ---------- keys ---------- */
+input.addEventListener('input', updateStrip);
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (input.value.trim()) { input.value = ''; updateStrip(); hide({ msg: 'Saved locally' }); }
+  } else if (e.key === 'Escape') {
+    e.preventDefault(); hide();                       // the draft stays for next time
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const i = order.indexOf(st.tab), d = e.shiftKey ? -1 : 1;
+    st.tab = order[(i + d + order.length) % order.length]; renderBody();
+  }
+});
+/* ⌘1–4 jump to a tab; holding ⌘ alone reveals the numbers */
+let modsTimer = 0;
+const clearMods = () => { clearTimeout(modsTimer); panel.classList.remove('mods'); };
+document.addEventListener('keydown', e => {
+  if (!st.shown) return;
+  if (e.key === 'Meta' || e.key === 'Control') { clearTimeout(modsTimer); modsTimer = setTimeout(() => panel.classList.add('mods'), 250); return; }
+  clearTimeout(modsTimer);
+  const n = /^Digit([1-4])$/.exec(e.code);
+  if (n && (e.metaKey || e.ctrlKey) && panel.dataset.stage === 'full') {
+    e.preventDefault(); st.tab = order[+n[1] - 1]; renderBody();
+  }
+}, true);
+document.addEventListener('keyup', e => { if (e.key === 'Meta' || e.key === 'Control') clearMods(); });
+window.addEventListener('blur', clearMods);
+
+document.addEventListener('keydown', e => {
+  const chord = e.code === 'Space' && e.shiftKey && (e.metaKey || e.ctrlKey);
+  if (chord) { e.preventDefault(); return st.shown ? hide() : summon(); }
+  if (!st.shown && e.code === 'Space' && !e.target.closest('.controls')) { e.preventDefault(); summon(); }
+});
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; st.tab = b.dataset.tab; renderBody(); input.focus(); });
+$('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
+document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
+$('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
+$('#t-slow').addEventListener('change', e => document.documentElement.style.setProperty('--k', e.target.checked ? 7 : 1.4));
+window.addEventListener('resize', () => { document.documentElement.style.setProperty('--w', W() + 'px'); fit(); });
+
+document.documentElement.style.setProperty('--w', W() + 'px');
+renderBody();
+setTimeout(summon, 500);
+</script>
+</body>
+</html>

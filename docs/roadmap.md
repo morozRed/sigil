@@ -1,0 +1,117 @@
+# Sigil v1 roadmap
+
+The readable version of the plan. It folds in the summon design (`docs/design/summon.html`), the `~/.sigil` folder with YAML settings, and updates. PRs in the same batch run in parallel. The detailed checklist in `plan.md` follows the same numbering.
+
+## Storage
+
+Notes are Markdown files with a small YAML header. Everything lives under one folder.
+
+```text
+~/.sigil/
+  config.yaml          hotkey, notes folder override, agent profiles (keys stay in Keychain)
+  hooks/brief.yaml     hooks
+  prompts/brief.md     prompt templates
+  notes/               the source of truth
+    inbox/2026/11/…md
+    briefs/2026-11-10.md
+    agents/2026/11/<session>.md
+  state/               rebuildable or machine-local, safe to delete
+    index.sqlite       full-text search index, rebuilt from notes/
+    draft.md           the note you are typing
+    runs/<hook>/…json  one record per hook run
+  .gitignore           ignores state/
+```
+
+- Search runs on SQLite FTS5, the same shape QMD uses. The files stay the truth.
+- Every note carries `schema: 1`, so a future format change can migrate safely.
+- `config.yaml` can point `notes_dir` at a visible folder if you want Finder and Spotlight to see notes.
+- No per-note encryption in v1. FileVault covers the disk. An encrypted `vault/` folder can come later.
+
+## Rune version
+
+SG-01 pins the newest Rune `dev` commit when it starts (`3675303d` on 11 Nov 2026, checked against GitHub. Rune has no releases or tags, so the `dev` tip is the latest Rune). After that the pin stays put. Rune moves only when you ask, or when a PR needs a Rune fix it lacks. Then a small bump PR moves Rune to the newest `dev`, changes nothing else, and must pass the Rune API compile check and the summon speed test. Your local Rune checkout (`tabular/pin`) is never used as the pin.
+
+## Before batch 1 (you)
+
+- Create the GitHub repo `morozRed/sigil`, private until it is open-sourced. Done on 11 Nov 2026.
+- Grant Accessibility and Screen Recording to the terminal that runs native lanes.
+- Free ⌘⇧Space before the SG-03 review. Sigil keeps ⌘⇧Space (decided 9 Nov 2026), and the chord is already registered on this Mac, most likely by 1Password Quick Access. Rebind or clear that shortcut in 1Password's settings. Test lanes use ⌃⌥⌘Space, so batch 1 to 3 work does not wait on this.
+
+## Batch 1
+
+**SG-01 scaffold and plate.** We get a Rust workspace pinned to Rune upstream `dev`, a `sigil` binary, and a hidden Dock-less app that draws the design's plate (720 pt wide, 48 pt field, graphite `#1b1b1b` with a `#3a3a3a` edge, 14 pt corners, Inter, which Rune already ships). No hotkey yet. CI, an API compile check for Rune bumps, and baseline speed numbers.
+
+## Batch 2
+
+**SG-02 store.** We get notes saved as Markdown in `~/.sigil/notes/`, `config.yaml`, and the CLI `sigil add "text"` and `sigil show <id>`. Crash-safe writes on a background thread.
+
+## Batch 3 (parallel)
+
+- **SG-03 capture.** ⌘⇧Space opens the panel over any app with a one-line field, "What just happened?". Enter saves and shows "Saved locally". Esc or a click away hides it and keeps the draft. Focus returns to the app you were in. **First usable Sigil.**
+- **SG-04 search.** `sigil search <words>` over all notes, from a rebuildable index. `--timing` prints how long the index check and the query took.
+- **SG-05 hooks.** Hooks in `~/.sigil/hooks/*.yaml`, run by hand with `sigil hooks run`, with a run log.
+- **SG-06 agents from the CLI.** `sigil ask "…" --note <id>` talks to Claude or another agent over ACP and saves the transcript as a note.
+- **SG-07 agent tracking.** Claude Code's hooks report each session to Sigil as it starts, waits on you, and ends. Codex joins if its hooks allow it (to check). Live state is running, waiting on you, or done, with elapsed time. Percent progress like "60% into the atlas" is not something agents report, so it is out.
+
+## Batch 4 (parallel, after SG-03)
+
+- **SG-08 opening.** The design's four stages: the sigil draws itself, rolls aside, the field opens, the panel extends. Keys land in the note from the first frame, and the first key jumps the panel straight to its settled shape so you can read what you type. The full opening plays only when you do not type. Esc hides at once, with no closing roll, so your app gets keys back within 200 ms. Reduced motion shows the settled panel directly.
+- **SG-09 app bundle.** A real `Sigil Notes.app` that starts at login, opens `sigil://` links, and posts notifications.
+- **SG-10 context and save hint.** Each note records the app you were in. The hint reads "↵ save as todo #perf" from a small rule table.
+- **SG-11 tabs and Today.** Today, Brief, Agents, Hooks under the field. ⌘1 to ⌘4 or Tab to switch, hold ⌘ to see the numbers. Today shows today's notes and agent events as a list. ↵ saves when the field has text and opens the picked row when it is empty (you confirm this at review).
+
+## Batch 5 (parallel)
+
+- **SG-12 Agents tab.** Running agents and who is waiting on you, from SG-07.
+- **SG-13 Hooks tab.** Next runs and last results.
+- **SG-14 schedules.** Hooks run on time through launchd, even with the app closed. A slot missed while the Mac slept runs once on wake.
+
+## Batch 6
+
+**SG-15 morning brief.** Off until you run `sigil hooks enable brief`, because it sends note text to the agent's provider. Weekdays at 08:30 an agent turns yesterday's notes and sessions into `briefs/<date>.md` and sends a notification. The first summon after a new brief opens on the Brief tab, and later summons open on Today. The panel never pops up while you type elsewhere.
+
+## Batch 7
+
+**SG-16 Summary view.** The Summary toggle in each tab. Agents and Hooks summaries are written from data ("codex needs one answer from you"). Today's summary is written by a short agent run and cached. It is off until `summary.agent` in `config.yaml` names an agent, and the List view shows until then.
+
+## Before batch 8 (you)
+
+- An Apple Developer Program membership with a Developer ID Application certificate, and a `notarytool` credential in the Keychain.
+- A public place for release zips. A private repo's release files need a token, so a cask and the Sparkle feed cannot fetch them.
+- A public tap repo (default `morozRed/homebrew-tap`). Homebrew here refuses a cask file that is not in a tap.
+
+Without these, SG-17 stops at an ad hoc signed bundle.
+
+## Batch 8
+
+**SG-17 release.** A signed, notarized `Sigil Notes.app` and `brew install --cask morozred/tap/sigil-notes`, without clashing with the Sigil EPUB editor. Updates come through `brew upgrade`.
+
+## Optional
+
+**SG-18 auto-updates.** Sparkle inside the app, as Hex does. Signed feed on GitHub, quiet update reminders, and no update while a hook or agent run is in progress. Worth it once someone besides you runs Sigil.
+
+## Spikes before the PRs they gate
+
+| Spike | Question | Gates |
+| --- | --- | --- |
+| Focus | Does Esc return keys to the prior app, including full-screen Spaces, while the "Saved locally" toast still shows? | SG-03 |
+| Disk | How fast are crash-safe writes and the folder scan on 10,000 notes? | SG-02, SG-04 |
+| ACP | Does the Claude Code ACP adapter work from a Rust client, which auth does it use, and can it start with its own write and execute tools off? | SG-06, SG-15 |
+| Live agents | Which Claude Code and Codex hooks report start, waiting, and end? | SG-07 |
+| launchd | Do calendar jobs fire once after sleep and after a reboot, and can a launchd job find `node` and the Claude login? | SG-14, SG-15 |
+| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 |
+| Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 |
+
+## Later, not v1
+
+- Ask an agent from inside the panel (⌘J), and search from the panel (⌘F). The design shows neither, and `sigil ask` and `sigil search` cover them.
+- The closing roll back into the sigil, which would hold the screen past the 200 ms Esc target.
+- Dictation, the MCP server, semantic search with local embeddings, the encrypted vault.
+- Scry integration, scrap expiry, window title and selection capture, event-triggered hooks.
+
+## Speed targets
+
+- First frame drawn and keys accepted within 33 ms of the hotkey, with no dropped first key. The first key cuts the opening short, so typed text is readable on the frame that draws it.
+- Keystroke to draft on disk under 150 ms. Esc back to your app under 200 ms.
+- Search query under 25 ms on 10,000 notes, measured inside the process. A CLI search also pays process start and the index check (up to 150 ms).
+- Under 0.1% CPU and at most 1 wakeup per second while hidden.
