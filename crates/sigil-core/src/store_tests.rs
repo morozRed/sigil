@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -113,8 +114,20 @@ fn a_name_collision_falls_back_to_the_full_id_and_overwrites_nothing() {
     assert_eq!(store.find(first).expect("found by its short name"), p1);
 
     let again = store.commit(&Note::with_id(second, "dup", Source::Cli));
-    assert!(again.is_err(), "the same id never saves twice");
+    assert_eq!(again.expect("an id already saved"), p2);
     assert_eq!(body_of(&store, &p2), "second");
+    assert_eq!(markdown_files(&store.paths().inbox()).len(), 2);
+}
+
+#[test]
+fn committing_a_note_twice_keeps_one_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let note = Note::new("retried after a failed folder fsync", Source::Panel);
+    let first = store.commit(&note).expect("first");
+    let second = store.commit(&note).expect("retry");
+    assert_eq!(second, first);
+    assert_eq!(markdown_files(&store.paths().inbox()), [first]);
 }
 
 #[test]
@@ -140,11 +153,13 @@ fn a_commit_through_the_handle_reports_and_clears_the_draft() {
     })
     .expect("spawn");
 
-    handle.save_draft(Draft::new("typing"));
+    let mut draft = Draft::new("typing");
+    handle.save_draft(draft.clone());
     handle.flush();
     assert!(store.load_draft().expect("loads").is_some());
 
-    let note = Draft::new("typed").into_note();
+    draft.text = "typed".into();
+    let note = draft.into_note();
     let id = note.id;
     handle.commit(note);
     handle.flush();
@@ -162,6 +177,142 @@ fn a_commit_through_the_handle_reports_and_clears_the_draft() {
 }
 
 #[test]
+fn committed_is_reported_after_the_draft_is_gone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let draft_file = store.paths().draft();
+    let (tx, rx) = mpsc::channel();
+    let handle = StoreHandle::spawn(store.clone(), move |written| {
+        if let Written::Committed { .. } = written {
+            tx.send(draft_file.exists()).expect("receiver alive");
+        }
+    })
+    .expect("spawn");
+
+    for wait in [true, false] {
+        let draft = Draft::new("typed then saved");
+        handle.save_draft(draft.clone());
+        if wait {
+            handle.flush();
+        }
+        handle.commit(draft.into_note());
+        handle.flush();
+        let draft_left = rx.recv_timeout(Duration::from_secs(5)).expect("Committed");
+        assert!(!draft_left, "the draft was still on disk at Committed");
+        assert!(!store.paths().draft().exists());
+    }
+}
+
+#[test]
+fn a_failed_commit_keeps_the_draft() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let inbox = store.paths().inbox();
+    std::fs::create_dir_all(&inbox).expect("inbox");
+    std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let handle = StoreHandle::spawn(store.clone(), |_| {}).expect("spawn");
+
+    let saved = Draft::new("saved before the commit");
+    handle.save_draft(saved.clone());
+    handle.flush();
+    handle.commit(saved.clone().into_note());
+    handle.flush();
+    let after_saved = store.load_draft();
+
+    let pending = Draft::new("never saved on its own");
+    handle.save_draft(pending.clone());
+    handle.commit(pending.clone().into_note());
+    handle.flush();
+    let after_pending = store.load_draft();
+
+    std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+    assert_eq!(
+        after_saved.expect("loads").map(|d| d.text),
+        Some(saved.text)
+    );
+    assert_eq!(
+        after_pending.expect("loads").map(|d| d.text),
+        Some(pending.text)
+    );
+    assert!(markdown_files(&inbox).is_empty());
+}
+
+#[test]
+fn a_draft_whose_note_was_saved_before_a_crash_is_not_restored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let draft = Draft::new("committed, then the process died");
+    store.save_draft(&draft).expect("draft");
+    store.commit(&draft.clone().into_note()).expect("commit");
+
+    assert_eq!(store.load_draft().expect("loads"), None);
+    assert!(
+        !store.paths().draft().exists(),
+        "the stale draft is deleted"
+    );
+
+    let unsaved = Draft::new("not committed yet");
+    store.save_draft(&unsaved).expect("draft");
+    assert_eq!(store.load_draft().expect("loads"), Some(unsaved));
+}
+
+#[test]
+fn find_shows_a_newer_schema_note() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let note = Note::new("from a newer Sigil", Source::Cli);
+    let path = store.commit(&note).expect("commit");
+    let text = format!(
+        "---\nschema: 2\nid: {}\nmood: calm\n---\nfrom a newer Sigil",
+        note.id
+    );
+    std::fs::write(&path, text).expect("rewrite");
+
+    assert_eq!(store.find(note.id).expect("found"), path);
+    let (_, parsed) = store.read(&path).expect("reads");
+    let warning = parsed.warning(&path).expect("a read-only warning");
+    assert!(warning.contains("never rewrites"), "{warning}");
+}
+
+#[test]
+fn find_names_a_broken_note_instead_of_not_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    for broken in [
+        "---\nid: [never closed\n---\nbody",
+        "the frontmatter was deleted",
+    ] {
+        let note = Note::new("about to break", Source::Cli);
+        let path = store.commit(&note).expect("commit");
+        std::fs::write(&path, broken).expect("break it");
+
+        let error = store.find(note.id).expect_err("broken");
+        assert!(!matches!(error, Error::NotFound { .. }), "{error}");
+        let message = error.to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+    }
+}
+
+#[test]
+fn find_follows_a_note_the_user_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let note = Note::new("filed under a project", Source::Cli);
+    let saved = store.commit(&note).expect("commit");
+    let filed = store.paths().notes.join("projects/sigil/the-race.md");
+    std::fs::create_dir_all(filed.parent().expect("folder")).expect("mkdir");
+    std::fs::rename(&saved, &filed).expect("move");
+    store
+        .commit(&Note::new("another note", Source::Cli))
+        .expect("other");
+
+    assert_eq!(store.find(note.id).expect("found after the move"), filed);
+    std::fs::remove_file(&filed).expect("delete");
+    let error = store.find(note.id).expect_err("gone");
+    assert!(matches!(error, Error::NotFound { .. }), "{error}");
+}
+
+#[test]
 fn a_failed_commit_hands_the_note_back() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());
@@ -174,6 +325,63 @@ fn a_failed_commit_hands_the_note_back() {
         Written::CommitFailed { note, .. } => assert_eq!(note.body, "do not lose me"),
         other => panic!("expected CommitFailed, got {other:?}"),
     }
+}
+
+struct Attached(PathBuf);
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = Command::new("hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.0)
+            .stdout(Stdio::null())
+            .status();
+    }
+}
+
+#[test]
+#[ignore = "attaches an exFAT disk image with hdiutil; run with --ignored"]
+fn notes_save_on_exfat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let image = dir.path().join("x.dmg");
+    let mount = dir.path().join("x");
+    let created = Command::new("hdiutil")
+        .args([
+            "create", "-size", "20m", "-fs", "ExFAT", "-volname", "sigilx",
+        ])
+        .arg(&image)
+        .stdout(Stdio::null())
+        .status()
+        .expect("hdiutil runs");
+    assert!(created.success(), "hdiutil create");
+    std::fs::create_dir(&mount).expect("mount point");
+    let attached = Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-mountpoint"])
+        .arg(&mount)
+        .arg(&image)
+        .stdout(Stdio::null())
+        .status()
+        .expect("hdiutil runs");
+    let _attached = Attached(mount.clone());
+    assert!(attached.success(), "hdiutil attach");
+
+    let store = store_in(&mount.join("sigil"));
+    let note = Note::new("saved to an SD card", Source::Cli);
+    let path = store.commit(&note).expect("commit");
+    assert_eq!(store.find(note.id).expect("found"), path);
+    assert_eq!(store.commit(&note).expect("again"), path);
+
+    let first = id_at(1_762_681_272_001, 42);
+    let second = id_at(1_762_681_272_500, 42);
+    let p1 = store
+        .commit(&Note::with_id(first, "first", Source::Cli))
+        .expect("1");
+    let p2 = store
+        .commit(&Note::with_id(second, "second", Source::Cli))
+        .expect("2");
+    assert_ne!(p1, p2);
+    assert_eq!(body_of(&store, &p1), "first");
+    assert_eq!(body_of(&store, &p2), "second");
 }
 
 #[test]

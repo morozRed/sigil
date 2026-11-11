@@ -28,6 +28,14 @@ impl Parsed {
         }
     }
 
+    pub fn id(&self) -> Option<NoteId> {
+        match self {
+            Parsed::Note(note) => Some(note.id),
+            Parsed::Newer { frontmatter, .. } => frontmatter.get("id")?.as_str()?.parse().ok(),
+            Parsed::Bare { .. } => None,
+        }
+    }
+
     pub fn warning(&self, path: &Path) -> Option<String> {
         match self {
             Parsed::Note(_) => None,
@@ -135,6 +143,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Parsed> {
 
 #[derive(Serialize, Deserialize)]
 struct DraftHead {
+    id: NoteId,
     started: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<CaptureContext>,
@@ -142,6 +151,7 @@ struct DraftHead {
 
 pub fn render_draft(draft: &Draft) -> String {
     let head = DraftHead {
+        id: draft.id,
         started: draft.started,
         context: draft.context.clone(),
     };
@@ -162,6 +172,7 @@ pub fn parse_draft(path: &Path, text: &str) -> Result<Draft> {
     let head: DraftHead = serde_yaml_ng::from_value(Value::Mapping(mapping(yaml).map_err(bad)?))
         .map_err(|e| bad(e.to_string()))?;
     Ok(Draft {
+        id: head.id,
         text: body.to_owned(),
         context: head.context,
         started: head.started,

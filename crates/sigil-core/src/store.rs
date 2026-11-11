@@ -23,35 +23,53 @@ impl Store {
 
     pub fn commit(&self, note: &Note) -> Result<PathBuf> {
         let [short, full] = self.inbox_paths(note.id);
-        create_dir_durable(short.parent().expect("inbox month folder"))?;
+        let dir = short.parent().expect("inbox month folder").to_owned();
+        create_dir_durable(&dir)?;
         let text = frontmatter::render(note);
         for path in [short, full] {
             match write_atomic(&path, text.as_bytes(), Mode::CreateNew) {
-                Err(Error::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => {}
+                Err(Error::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => {
+                    if self.holds(&path, note.id) {
+                        // An earlier commit of this note may have failed at the folder fsync.
+                        sync_dir(&dir)?;
+                        return Ok(path);
+                    }
+                }
                 written => return written.map(|()| path),
             }
         }
         Err(Error::Note {
             path: self.inbox_paths(note.id)[1].clone(),
-            reason: format!("note {} is already saved", note.id),
+            reason: format!("both file names for note {} hold other notes", note.id),
         })
     }
 
+    /// Walks `notes/` when neither name `commit` gives the id holds it, because users move notes.
     pub fn find(&self, id: NoteId) -> Result<PathBuf> {
+        let mut broken = None;
         for path in self.inbox_paths(id) {
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            if let Ok(Parsed::Note(note)) = frontmatter::parse(&path, &text)
-                && note.id == id
-            {
-                return Ok(path);
+            match self.read(&path) {
+                Ok((_, parsed)) if parsed.id() == Some(id) => return Ok(path),
+                Ok((_, Parsed::Bare { .. })) => {
+                    broken.get_or_insert(Error::Note {
+                        path,
+                        reason: "has no frontmatter, so it has no id".into(),
+                    });
+                }
+                Ok(_) => {}
+                Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    broken.get_or_insert(error);
+                }
             }
         }
-        Err(Error::NotFound {
+        if let Some(path) = self.search(id)? {
+            return Ok(path);
+        }
+        Err(broken.unwrap_or_else(|| Error::NotFound {
             query: id.to_string(),
-            notes: self.paths.inbox(),
-        })
+            notes: self.paths.notes.clone(),
+        }))
     }
 
     pub fn read(&self, path: &Path) -> Result<(String, Parsed)> {
@@ -66,22 +84,88 @@ impl Store {
         write_atomic(&self.paths.draft(), text.as_bytes(), Mode::Replace)
     }
 
+    /// A draft whose note already exists was committed just before a crash, so it is deleted
+    /// instead of returned.
     pub fn load_draft(&self) -> Result<Option<Draft>> {
         let path = self.paths.draft();
+        let draft = match std::fs::read_to_string(&path) {
+            Ok(text) => frontmatter::parse_draft(&path, &text)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::io(path)(e)),
+        };
+        if self
+            .inbox_paths(draft.id)
+            .iter()
+            .any(|p| self.holds(p, draft.id))
+        {
+            self.remove_draft()?;
+            return Ok(None);
+        }
+        Ok(Some(draft))
+    }
+
+    /// Leaves the draft of any other note, so a commit never deletes text typed after it.
+    pub fn clear_draft(&self, id: NoteId) -> Result<()> {
+        let path = self.paths.draft();
         match std::fs::read_to_string(&path) {
-            Ok(text) => frontmatter::parse_draft(&path, &text).map(Some),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Ok(text) if frontmatter::parse_draft(&path, &text)?.id == id => self.remove_draft(),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(Error::io(path)(e)),
         }
     }
 
-    pub fn clear_draft(&self) -> Result<()> {
+    fn remove_draft(&self) -> Result<()> {
         let path = self.paths.draft();
         match std::fs::remove_file(&path) {
             Ok(()) => sync_dir(&self.paths.state),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(Error::io(path)(e)),
         }
+    }
+
+    fn holds(&self, path: &Path, id: NoteId) -> bool {
+        self.read(path)
+            .is_ok_and(|(_, parsed)| parsed.id() == Some(id))
+    }
+
+    /// Reading every note costs about 190 ms at 10,000 notes, so files whose name still carries
+    /// the short id go first. A moved note usually keeps its name.
+    fn search(&self, id: NoteId) -> Result<Option<PathBuf>> {
+        let mut files = Vec::new();
+        let mut dirs = vec![self.paths.notes.clone()];
+        while let Some(dir) = dirs.pop() {
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(Error::io(dir)(e)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(Error::io(&dir))?;
+                let path = entry.path();
+                match entry.file_type() {
+                    _ if entry.file_name().to_string_lossy().starts_with('.') => {}
+                    Ok(kind) if kind.is_dir() => dirs.push(path),
+                    Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == "md") => {
+                        files.push(path)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let short = id.short();
+        files.sort_by_key(|path| {
+            !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(&short))
+        });
+        let needle = id.to_string();
+        Ok(files.into_iter().find(|path| {
+            std::fs::read_to_string(path).is_ok_and(|text| {
+                text.contains(&needle)
+                    && frontmatter::parse(path, &text).is_ok_and(|p| p.id() == Some(id))
+            })
+        }))
     }
 
     fn inbox_paths(&self, id: NoteId) -> [PathBuf; 2] {

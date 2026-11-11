@@ -85,11 +85,26 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
 
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
-    let (from, to) = (c(from)?, c(to)?);
+    let (c_from, c_to) = (c(from)?, c(to)?);
     // SAFETY: both pointers are NUL-terminated strings that outlive the call.
-    match unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } {
+    match unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) } {
         0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+        _ => match io::Error::last_os_error() {
+            e if e.raw_os_error() == Some(libc::ENOTSUP) => rename_if_absent(from, to),
+            e => Err(e),
+        },
+    }
+}
+
+/// exFAT has no `RENAME_EXCL`. Two writers can both pass the check and the later rename then
+/// replaces the earlier file. Sigil's note names meet only on a shared second and 30 random bits,
+/// and `Paths::ensure` writes the same bytes each time, so the window is accepted.
+#[cfg(target_os = "macos")]
+fn rename_if_absent(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
     }
 }
 
@@ -107,8 +122,9 @@ pub enum Written {
     CommitFailed { note: Box<Note>, error: Error },
 }
 
-/// Calls return without touching disk. Drafts are latest-wins, commits are written in order,
-/// and a commit drops any pending draft save and deletes the saved draft.
+/// Calls return without touching disk. Drafts are latest-wins and commits are written in order.
+/// A commit that lands deletes its own draft, pending or saved, before it reports `Committed`.
+/// A commit that fails leaves the draft alone.
 pub struct StoreHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -123,14 +139,9 @@ struct Shared {
 #[derive(Default)]
 struct Jobs {
     commits: VecDeque<Note>,
-    draft: Option<DraftJob>,
+    draft: Option<(Draft, Instant)>,
     busy: bool,
     closing: bool,
-}
-
-enum DraftJob {
-    Save(Draft, Instant),
-    Clear,
 }
 
 impl Jobs {
@@ -167,14 +178,11 @@ impl StoreHandle {
 
     pub fn save_draft(&self, draft: Draft) {
         self.shared
-            .update(|jobs| jobs.draft = Some(DraftJob::Save(draft, Instant::now())));
+            .update(|jobs| jobs.draft = Some((draft, Instant::now())));
     }
 
     pub fn commit(&self, note: Note) {
-        self.shared.update(|jobs| {
-            jobs.commits.push_back(note);
-            jobs.draft = Some(DraftJob::Clear);
-        });
+        self.shared.update(|jobs| jobs.commits.push_back(note));
     }
 
     pub fn flush(&self) {
@@ -199,7 +207,7 @@ impl Drop for StoreHandle {
 
 fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
     loop {
-        let (commits, draft) = {
+        let (commits, mut draft) = {
             let jobs = shared.lock();
             let mut jobs = shared
                 .changed
@@ -213,26 +221,26 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
         };
         for note in commits {
             match store.commit(&note) {
-                Ok(path) => report(Written::Committed { id: note.id, path }),
+                Ok(path) => {
+                    draft.take_if(|(draft, _)| draft.id == note.id);
+                    if let Err(error) = store.clear_draft(note.id) {
+                        report(Written::DraftFailed(error));
+                    }
+                    report(Written::Committed { id: note.id, path });
+                }
                 Err(error) => report(Written::CommitFailed {
                     note: Box::new(note),
                     error,
                 }),
             }
         }
-        match draft {
-            Some(DraftJob::Save(draft, asked)) => match store.save_draft(&draft) {
+        if let Some((draft, asked)) = draft {
+            match store.save_draft(&draft) {
                 Ok(()) => report(Written::Draft {
                     durable: asked.elapsed(),
                 }),
                 Err(error) => report(Written::DraftFailed(error)),
-            },
-            Some(DraftJob::Clear) => {
-                if let Err(error) = store.clear_draft() {
-                    report(Written::DraftFailed(error));
-                }
             }
-            None => {}
         }
         shared.update(|jobs| jobs.busy = false);
     }

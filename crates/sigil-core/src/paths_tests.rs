@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Command;
 
 use super::*;
 use crate::note::{Note, Source};
@@ -39,9 +40,86 @@ fn sigil_home_overrides_default() {
     );
     assert!(matches!(home("", ""), Err(Error::NoHome)));
 
-    let paths = Paths::new(PathBuf::from("/tmp/lane"), &Config::default());
-    assert_eq!(paths.notes, Path::new("/tmp/lane/notes"));
-    assert_eq!(paths.state, Path::new("/tmp/lane/state"));
+    let root = tempfile::tempdir().expect("tempdir");
+    let (lane, user) = (root.path().join("lane"), root.path().join("user"));
+    let resolved = resolve_with(Some(&lane), &user).expect("SIGIL_HOME set");
+    assert_eq!(resolved.home, lane);
+    assert_eq!(resolved.notes, lane.join("notes"));
+    assert_eq!(resolved.state, lane.join("state"));
+    for unset in [None, Some(Path::new(""))] {
+        let resolved = resolve_with(unset, &user).expect("SIGIL_HOME unset");
+        assert_eq!(resolved.home, user.join(".sigil"));
+        assert_eq!(resolved.notes, user.join(".sigil/notes"));
+    }
+
+    std::fs::create_dir_all(&lane).expect("lane");
+    std::fs::write(lane.join("config.yaml"), "notes_dir: visible\n").expect("config");
+    let resolved = resolve_with(Some(&lane), &user).expect("with config");
+    assert_eq!(resolved.notes, lane.join("visible"));
+    assert_eq!(resolved.state, lane.join("state"));
+}
+
+#[test]
+fn tilde_in_notes_dir_expands() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (lane, user) = (root.path().join("lane"), root.path().join("user"));
+    std::fs::create_dir_all(&lane).expect("lane");
+    std::fs::write(lane.join("config.yaml"), "notes_dir: ~/Notes/sigil\n").expect("config");
+    let resolved = resolve_with(Some(&lane), &user).expect("resolves");
+    assert_eq!(resolved.notes, user.join("Notes/sigil"));
+    assert_eq!(resolved.state, lane.join("state"));
+}
+
+const RESOLVE: &str = "SIGIL_TEST_RESOLVE";
+
+/// `Paths::resolve` reads the process environment, so it runs in a child test process.
+fn resolve_with(sigil_home: Option<&Path>, user_home: &Path) -> Result<Paths, String> {
+    let mut child = Command::new(std::env::current_exe().expect("test binary"));
+    child
+        .args([
+            "--exact",
+            "paths::tests::resolve_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(RESOLVE, "1")
+        .env("HOME", user_home);
+    match sigil_home {
+        Some(home) => child.env("SIGIL_HOME", home),
+        None => child.env_remove("SIGIL_HOME"),
+    };
+    let out = child.output().expect("child runs");
+    let stdout = String::from_utf8(out.stdout).expect("utf-8");
+    let line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("resolved\t"))
+        .unwrap_or_else(|| panic!("no result from the child:\n{stdout}"));
+    match line.split('\t').collect::<Vec<_>>()[..] {
+        ["ok", home, notes, state] => Ok(Paths {
+            home: home.into(),
+            notes: notes.into(),
+            state: state.into(),
+        }),
+        ["err", error] => Err(error.to_owned()),
+        _ => panic!("unexpected child line {line:?}"),
+    }
+}
+
+#[test]
+#[ignore = "the child half of resolve_with"]
+fn resolve_child() {
+    if std::env::var_os(RESOLVE).is_none() {
+        return;
+    }
+    match Paths::resolve() {
+        Ok(p) => println!(
+            "resolved\tok\t{}\t{}\t{}",
+            p.home.display(),
+            p.notes.display(),
+            p.state.display()
+        ),
+        Err(error) => println!("resolved\terr\t{error}"),
+    }
 }
 
 #[test]

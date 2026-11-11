@@ -287,6 +287,9 @@ impl Note {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
+    /// The id its note is committed under, fixed when the draft starts, so a draft whose note
+    /// already exists is known to be committed.
+    pub id: NoteId,
     pub text: String,
     pub context: Option<CaptureContext>,
     pub started: Timestamp,
@@ -295,6 +298,7 @@ pub struct Draft {
 impl Draft {
     pub fn new(text: impl Into<String>) -> Draft {
         Draft {
+            id: NoteId::generate(),
             text: text.into(),
             context: None,
             started: Timestamp::now(),
@@ -302,7 +306,7 @@ impl Draft {
     }
 
     pub fn into_note(self) -> Note {
-        let mut note = Note::new(self.text, Source::Panel);
+        let mut note = Note::with_id(self.id, self.text, Source::Panel);
         note.context = self.context;
         note
     }
