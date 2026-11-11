@@ -41,9 +41,11 @@ hint:
     - any_of: [brief, hook]
       tag: hooks
 
-# The morning brief sends note text to this agent's provider, so it stays off until named.
+# The morning brief stays off until `sigil hooks enable brief`, which uses this agent when
+# given no --agent. The first summon after a new brief opens on the Brief tab.
 brief:
   agent: null
+  open_on_summon: true
 
 # The Today summary sends today's notes to this agent's provider, so it stays off until named.
 summary:
@@ -51,9 +53,11 @@ summary:
   refresh_minutes: 10
   timeout_seconds: 60
 
+# With install on, an update installs once no hook or agent run is in progress.
 updates:
   check: true
   interval_hours: 24
+  install: true
 "#;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,11 +172,21 @@ pub struct TagRule {
     pub tag: Tag,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BriefConfig {
     /// The profile `sigil hooks enable brief` uses when it gets no `--agent`.
     pub agent: Option<AgentId>,
+    pub open_on_summon: bool,
+}
+
+impl Default for BriefConfig {
+    fn default() -> BriefConfig {
+        BriefConfig {
+            agent: None,
+            open_on_summon: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +213,7 @@ impl Default for SummaryConfig {
 pub struct UpdateConfig {
     pub check: bool,
     pub interval_hours: u32,
+    pub install: bool,
 }
 
 impl Default for UpdateConfig {
@@ -206,6 +221,7 @@ impl Default for UpdateConfig {
         UpdateConfig {
             check: true,
             interval_hours: 24,
+            install: true,
         }
     }
 }
