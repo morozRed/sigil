@@ -12,8 +12,6 @@ fn main() -> ExitCode {
 }
 
 struct Panel {
-    /// `SIGIL_FONT_PROBE=1`: a second placeholder names Inter outright, so `--tree` can show the
-    /// default sans measures the same.
     font_probe: bool,
 }
 

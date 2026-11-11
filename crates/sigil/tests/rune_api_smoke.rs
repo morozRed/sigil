@@ -1,6 +1,3 @@
-//! One use of every Rune API the plan relies on, so a Rune bump that removes or reshapes one
-//! fails to compile here. `surface` never runs: it would open windows and post notifications.
-
 use std::time::Duration;
 
 use rune::motion_gate::{Allow, Job};

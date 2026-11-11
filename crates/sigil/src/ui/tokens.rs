@@ -1,9 +1,5 @@
-//! The design's tokens, copied from `docs/design/summon.html`. `tokens_match_summon_html` fails
-//! when the two drift apart.
-
 use rune::{Color, CubicBezier};
 
-/// A colour as the design writes it, `#rrggbb` in sRGB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u32);
 
@@ -31,7 +27,7 @@ pub const ORANGE: Rgb = Rgb(0xff6a1f);
 
 pub const EASE: CubicBezier = CubicBezier::new(0.2, 0.8, 0.2, 1.0);
 pub const ROLL: CubicBezier = CubicBezier::new(0.55, 0.0, 0.15, 1.0);
-/// Every design duration is multiplied by this: 1.4 normal, 7 in slow motion.
+/// The design's --k duration multiplier.
 pub const K: f32 = 1.4;
 
 pub const WIDTH: f32 = 720.0;
@@ -44,7 +40,6 @@ pub const FIELD_INSET: f32 = 54.0;
 pub const FIELD_GAP: f32 = 16.0;
 pub const FIELD_SIZE: f32 = 17.0;
 pub const FIELD_LINE: f32 = 24.0;
-/// Letter spacing in em, as the design gives it; Rune tracks in points.
 pub const FIELD_TRACKING_EM: f32 = -0.01;
 pub const FONT_FEATURES: &str = "'cv11' 1, 'ss01' 1";
 

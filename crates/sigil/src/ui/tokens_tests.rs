@@ -2,8 +2,6 @@ use super::*;
 
 const SUMMON: &str = include_str!("../../../../docs/design/summon.html");
 
-/// The declarations of the rule whose selector list starts a line and reads exactly `selector`,
-/// comments removed.
 fn rule(selector: &str) -> String {
     let head = format!("\n{selector} {{");
     let start = SUMMON

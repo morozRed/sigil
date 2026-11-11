@@ -1,11 +1,10 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// Kills `sigil` after 30 s, so a `panel` call that starts a hidden native panel fails the test
-/// instead of hanging it.
 fn sigil(args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .args(args)
@@ -52,6 +51,13 @@ fn rune_args_pass_through_after_panel() {
     );
 
     let path = scratch("panel-tree.json");
+    if let Err(error) = std::fs::remove_file(&path) {
+        assert_eq!(
+            error.kind(),
+            ErrorKind::NotFound,
+            "clears the last run's tree: {error}"
+        );
+    }
     let drawn = sigil(&["panel", "--tree", path.to_str().expect("a UTF-8 path")]);
     assert!(drawn.status.success(), "{}", stderr(&drawn));
     let tree: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("--tree wrote"))

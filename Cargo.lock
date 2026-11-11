@@ -2965,6 +2965,12 @@ dependencies = [
  "rune-kit",
  "rune-mac",
  "serde_json",
+ "sigil-acp",
+ "sigil-agents",
+ "sigil-core",
+ "sigil-hooks",
+ "sigil-index",
+ "sigil-mac",
 ]
 
 [[package]]

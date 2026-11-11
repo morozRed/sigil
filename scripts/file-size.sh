@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Rune's file-size rule (rune scripts/file-size.sh): counts non-test lines in every .rs file under
-# crates/, leaving out inline #[cfg(test)] items and test files (tests.rs, *_tests.rs, tests/).
-#   warn  > 800 non-test lines        error > 1500 non-test lines
-#   warn  > 1000 lines in a test file or inline test module
-# Untracked files count too, so the rule holds before the first commit.
+# Adapted from Rune's scripts/file-size.sh (https://github.com/anomalyco/rune). Copyright (c) 2026 Anomaly. MIT License.
+# https://github.com/anomalyco/rune/blob/dev/LICENSE
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -49,6 +46,11 @@ measure() {
 
 ann() { [ "${GITHUB_ACTIONS:-}" = true ] && echo "::$1 file=$2::$3" || true; }
 
+if ! rows=$(measure); then
+  echo "file-size: measuring crates/*.rs failed" >&2
+  exit 1
+fi
+
 errors=0 warns=0 files=0
 while read -r p prod test maxtest; do
   [ -n "$p" ] || continue
@@ -67,7 +69,7 @@ while read -r p prod test maxtest; do
     printf '%6d  %-6s %s\n' "$prod" "warn" "$p"
     ann warning "$p" "$prod non-test lines (soft limit $SOFT)"
   fi
-done <<< "$(measure)"
+done <<< "$rows"
 
 echo "files: $files, errors: $errors, warnings: $warns"
 [ "$errors" -eq 0 ]

@@ -1,15 +1,10 @@
-//! The `sigil` command line. A subcommand is one line in `commands!`, so parallel PRs that each
-//! add one touch one line here: `Panel` names a type in this file, `Add in add` declares
-//! `mod add` and dispatches to `add::Add`. Each type's doc comment is its help line, and its
-//! `run(self) -> ExitCode` is `pub` when it lives in its own file.
+//! Each subcommand is one line in `commands!`, so PRs that add commands in parallel don't collide.
 
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser};
 
-/// What `sigil --version` prints after the name: the crate version and the pinned Rune rev.
-/// `version_names_the_pinned_rune_rev` checks the rev against Cargo.lock.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)");
 
 #[derive(Parser)]
@@ -58,8 +53,6 @@ pub struct Panel {
 impl Panel {
     fn run(self) -> ExitCode {
         rune::tooling::Args::parse_from(self.rune_args.clone());
-        // Rune hands flags it doesn't know to the app, and the panel takes none, so a mistyped
-        // flag would start a hidden panel that never exits.
         if let Some(stray) = rune::extra_args().first() {
             Cli::command()
                 .error(
