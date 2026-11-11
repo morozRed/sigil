@@ -1,13 +1,28 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+/// Kills `sigil` after 30 s, so a `panel` call that starts a hidden native panel fails the test
+/// instead of hanging it.
 fn sigil(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_sigil"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .args(args)
-        .output()
-        .expect("sigil starts")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("sigil starts");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().expect("sigil can be waited on").is_none() {
+        if Instant::now() > deadline {
+            child.kill().ok();
+            panic!("sigil {args:?} still running after 30 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().expect("sigil output")
 }
 
 fn stdout(out: &Output) -> String {
@@ -76,23 +91,44 @@ fn unknown_subcommand_exits_2() {
 }
 
 #[test]
+fn unknown_panel_flag_exits_2_without_opening_a_panel() {
+    let out = sigil(&["panel", "--snp", "plate.png"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("--snp"),
+        "names the stray flag: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn version_names_the_pinned_rune_rev() {
     let lock =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"))
             .expect("Cargo.lock");
-    let rune = lock
-        .split("[[package]]")
-        .find(|p| p.contains("\nname = \"rune\"\n"))
-        .expect("rune in Cargo.lock");
-    let source = rune
-        .lines()
-        .find_map(|l| l.strip_prefix("source = \""))
-        .expect("rune has a source");
-    let rev = source
-        .strip_prefix("git+https://github.com/anomalyco/rune?rev=")
-        .expect("rune pinned by rev to anomalyco/rune");
-    let (rev, _) = rev.split_once('#').expect("a resolved commit");
-    assert_eq!(rev.len(), 40, "a full SHA, not a branch: {rev}");
+    let pinned = |name: &str| {
+        let package = lock
+            .split("[[package]]")
+            .find(|p| p.contains(&format!("\nname = \"{name}\"\n")))
+            .unwrap_or_else(|| panic!("{name} in Cargo.lock"));
+        let source = package
+            .lines()
+            .find_map(|l| l.strip_prefix("source = \""))
+            .unwrap_or_else(|| panic!("{name} has a source"));
+        let (rev, resolved) = source
+            .strip_prefix("git+https://github.com/anomalyco/rune?rev=")
+            .unwrap_or_else(|| panic!("{name} pinned by rev to anomalyco/rune"))
+            .trim_end_matches('"')
+            .split_once('#')
+            .unwrap_or_else(|| panic!("{name} has a resolved commit"));
+        assert_eq!(rev, resolved, "{name} resolves to its pinned rev");
+        assert_eq!(rev.len(), 40, "{name} pins a full SHA, not a branch: {rev}");
+        rev
+    };
+    let rev = pinned("rune");
+    for name in ["rune-kit", "rune-mac"] {
+        assert_eq!(pinned(name), rev, "{name} shares rune's rev");
+    }
 
     let want = format!("sigil {} (rune {})\n", env!("CARGO_PKG_VERSION"), &rev[..8]);
     for args in [&["--version"][..], &["version"]] {

@@ -1,3 +1,4 @@
-//! Sigil's views and design tokens, shared by the `sigil` binary and its tests.
+//! A library, so the tokens the panel does not draw yet are public API and not dead code
+//! under `-D warnings`.
 
 pub mod ui;

@@ -5,7 +5,8 @@
 
 use std::process::ExitCode;
 
-use clap::{Args, Parser};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser};
 
 /// What `sigil --version` prints after the name: the crate version and the pinned Rune rev.
 /// `version_names_the_pinned_rune_rev` checks the rev against Cargo.lock.
@@ -56,6 +57,17 @@ pub struct Panel {
 
 impl Panel {
     fn run(self) -> ExitCode {
+        rune::tooling::Args::parse_from(self.rune_args.clone());
+        // Rune hands flags it doesn't know to the app, and the panel takes none, so a mistyped
+        // flag would start a hidden panel that never exits.
+        if let Some(stray) = rune::extra_args().first() {
+            Cli::command()
+                .error(
+                    ErrorKind::UnknownArgument,
+                    format!("`sigil panel` does not take {stray:?}; `sigil panel --help` lists Rune's flags"),
+                )
+                .exit();
+        }
         crate::run_panel(self.rune_args)
     }
 }
