@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{Config, DEFAULT_FILE};
 use crate::error::{Error, Result};
 use crate::note::NoteId;
-use crate::writer::{Mode, create_dir_durable, write_atomic};
+use crate::writer::{Mode, create_dir_durable, sync_dir, write_atomic};
 
 pub(crate) const PENDING: &str = "pending-";
 
@@ -68,7 +68,11 @@ impl Paths {
         self.state.join("ended")
     }
 
+    /// Syncs the parent of every folder it ensures, new or not, because another process may
+    /// have made one and died or not yet reached its fsync. `Store::commit` syncs only below
+    /// the notes folder.
     pub fn ensure(&self) -> Result<()> {
+        let mut parents: Vec<PathBuf> = Vec::new();
         for dir in [
             &self.home,
             &self.notes,
@@ -77,6 +81,13 @@ impl Paths {
             &self.prompts(),
         ] {
             create_dir_durable(dir)?;
+            let parent = dir.parent().expect("the root folder exists");
+            if !parents.iter().any(|p| p == parent) {
+                parents.push(parent.to_owned());
+            }
+        }
+        for parent in &parents {
+            sync_dir(parent)?;
         }
         write_once(&self.config_file(), DEFAULT_FILE)?;
         write_once(&self.home.join(".gitignore"), "state/\n")

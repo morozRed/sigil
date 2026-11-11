@@ -203,3 +203,29 @@ fn ensure_never_overwrites_config() {
         "state/\n*.bak\n"
     );
 }
+
+#[test]
+fn ensure_syncs_the_parents_of_folders_another_process_made() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let home = root.path().join("home");
+    let config = Config {
+        notes_dir: Some(root.path().join("elsewhere/notes")),
+        ..Config::default()
+    };
+    let paths = Paths::new(home.clone(), &config);
+    paths.ensure().expect("first launch");
+
+    let disk = crate::fault::Disk::attach(root.path(), Vec::new());
+    paths.ensure().expect("next launch");
+    let log = disk.log();
+    disk.detach();
+    for parent in [root.path(), &root.path().join("elsewhere"), &home] {
+        assert!(
+            log.iter()
+                .any(|e| e.ok && e.op == "fsync" && e.path == parent),
+            "no fsync of {} in {:?}",
+            parent.display(),
+            log.iter().map(|e| (e.op, &e.path)).collect::<Vec<_>>()
+        );
+    }
+}
