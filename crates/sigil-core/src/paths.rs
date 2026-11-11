@@ -1,0 +1,118 @@
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use crate::config::{Config, DEFAULT_FILE};
+use crate::error::{Error, Result};
+use crate::note::NoteId;
+use crate::writer::{Mode, create_dir_durable, sync_dir, write_atomic};
+
+pub(crate) const PENDING: &str = "pending-";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    pub home: PathBuf,
+    pub notes: PathBuf,
+    pub state: PathBuf,
+}
+
+impl Paths {
+    pub fn resolve() -> Result<Paths> {
+        let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
+        let config = Config::load(&home.join("config.yaml"))?;
+        Ok(Paths::new(home, &config))
+    }
+
+    pub fn new(home: PathBuf, config: &Config) -> Paths {
+        let notes = match &config.notes_dir {
+            None => home.join("notes"),
+            Some(dir) => match (dir.strip_prefix("~"), std::env::var_os("HOME")) {
+                (Ok(rest), Some(user)) => PathBuf::from(user).join(rest),
+                _ => home.join(dir),
+            },
+        };
+        Paths {
+            state: home.join("state"),
+            notes,
+            home,
+        }
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.home.join("config.yaml")
+    }
+
+    pub fn hooks(&self) -> PathBuf {
+        self.home.join("hooks")
+    }
+
+    pub fn prompts(&self) -> PathBuf {
+        self.home.join("prompts")
+    }
+
+    pub fn inbox(&self) -> PathBuf {
+        self.notes.join("inbox")
+    }
+
+    pub fn draft(&self) -> PathBuf {
+        self.state.join("draft.md")
+    }
+
+    /// A draft's commit in flight, kept apart from `draft.md` so the next draft's autosave
+    /// cannot overwrite it.
+    pub fn pending(&self, draft: NoteId) -> PathBuf {
+        self.state.join(format!("{PENDING}{draft}.md"))
+    }
+
+    pub fn ended(&self) -> PathBuf {
+        self.state.join("ended")
+    }
+
+    /// Syncs the parent of every folder it ensures, new or not, because another process may
+    /// have made one and died or not yet reached its fsync. `Store::commit` syncs only below
+    /// the notes folder.
+    pub fn ensure(&self) -> Result<()> {
+        let mut parents: Vec<PathBuf> = Vec::new();
+        for dir in [
+            &self.home,
+            &self.notes,
+            &self.state,
+            &self.hooks(),
+            &self.prompts(),
+        ] {
+            create_dir_durable(dir)?;
+            let parent = dir.parent().expect("the root folder exists");
+            if !parents.iter().any(|p| p == parent) {
+                parents.push(parent.to_owned());
+            }
+        }
+        for parent in &parents {
+            sync_dir(parent)?;
+        }
+        write_once(&self.config_file(), DEFAULT_FILE)?;
+        write_once(&self.home.join(".gitignore"), "state/\n")
+    }
+}
+
+pub fn home_dir(sigil_home: Option<OsString>, user_home: Option<OsString>) -> Result<PathBuf> {
+    let home = match (sigil_home.filter(|h| !h.is_empty()), user_home) {
+        (Some(home), _) => PathBuf::from(home),
+        (None, Some(user)) if !user.is_empty() => PathBuf::from(user).join(".sigil"),
+        (None, _) => return Err(Error::NoHome),
+    };
+    std::path::absolute(&home).map_err(Error::io(home))
+}
+
+fn write_once(path: &Path, text: &str) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    match write_atomic(path, text.as_bytes(), Mode::CreateNew) {
+        Err(Error::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => Ok(()),
+        written => written,
+    }
+}
+
+#[cfg(test)]
+#[path = "paths_tests.rs"]
+mod tests;
