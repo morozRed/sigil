@@ -6,11 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Mapping;
 use ulid::Ulid;
 
-/// The frontmatter schema this build writes. A note with a higher one is read-only here.
 pub const SCHEMA: u32 = 1;
 
-/// Sortable by time and safe in file names. Its time, cut to the second, is the note's `created`
-/// and the stamp in its file name, so the id alone locates an inbox note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct NoteId(Ulid);
@@ -35,7 +32,6 @@ impl NoteId {
             .expect("from_ulid checked the range")
     }
 
-    /// The last six characters, which are random, so two notes saved in the same second differ.
     pub fn short(&self) -> String {
         self.0.to_string()[20..].to_owned()
     }
@@ -79,7 +75,6 @@ pub enum NoteKind {
     HookOutput,
 }
 
-/// From the save hint (SG-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Intent {
@@ -143,37 +138,20 @@ fn slug(s: &str) -> Option<&str> {
     ok.then_some(s)
 }
 
-name!(
-    /// Names an agent profile in `config.yaml`. Also a file name, so letters, digits, `-`, `_`, `.`.
-    AgentId,
-    "agent id",
-    slug
-);
+name!(AgentId, "agent id", slug);
 
-name!(
-    /// Names a hook, and its file `hooks/<id>.yaml`.
-    HookId,
-    "hook id",
-    slug
-);
+name!(HookId, "hook id", slug);
 
-name!(
-    /// An agent's session id, also used in file names, so no `/` and no whitespace.
-    SessionId,
-    "session id",
-    |s| (!s.is_empty() && !s.contains('/') && !s.chars().any(char::is_whitespace)).then_some(s)
-);
+name!(SessionId, "session id", |s| (!s.is_empty()
+    && !s.contains('/')
+    && !s.chars().any(char::is_whitespace))
+.then_some(s));
 
-name!(
-    /// Stored without the `#`, which YAML would read as a comment.
-    Tag,
-    "tag",
-    |s| {
-        let s = s.strip_prefix('#').unwrap_or(s);
-        let ok = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_/".contains(c));
-        ok.then_some(s)
-    }
-);
+name!(Tag, "tag", |s| {
+    let s = s.strip_prefix('#').unwrap_or(s);
+    let ok = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_/".contains(c));
+    ok.then_some(s)
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -202,8 +180,6 @@ impl FromStr for AgentTool {
     }
 }
 
-/// Who wrote a note. One string in frontmatter and in `sigil add --source`: `panel`, `cli`,
-/// `hook:<id>`, `agent:<agent>:<session>` or `ingest:<tool>:<session>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Source {
@@ -276,7 +252,6 @@ pub struct CaptureContext {
     pub selection: Option<String>,
 }
 
-/// A schema 1 note. A file from a newer schema never becomes a `Note`, so Sigil cannot rewrite it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     pub id: NoteId,
@@ -286,7 +261,6 @@ pub struct Note {
     pub tags: Vec<Tag>,
     pub source: Source,
     pub context: Option<CaptureContext>,
-    /// Frontmatter keys Sigil does not know, kept in their order so a user's own keys survive.
     pub extra: Mapping,
     pub body: String,
 }
@@ -311,7 +285,6 @@ impl Note {
     }
 }
 
-/// The capture in progress, kept in `state/draft.md`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
     pub text: String,

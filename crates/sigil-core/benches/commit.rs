@@ -1,5 +1,3 @@
-//! SG-02's perf probe: 1,000 commits of a 300-byte note, timed to the synced rename.
-
 use std::time::Instant;
 
 use sigil_core::{Config, Note, Paths, Source, Store};

@@ -1,10 +1,3 @@
-//! Crash-safe file writes, and the one background thread that does them for the panel.
-//!
-//! Every write goes to a hidden temp file in the target's folder, is synced with `fsync`, is
-//! renamed over the target, and then the folder is synced. A kill at any point leaves the old
-//! file or the new one. `File::sync_all` is not used: on macOS it is `F_FULLFSYNC`, whose p95 of
-//! about 20 ms (spike A2) breaks the commit budget, while `fsync` measured p95 0.5 ms.
-
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -22,7 +15,6 @@ use crate::store::Store;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Replace,
-    /// Fails with `AlreadyExists` instead of replacing a file that is already there.
     CreateNew,
 }
 
@@ -51,7 +43,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Mode) -> Result<()> {
     sync_dir(dir)
 }
 
-/// Creates `dir` and any missing parents, syncing each new folder's parent so the entry survives.
 pub fn create_dir_durable(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -71,6 +62,8 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
         .map_err(Error::io(dir))
 }
 
+/// Not `File::sync_all`: on macOS std makes that `F_FULLFSYNC`, whose p95 of about 20 ms
+/// (spike A2) breaks the commit budget, while `fsync` measured p95 0.5 ms.
 fn fsync(file: &File) -> io::Result<()> {
     // SAFETY: the descriptor is open for as long as `file` is borrowed.
     match unsafe { libc::fsync(file.as_raw_fd()) } {
@@ -106,27 +99,16 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-/// What the writer thread reports after each job, on the writer thread.
 #[derive(Debug)]
 pub enum Written {
-    /// `durable` runs from the `save_draft` call to the synced rename.
-    Draft {
-        durable: Duration,
-    },
+    Draft { durable: Duration },
     DraftFailed(Error),
-    Committed {
-        id: NoteId,
-        path: PathBuf,
-    },
-    /// Hands the note back so its text is not lost.
-    CommitFailed {
-        note: Box<Note>,
-        error: Error,
-    },
+    Committed { id: NoteId, path: PathBuf },
+    CommitFailed { note: Box<Note>, error: Error },
 }
 
-/// The panel's way to the store. Calls return at once, and one thread does the disk work.
-/// Drafts share a latest-wins slot, commits queue in order, and a commit discards the draft.
+/// Calls return without touching disk. Drafts are latest-wins, commits are written in order,
+/// and a commit drops any pending draft save and deletes the saved draft.
 pub struct StoreHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -195,7 +177,6 @@ impl StoreHandle {
         });
     }
 
-    /// Blocks until every job queued so far is on disk.
     pub fn flush(&self) {
         let jobs = self.shared.lock();
         drop(

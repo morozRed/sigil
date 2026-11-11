@@ -1,5 +1,3 @@
-//! `config.yaml`, with every section later PRs read. They read it and never add fields.
-
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -9,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::note::{AgentId, Tag};
 
-/// What `Paths::ensure` writes when `config.yaml` is missing. It parses to `Config::default()`.
 pub const DEFAULT_FILE: &str = r#"# Sigil settings. Sigil writes this file once and never overwrites it.
 # Delete a section to get its defaults back.
 
@@ -64,7 +61,6 @@ updates:
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub hotkey: String,
-    /// Moves only the notes. Relative paths and `~/` resolve against the Sigil home and `HOME`.
     pub notes_dir: Option<PathBuf>,
     pub agents: Vec<AgentProfile>,
     pub hint: HintConfig,
@@ -124,7 +120,6 @@ impl Config {
 #[serde(deny_unknown_fields)]
 pub struct AgentProfile {
     pub id: AgentId,
-    /// Absolute, because launchd starts hooks with a bare `PATH`.
     pub command: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
@@ -141,7 +136,6 @@ pub enum EnvValue {
     Secret { keychain: SecretRef },
 }
 
-/// A Keychain generic password, read at spawn time and never written to disk.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretRef {
@@ -149,7 +143,6 @@ pub struct SecretRef {
     pub account: String,
 }
 
-/// Which reads an agent may ask Sigil for. Edits and commands are always refused in v1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionPolicy {
@@ -164,7 +157,6 @@ pub struct HintConfig {
     pub tags: Vec<TagRule>,
 }
 
-/// Substring match on the lowercased line. The first matching rule wins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TagRule {
@@ -175,7 +167,6 @@ pub struct TagRule {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BriefConfig {
-    /// The profile `sigil hooks enable brief` uses when it gets no `--agent`.
     pub agent: Option<AgentId>,
     pub open_on_summon: bool,
 }
@@ -192,7 +183,6 @@ impl Default for BriefConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SummaryConfig {
-    /// Today's agent summary is off while this is unset.
     pub agent: Option<AgentId>,
     pub refresh_minutes: u32,
     pub timeout_seconds: u32,

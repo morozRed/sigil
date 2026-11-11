@@ -7,7 +7,6 @@ use crate::note::{Draft, Note, NoteId};
 use crate::paths::Paths;
 use crate::writer::{Mode, create_dir_durable, sync_dir, write_atomic};
 
-/// Notes on disk, written synchronously. The panel goes through `StoreHandle` instead.
 #[derive(Clone, Debug)]
 pub struct Store {
     paths: Paths,
@@ -22,9 +21,6 @@ impl Store {
         &self.paths
     }
 
-    /// Writes `notes/inbox/YYYY/MM/<utc stamp>-<id short>.md`. It never replaces a file. If
-    /// another note took that name, which needs the same second and the same 30 random bits,
-    /// the note takes the name spelled with its full id instead.
     pub fn commit(&self, note: &Note) -> Result<PathBuf> {
         let [short, full] = self.inbox_paths(note.id);
         create_dir_durable(short.parent().expect("inbox month folder"))?;
@@ -41,7 +37,6 @@ impl Store {
         })
     }
 
-    /// Finds an inbox note by id, checking the id inside the file, not only its name.
     pub fn find(&self, id: NoteId) -> Result<PathBuf> {
         for path in self.inbox_paths(id) {
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -59,7 +54,6 @@ impl Store {
         })
     }
 
-    /// The file's text as it is on disk, and what it parses to.
     pub fn read(&self, path: &Path) -> Result<(String, Parsed)> {
         let text = std::fs::read_to_string(path).map_err(Error::io(path))?;
         let parsed = frontmatter::parse(path, &text)?;

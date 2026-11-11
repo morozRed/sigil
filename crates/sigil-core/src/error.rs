@@ -2,7 +2,6 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-/// Every failure names the file or folder it happened at, because the CLI prints it as is.
 #[derive(Debug)]
 pub enum Error {
     Io { path: PathBuf, source: io::Error },

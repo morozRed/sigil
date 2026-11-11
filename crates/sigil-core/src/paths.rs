@@ -6,8 +6,6 @@ use crate::config::{Config, DEFAULT_FILE};
 use crate::error::{Error, Result};
 use crate::writer::{Mode, create_dir_durable, write_atomic};
 
-/// Everything Sigil keeps lives under `home`. Only `notes` can move, through `notes_dir`.
-/// Nothing goes to `~/Library/Application Support` or Rune `Prefs`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     pub home: PathBuf,
@@ -16,7 +14,6 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `SIGIL_HOME`, else `~/.sigil`, with `notes_dir` from its `config.yaml`.
     pub fn resolve() -> Result<Paths> {
         let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
         let config = Config::load(&home.join("config.yaml"))?;
@@ -58,8 +55,6 @@ impl Paths {
         self.state.join("draft.md")
     }
 
-    /// Creates the folders and the starting `config.yaml` and `.gitignore`. It never overwrites
-    /// a file, so every start runs it, and racing processes each see one complete file.
     pub fn ensure(&self) -> Result<()> {
         for dir in [
             &self.home,

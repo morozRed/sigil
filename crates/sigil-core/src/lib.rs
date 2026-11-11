@@ -1,6 +1,3 @@
-//! Sigil's note model and the Markdown store under `~/.sigil`. Notes on disk are the only
-//! source of truth. External text is parsed into these types at the file boundary.
-
 pub mod config;
 mod error;
 pub mod frontmatter;

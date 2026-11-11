@@ -1,5 +1,3 @@
-//! The note file format: YAML between `---` lines, then the body byte for byte.
-
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -9,17 +7,14 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::error::{Error, Result};
 use crate::note::{CaptureContext, Draft, Intent, Note, NoteId, NoteKind, SCHEMA, Source, Tag};
 
-/// What a file under `notes/` turns out to be.
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
     Note(Box<Note>),
-    /// Written by a newer Sigil. Shown as is, never rewritten.
     Newer {
         schema: u32,
         frontmatter: Mapping,
         body: String,
     },
-    /// Plain Markdown with no frontmatter, such as a note written by hand.
     Bare {
         body: String,
     },
@@ -89,7 +84,6 @@ pub fn render(note: &Note) -> String {
     join(&map, &note.body)
 }
 
-/// `path` only names the file in errors and warnings.
 pub fn parse(path: &Path, text: &str) -> Result<Parsed> {
     let bad = |reason: String| Error::Note {
         path: path.to_owned(),
