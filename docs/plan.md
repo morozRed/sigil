@@ -65,7 +65,7 @@ Every Rune API this plan cites was read at upstream `origin/dev` `3675303d` (11 
   - [ ] SG-07 touches only `crates/sigil-agents/**`, `crates/sigil/src/cli/{ingest,sessions}.rs` and `docs/agent-hooks.md`.
   - [ ] SG-08 touches only `crates/sigil/src/panel/opening.rs`, `crates/sigil/src/panel/opening_tests.rs`, `crates/sigil/src/ui/badge.rs`, the one `pub mod badge;` line in `crates/sigil/src/ui/mod.rs`, `crates/sigil/scripts/lanes/opening.json` and at most one line of `crates/sigil/src/panel/mod.rs` if the Motion spike changes how the window sizes.
   - [ ] SG-09 touches only `scripts/bundle.sh`, `crates/sigil/src/app/{mod,url,notify}.rs`, `crates/sigil/src/cli/{install,quit,notify}.rs`, `packaging/**` and the startup lines of `crates/sigil/src/main.rs`.
-  - [ ] SG-10 touches only `crates/sigil-mac/**`, `crates/sigil-core/src/hint.rs`, `crates/sigil-core/src/hint_tests.rs` and `crates/sigil/src/panel/{context,hint}.rs`.
+  - [ ] SG-10 touches only `crates/sigil-mac/**`, `crates/sigil-core/src/hint.rs`, `crates/sigil-core/src/hint_tests.rs`, one `pub mod hint;` line in `crates/sigil-core/src/lib.rs` and `crates/sigil/src/panel/{context,hint}.rs`.
   - [ ] SG-11 touches only `crates/sigil/src/panel/below.rs`, `crates/sigil/src/panel/tabs/{mod,today,brief,agents,hooks}.rs`, their tests and `crates/sigil/scripts/lanes/tabs.json`.
   - [ ] SG-12 touches only `crates/sigil/src/panel/tabs/agents.rs` and its tests.
   - [ ] SG-13 touches only `crates/sigil/src/panel/tabs/hooks.rs`, `crates/sigil-hooks/src/overview.rs` and their tests.
@@ -675,7 +675,7 @@ SG-01 merged on 11 Nov 2026 as https://github.com/morozRed/sigil/pull/1, squash 
 **Files.**
 
 - [ ] Create `crates/sigil-mac/src/{lib,frontmost}.rs` with `objc2-app-kit` and a no-op build off macOS.
-- [ ] Create `crates/sigil-core/src/hint.rs` and `crates/sigil-core/src/hint_tests.rs`.
+- [ ] Create `crates/sigil-core/src/hint.rs` and `crates/sigil-core/src/hint_tests.rs`, and add one `pub mod hint;` line to `crates/sigil-core/src/lib.rs`. Without it the module and its tests never compile.
 - [ ] Edit `crates/sigil/src/panel/context.rs` and `crates/sigil/src/panel/hint.rs`, replacing the SG-03 stubs.
 
 **Build.**
@@ -1274,6 +1274,8 @@ A2, A3 and A4 ran on 11 Nov 2026 and are resolved. Their results replace their p
 18. **Sparkle in a Rust accessory app. Lands in SG-18.** Sparkle is an Objective-C framework and this plan has not verified its delegate methods or how its UI behaves in an `LSUIElement` app. SG-18 is optional, so a failed integration leaves `brew upgrade` as the update path.
 19. **Today summary cost. Lands in SG-16.** Each refresh is an agent call. The 10-minute floor and the digest cache are plan defaults, not measured numbers, and the PR body records the real call count over a day.
 20. **The Inter probe can pass without proving anything. Lands in SG-01 lane 5 and any `RB-<n>` bump that reruns it.** Lane 5 compares the default-sans label with a second label drawn in `Family::Named("Inter")`. Rune falls back to the default font, with no error, for a family name it cannot find, so a match can mean the named label fell back. Another copy of Inter installed on the Mac can also answer to that name. The probe proves that the default sans is Rune's bundled Inter only while no other Inter is installed, so the lane records whether one is.
+21. **Temp files from a killed write are never swept. Lands in SG-02.** A process killed between creating its temp file and the rename leaves a hidden `.<name>.<pid>-<n>.tmp` beside the target. SG-02 lane 7 left 7 such files of about 5 MB each after 100 kills. Readers and SG-04's walk skip them, because they never end in `.md`. Nothing deletes them, so they pile up. A sweep is later work, because v1 keeps deletion paths out of the store.
+22. **Rewriting a note keeps its YAML keys and values but not their text. Lands in SG-07.** `frontmatter::render` re-emits the whole frontmatter through `serde_yaml_ng`. Comments go, `1.10` becomes `1.1`, `0x1F` becomes `31`, an empty value becomes `null`, and anchors expand. SG-02 never rewrites an existing note. SG-07 updates agent notes, so a user's hand edits to those notes get reformatted. SG-07's owner either rewrites only Sigil's own keys by text, or states this in its PR body.
 
 ## Appendix D. Links and reading list
 
