@@ -1,0 +1,156 @@
+use std::path::PathBuf;
+
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
+use rusqlite::types::Value;
+use rusqlite::{Row, params_from_iter};
+use serde::Serialize;
+use sigil_core::{Intent, NoteId, NoteKind, Tag};
+
+use crate::schema::{Error, Index, Result, parse};
+
+/// `terms` is the user's text as typed. Each word matches as a prefix, and every word must
+/// match. FTS5 syntax in it is matched as literal text, never parsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Query {
+    pub terms: String,
+    pub tags: Vec<Tag>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hit {
+    pub id: Option<NoteId>,
+    pub path: PathBuf,
+    pub created: Timestamp,
+    pub kind: NoteKind,
+    pub intent: Option<Intent>,
+    pub tags: Vec<Tag>,
+    pub app: Option<String>,
+    pub snippet: String,
+}
+
+impl Hit {
+    pub fn local_created(&self) -> Zoned {
+        self.created.to_zoned(TimeZone::system())
+    }
+}
+
+/// A JSON array of hits, for `sigil search --json`.
+pub fn json(hits: &[Hit]) -> String {
+    serde_json::to_string(hits).expect("hits are plain data")
+}
+
+const COLUMNS: &str = "n.id, n.path, n.created, n.kind, n.intent, n.tags, n.app";
+const SNIPPET_CHARS: usize = 160;
+
+impl Index {
+    /// Ranked by `bm25`, then newest first. Query only after `reconcile`.
+    pub fn search(&self, query: &Query) -> Result<Vec<Hit>> {
+        let Some(expression) = expression(&query.terms) else {
+            if !query.terms.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            return self.listed(&query.tags, None, Some(query.limit));
+        };
+        let mut sql = format!(
+            "SELECT {COLUMNS}, snippet(notes_fts, 1, '', '', '…', 24)
+             FROM notes_fts JOIN notes n ON n.doc = notes_fts.rowid
+             WHERE notes_fts MATCH ?"
+        );
+        let mut params = vec![Value::Text(expression)];
+        tag_filter(&query.tags, &mut sql, &mut params);
+        sql.push_str(" ORDER BY bm25(notes_fts), n.created DESC, n.path LIMIT ?");
+        params.push(Value::Integer(query.limit as i64));
+        self.hits(&sql, params)
+    }
+
+    /// The newest notes first.
+    pub fn recent(&self, limit: usize) -> Result<Vec<Hit>> {
+        self.listed(&[], None, Some(limit))
+    }
+
+    /// Every note created at or after `start`, newest first. Compares instants, so a note
+    /// whose frontmatter names another UTC offset still lands on the right side of `start`.
+    pub fn since(&self, start: Timestamp) -> Result<Vec<Hit>> {
+        self.listed(&[], Some(start), None)
+    }
+
+    fn listed(
+        &self,
+        tags: &[Tag],
+        start: Option<Timestamp>,
+        limit: Option<usize>,
+    ) -> Result<Vec<Hit>> {
+        let mut sql = format!(
+            "SELECT {COLUMNS}, substr(f.body, 1, {SNIPPET_CHARS} * 2)
+             FROM notes n JOIN notes_fts f ON f.rowid = n.doc
+             WHERE n.created >= ?"
+        );
+        let start = start.map_or(i64::MIN, |t| t.as_millisecond());
+        let mut params = vec![Value::Integer(start)];
+        tag_filter(tags, &mut sql, &mut params);
+        sql.push_str(" ORDER BY n.created DESC, n.path LIMIT ?");
+        params.push(Value::Integer(limit.map_or(-1, |l| l as i64)));
+        self.hits(&sql, params)
+    }
+
+    fn hits(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Hit>> {
+        let db = |e| Error::db(&self.file)(e);
+        let mut statement = self.conn.prepare_cached(sql).map_err(db)?;
+        let rows = statement
+            .query_map(params_from_iter(params), |row| self.hit(row))
+            .map_err(db)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db)
+    }
+
+    /// The index is derived and written only by `reconcile`, so a value it cannot read back
+    /// falls back to a default instead of failing the search.
+    fn hit(&self, row: &Row) -> rusqlite::Result<Hit> {
+        let text = |at: usize| row.get::<_, Option<String>>(at);
+        let path: String = row.get(1)?;
+        let created = Timestamp::from_millisecond(row.get(2)?).unwrap_or_default();
+        Ok(Hit {
+            id: text(0)?.and_then(|id| id.parse().ok()),
+            path: self.notes.join(path),
+            created,
+            kind: text(3)?.and_then(|k| parse(&k)).unwrap_or(NoteKind::Scrap),
+            intent: text(4)?.and_then(|i| parse(&i)),
+            tags: text(5)?
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect(),
+            app: text(6)?,
+            snippet: one_line(&text(7)?.unwrap_or_default()),
+        })
+    }
+}
+
+fn expression(terms: &str) -> Option<String> {
+    let words: Vec<String> = terms
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn tag_filter(tags: &[Tag], sql: &mut String, params: &mut Vec<Value>) {
+    for tag in tags {
+        sql.push_str(" AND instr(' ' || lower(n.tags) || ' ', ' ' || lower(?) || ' ') > 0");
+        params.push(Value::Text(tag.as_str().to_owned()));
+    }
+}
+
+fn one_line(text: &str) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match joined.char_indices().nth(SNIPPET_CHARS) {
+        Some((at, _)) => format!("{}…", &joined[..at]),
+        None => joined,
+    }
+}
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;
