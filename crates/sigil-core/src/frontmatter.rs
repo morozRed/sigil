@@ -6,7 +6,6 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::{Error, Result};
 use crate::note::{CaptureContext, Draft, Intent, Note, NoteId, NoteKind, SCHEMA, Source, Tag};
-use crate::store::Saved;
 
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
@@ -149,42 +148,25 @@ struct DraftHead {
     revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<NoteId>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    committed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<CaptureContext>,
 }
 
-pub(crate) fn render_draft(saved: &Saved) -> String {
-    let (draft, note, committed) = match saved {
-        Saved::Typing(d) => (d.clone(), None, false),
-        Saved::Committing(d, note) => (d.clone(), Some(*note), false),
-        Saved::Committed { draft, note } => (
-            Draft {
-                id: *draft,
-                revision: 0,
-                text: String::new(),
-                context: None,
-            },
-            Some(*note),
-            true,
-        ),
-    };
+/// A live draft has no `note`. A pending commit names the note id it chose.
+pub(crate) fn render_draft(draft: &Draft, note: Option<NoteId>) -> String {
     let head = DraftHead {
         id: draft.id,
         revision: draft.revision,
         note,
-        committed,
-        context: draft.context,
+        context: draft.context.clone(),
     };
-    let text = draft.text;
     let Value::Mapping(map) = serde_yaml_ng::to_value(head).expect("plain data") else {
         unreachable!("a struct serializes to a mapping")
     };
-    join(&map, &text)
+    join(&map, &draft.text)
 }
 
-pub(crate) fn parse_draft(path: &Path, text: &str) -> Result<Saved> {
+pub(crate) fn parse_draft(path: &Path, text: &str) -> Result<(Draft, Option<NoteId>)> {
     let bad = |reason: String| Error::Note {
         path: path.to_owned(),
         reason,
@@ -200,15 +182,7 @@ pub(crate) fn parse_draft(path: &Path, text: &str) -> Result<Saved> {
         text: body.to_owned(),
         context: head.context,
     };
-    match (head.note, head.committed) {
-        (None, false) => Ok(Saved::Typing(draft)),
-        (Some(note), false) => Ok(Saved::Committing(draft, note)),
-        (Some(note), true) => Ok(Saved::Committed {
-            draft: draft.id,
-            note,
-        }),
-        (None, true) => Err(bad("a committed draft names its note".into())),
-    }
+    Ok((draft, head.note))
 }
 
 fn join(head: &Mapping, body: &str) -> String {

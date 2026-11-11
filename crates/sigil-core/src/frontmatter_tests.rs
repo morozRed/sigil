@@ -4,7 +4,6 @@ use serde_yaml_ng::Value;
 
 use super::*;
 use crate::note::{CaptureContext, Draft, Note, Source};
-use crate::store::Saved;
 
 const PATH: &str = "/home/notes/inbox/2026/11/20261109T094112Z-00ABCD.md";
 
@@ -137,32 +136,25 @@ fn unclosed_frontmatter_is_an_error() {
 }
 
 #[test]
-fn every_draft_state_round_trips() {
+fn a_draft_and_a_pending_commit_round_trip() {
     let mut draft = Draft::new("half a thought\n---\nstill typing");
+    draft.revision = 7;
     draft.context = Some(CaptureContext {
         app: "Safari".into(),
         bundle_id: "com.apple.Safari".into(),
         ..CaptureContext::default()
     });
-    let note = NoteId::generate();
-    for saved in [
-        Saved::Typing(draft.clone()),
-        Saved::Committing(draft.clone(), note),
-        Saved::Committed {
-            draft: draft.id,
-            note,
-        },
-    ] {
-        let again = parse_draft(Path::new("draft.md"), &render_draft(&saved)).expect("parses");
-        assert_eq!(again, saved);
+    for note in [None, Some(NoteId::generate())] {
+        let again =
+            parse_draft(Path::new("draft.md"), &render_draft(&draft, note)).expect("parses");
+        assert_eq!(again, (draft.clone(), note));
     }
 }
 
 #[test]
 fn a_draft_saved_before_this_format_still_loads() {
     let old = "---\nid: 01KA0000000000000000ABCDEF\nstarted: 2026-11-09T09:41:12Z\n---\nkept";
-    let Saved::Typing(draft) = parse_draft(Path::new("draft.md"), old).expect("parses") else {
-        panic!("a draft with no note is still being typed");
-    };
+    let (draft, note) = parse_draft(Path::new("draft.md"), old).expect("parses");
+    assert_eq!(note, None);
     assert_eq!(draft.text, "kept");
 }

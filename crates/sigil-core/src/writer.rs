@@ -56,6 +56,22 @@ pub fn create_dir_durable(dir: &Path) -> Result<()> {
     }
 }
 
+/// Makes each missing folder below `root` on the way to `dir`, then syncs the parent of every
+/// level, new or not. A level an earlier call made may still lack its parent's fsync, because
+/// that fsync failed or the process died before it.
+pub fn create_dirs_synced(root: &Path, dir: &Path) -> Result<()> {
+    create_dir_durable(dir)?;
+    let mut level = dir;
+    while level != root
+        && let Some(parent) = level.parent()
+        && parent.starts_with(root)
+    {
+        sync_dir(parent)?;
+        level = parent;
+    }
+    Ok(())
+}
+
 pub fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|folder| fsync(&folder, dir))
@@ -156,10 +172,11 @@ pub enum Written {
     CommitFailed { commit: Box<Commit>, error: Error },
 }
 
-/// Calls return without touching disk. Drafts are latest-wins, and every job runs in the order
-/// of the calls, so a late autosave runs after the commit it lost to and is dropped. A draft
-/// commit that lands marks its draft committed before it reports `Committed`. A commit that
-/// fails leaves the draft on disk.
+/// Calls return without touching disk, and every job runs in the order of the calls, so a late
+/// autosave runs after the commit or clear it lost to and the store drops it. Autosaves of one
+/// draft are latest-wins, except that a lower revision never replaces a higher one. A draft
+/// commit that lands records its draft as ended before it reports `Committed`. A commit that
+/// fails leaves its text pending on disk.
 pub struct StoreHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -171,18 +188,24 @@ struct Shared {
     changed: Condvar,
 }
 
+enum Job {
+    Commit(Commit),
+    Clear(Draft),
+}
+
 #[derive(Default)]
 struct Jobs {
-    commits: VecDeque<Commit>,
-    /// The latest draft, when it was handed over, and how many queued commits came before it.
-    draft: Option<(Draft, Instant, usize)>,
+    queue: VecDeque<Job>,
+    /// One autosave per draft: the draft, when it was handed over, and how many queued jobs
+    /// came before it. A stale autosave of one draft must not replace another draft's.
+    drafts: Vec<(Draft, Instant, usize)>,
     busy: bool,
     closing: bool,
 }
 
 impl Jobs {
     fn idle(&self) -> bool {
-        !self.busy && self.commits.is_empty() && self.draft.is_none()
+        !self.busy && self.queue.is_empty() && self.drafts.is_empty()
     }
 }
 
@@ -214,13 +237,26 @@ impl StoreHandle {
 
     pub fn save_draft(&self, draft: Draft) {
         self.shared.update(|jobs| {
-            jobs.draft = Some((draft, Instant::now(), jobs.commits.len()));
+            let same = jobs.drafts.iter().position(|(d, ..)| d.id == draft.id);
+            if let Some(at) = same {
+                if jobs.drafts[at].0.revision > draft.revision {
+                    return;
+                }
+                jobs.drafts.remove(at);
+            }
+            jobs.drafts.push((draft, Instant::now(), jobs.queue.len()));
         });
     }
 
     pub fn commit(&self, commit: impl Into<Commit>) {
-        let commit = commit.into();
-        self.shared.update(|jobs| jobs.commits.push_back(commit));
+        let job = Job::Commit(commit.into());
+        self.shared.update(|jobs| jobs.queue.push_back(job));
+    }
+
+    /// Discards the draft at its revision, in order with the autosaves and commits before it.
+    pub fn clear_draft(&self, draft: Draft) {
+        self.shared
+            .update(|jobs| jobs.queue.push_back(Job::Clear(draft)));
     }
 
     pub fn flush(&self) {
@@ -245,7 +281,7 @@ impl Drop for StoreHandle {
 
 fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
     loop {
-        let (commits, mut draft) = {
+        let (queue, drafts) = {
             let jobs = shared.lock();
             let mut jobs = shared
                 .changed
@@ -255,26 +291,39 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
                 return;
             }
             jobs.busy = true;
-            (std::mem::take(&mut jobs.commits), jobs.draft.take())
+            (
+                std::mem::take(&mut jobs.queue),
+                std::mem::take(&mut jobs.drafts),
+            )
         };
-        for (i, commit) in commits.into_iter().enumerate() {
-            if let Some(pending) = draft.take_if(|(.., before)| *before == i) {
-                save(store, pending, &mut report);
+        let mut drafts = drafts.into_iter().peekable();
+        for (i, job) in queue.into_iter().enumerate() {
+            while let Some(draft) = drafts.next_if(|(.., before)| *before <= i) {
+                save(store, draft, &mut report);
             }
-            let landed = match &commit {
-                Commit::Note(note) => store.commit(note).map(|path| (note.id, path)),
-                Commit::Draft(draft) => store.commit_draft(draft),
-            };
-            report(match landed {
-                Ok((id, path)) => Written::Committed { id, path },
-                Err(error) => Written::CommitFailed {
-                    commit: Box::new(commit),
-                    error,
-                },
-            });
+            match job {
+                Job::Commit(commit) => {
+                    let landed = match &commit {
+                        Commit::Note(note) => store.commit(note).map(|path| (note.id, path)),
+                        Commit::Draft(draft) => store.commit_draft(draft),
+                    };
+                    report(match landed {
+                        Ok((id, path)) => Written::Committed { id, path },
+                        Err(error) => Written::CommitFailed {
+                            commit: Box::new(commit),
+                            error,
+                        },
+                    });
+                }
+                Job::Clear(draft) => {
+                    if let Err(error) = store.clear_draft(&draft) {
+                        report(Written::DraftFailed(error));
+                    }
+                }
+            }
         }
-        if let Some(pending) = draft {
-            save(store, pending, &mut report);
+        for draft in drafts {
+            save(store, draft, &mut report);
         }
         shared.update(|jobs| jobs.busy = false);
     }

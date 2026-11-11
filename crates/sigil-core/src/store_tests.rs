@@ -136,8 +136,11 @@ fn draft_latest_wins() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());
     let handle = StoreHandle::spawn(store.clone(), |_| {}).expect("spawn");
+    let mut draft = Draft::new("");
     for i in 0..100 {
-        handle.save_draft(Draft::new(format!("draft {i}")));
+        draft.text = format!("draft {i}");
+        draft.revision += 1;
+        handle.save_draft(draft.clone());
     }
     drop(handle);
     let draft = store.load_draft().expect("loads").expect("a draft");
@@ -253,7 +256,7 @@ fn a_draft_committed_days_after_it_started_is_stamped_at_commit() {
 }
 
 #[test]
-fn every_step_of_a_draft_commit_leaves_a_draft_to_restore_or_one_note() {
+fn a_failed_draft_commit_lands_once_at_the_next_launch() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());
     let inbox = store.paths().inbox();
@@ -265,15 +268,34 @@ fn every_step_of_a_draft_commit_leaves_a_draft_to_restore_or_one_note() {
     let result = store.commit_draft(&typed);
     std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
     result.expect_err("a read-only inbox");
-    assert_eq!(store.load_draft().expect("loads"), Some(typed.clone()));
-
-    let (id, path) = store.commit_draft(&typed).expect("commit");
     assert_eq!(
-        store.commit_draft(&typed).expect("again"),
-        (id, path.clone())
+        store.load_draft().expect("loads"),
+        None,
+        "the launch commits it"
     );
-    assert_eq!(markdown_files(&inbox), [path]);
-    assert_eq!(store.load_draft().expect("loads"), None, "its note exists");
+
+    let [path] = &markdown_files(&inbox)[..] else {
+        panic!("one note, not {:?}", markdown_files(&inbox));
+    };
+    assert_eq!(body_of(&store, path), typed.text);
+    let (_, again) = store
+        .commit_draft(&typed)
+        .expect("a retry after the launch");
+    assert_eq!(&again, path);
+    assert_eq!(markdown_files(&inbox).len(), 1);
+}
+
+#[test]
+fn a_cleared_draft_stays_gone_after_its_late_autosave() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let handle = StoreHandle::spawn(store.clone(), |_| {}).expect("spawn");
+    let draft = Draft::new("typed, then cleared");
+    handle.save_draft(draft.clone());
+    handle.clear_draft(draft.clone());
+    handle.save_draft(draft);
+    handle.flush();
+    assert_eq!(store.load_draft().expect("loads"), None);
 }
 
 #[test]

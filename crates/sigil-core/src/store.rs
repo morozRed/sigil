@@ -4,20 +4,78 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::frontmatter::{self, Parsed};
 use crate::note::{Draft, Note, NoteId};
-use crate::paths::Paths;
-use crate::writer::{Mode, create_dir_durable, remove_file, sync_dir, write_atomic};
+use crate::paths::{PENDING, Paths};
+use crate::writer::{
+    Mode, create_dir_durable, create_dirs_synced, remove_file, sync_dir, write_atomic,
+};
 
-/// What `state/draft.md` holds. A draft keeps one id from its first autosave to its commit.
+/// A draft commit that has not ended: the draft as Enter sent it and the note id it chose.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Saved {
-    Typing(Draft),
-    /// A commit of this text chose this note id. Whether the note landed is read from the inbox.
-    Committing(Draft, NoteId),
-    /// The note is durable. The text is gone, so nothing comes back as a draft.
-    Committed {
-        draft: NoteId,
-        note: NoteId,
-    },
+struct Pending {
+    draft: Draft,
+    note: NoteId,
+}
+
+/// The drafts that ended last, oldest first, committed as a note or cleared. A late autosave or
+/// a repeated Enter arrives within moments of its draft's end, so a few dozen ends are enough.
+#[derive(Debug, Default)]
+struct Ended(Vec<End>);
+
+#[derive(Clone, Copy, Debug)]
+struct End {
+    draft: NoteId,
+    revision: u64,
+    note: Option<NoteId>,
+}
+
+const ENDED_KEPT: usize = 32;
+
+impl Ended {
+    fn parse(text: &str) -> Ended {
+        let end = |line: &str| {
+            let mut fields = line.split(' ');
+            let draft = fields.next()?.parse().ok()?;
+            let revision = fields.next()?.parse().ok()?;
+            let note = match fields.next()? {
+                "-" => None,
+                id => Some(id.parse().ok()?),
+            };
+            Some(End {
+                draft,
+                revision,
+                note,
+            })
+        };
+        Ended(text.lines().filter_map(end).collect())
+    }
+
+    fn render(&self) -> String {
+        self.0
+            .iter()
+            .map(|end| {
+                let note = end.note.map_or_else(|| "-".to_owned(), |id| id.to_string());
+                format!("{} {} {note}\n", end.draft, end.revision)
+            })
+            .collect()
+    }
+
+    fn covering(&self, draft: &Draft) -> Option<End> {
+        self.0
+            .iter()
+            .find(|end| end.draft == draft.id && end.revision >= draft.revision)
+            .copied()
+    }
+
+    fn push(&mut self, mut end: End) {
+        if let Some(at) = self.0.iter().position(|old| old.draft == end.draft) {
+            let old = self.0.remove(at);
+            end.revision = end.revision.max(old.revision);
+            end.note = end.note.or(old.note);
+        }
+        self.0.push(end);
+        let over = self.0.len().saturating_sub(ENDED_KEPT);
+        self.0.drain(..over);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +95,7 @@ impl Store {
     pub fn commit(&self, note: &Note) -> Result<PathBuf> {
         let [short, full] = self.inbox_paths(note.id);
         let dir = short.parent().expect("inbox month folder").to_owned();
-        create_dir_durable(&dir)?;
+        create_dirs_synced(&self.paths.notes, &dir)?;
         let text = frontmatter::render(note);
         for path in [short, full] {
             match write_atomic(&path, text.as_bytes(), Mode::CreateNew) {
@@ -91,127 +149,182 @@ impl Store {
         Ok((text, parsed))
     }
 
-    /// A late autosave is dropped: one of a committed draft, or one older than the saved
-    /// revision. An autosave of a draft whose commit failed keeps the note id that commit chose,
-    /// so a retry with the same text finds its note.
+    /// Drops a late autosave: one of a draft that ended, or whose commit is pending, at its
+    /// revision or a later one, and one older than the saved draft. Before a draft replaces
+    /// another in `draft.md` that has not ended, it saves that one as pending, which the next
+    /// launch commits.
     pub fn save_draft(&self, draft: &Draft) -> Result<()> {
-        let saved = match self.saved().ok().flatten() {
-            Some(Saved::Committed { draft: id, .. }) if id == draft.id => return Ok(()),
-            Some(Saved::Typing(old) | Saved::Committing(old, _))
-                if old.id == draft.id && old.revision > draft.revision =>
-            {
-                return Ok(());
-            }
-            Some(Saved::Committing(old, note)) if old.id == draft.id => {
-                Saved::Committing(draft.clone(), note)
-            }
-            _ => Saved::Typing(draft.clone()),
+        let ended = self.ended()?;
+        let live = self.live().ok().flatten();
+        let unsaved = |draft: &Draft| {
+            ended.covering(draft).is_none()
+                && self
+                    .pending(draft.id)
+                    .ok()
+                    .flatten()
+                    .is_none_or(|pending| pending.draft.revision < draft.revision)
         };
-        self.write_saved(&saved)
+        let older = live
+            .as_ref()
+            .is_some_and(|live| live.id == draft.id && live.revision > draft.revision);
+        if older || !unsaved(draft) {
+            return Ok(());
+        }
+        if let Some(live) = live.filter(|live| live.id != draft.id && unsaved(live)) {
+            // A draft leaves `draft.md` without ending only when its Enter failed before the
+            // commit was saved as pending, so its Enter still stands.
+            self.write_pending(&live, NoteId::generate())?;
+        }
+        create_dir_durable(&self.paths.state)?;
+        let text = frontmatter::render_draft(draft, None);
+        write_atomic(&self.paths.draft(), text.as_bytes(), Mode::Replace)
     }
 
-    /// A commit cut short after its note landed is finished here instead of restored. Text
-    /// typed after a failed commit differs from that note, so it is restored.
+    /// Ends every draft commit that a crash or a failure left pending, then returns the draft
+    /// to show. Call it before the handle takes a job, since both write `state/`.
     pub fn load_draft(&self) -> Result<Option<Draft>> {
-        match self.saved()? {
-            Some(Saved::Typing(draft)) => Ok(Some(draft)),
-            Some(Saved::Committing(draft, note)) => match self.landed(note, &draft.text) {
-                Some(path) => self.finish(&draft, note, &path).map(|()| None),
-                None => Ok(Some(draft)),
-            },
-            None | Some(Saved::Committed { .. }) => Ok(None),
+        let live = self.live()?;
+        for pending in self.pendings()? {
+            // One that fails stays pending for the next launch.
+            let _ = self.recover(pending, live.as_ref());
+        }
+        let Some(live) = live else {
+            return Ok(None);
+        };
+        if self.ended()?.covering(&live).is_some() {
+            return Ok(None);
+        }
+        match self.pending(live.id)? {
+            Some(pending) if pending.draft.revision >= live.revision => Ok(Some(pending.draft)),
+            _ => Ok(Some(live)),
         }
     }
 
-    /// Stamps the note at commit time and returns its id and path. A retry, or a second
-    /// delivery of the same draft and text, returns the note an earlier try landed and syncs its
-    /// folder again. While `draft.md` holds another draft's uncommitted text, which happens when
-    /// that draft's commit failed, the note is written and `draft.md` is left alone.
+    /// Stamps the note at commit time and returns its id and path. The text is first saved as
+    /// pending under the note id the commit chose, apart from `draft.md`, so the next draft's
+    /// autosave cannot overwrite it, and a retry with the same text reuses that id. A repeat of
+    /// a commit that ended returns its note.
     pub fn commit_draft(&self, draft: &Draft) -> Result<(NoteId, PathBuf)> {
-        let saved = self.saved().ok().flatten();
-        let chosen = match &saved {
-            Some(Saved::Committing(s, note)) if s.id == draft.id => Some(*note),
-            Some(Saved::Committed { draft: id, note }) if *id == draft.id => Some(*note),
-            _ => None,
+        if let Some(note) = self.ended()?.covering(draft).and_then(|end| end.note) {
+            return Ok((note, self.find(note)?));
+        }
+        let note = match self.pending(draft.id)? {
+            Some(pending) if pending.draft.text == draft.text => pending.note,
+            _ => {
+                let note = NoteId::generate();
+                self.write_pending(draft, note)?;
+                note
+            }
         };
-        if let Some(note) = chosen
-            && let Some(path) = self.landed(note, &draft.text)
-        {
-            self.finish(draft, note, &path)?;
-            return Ok((note, path));
-        }
-        let other = matches!(
-            &saved,
-            Some(Saved::Typing(s) | Saved::Committing(s, _)) if s.id != draft.id
-        );
-        let note = NoteId::generate();
-        if !other {
-            self.write_saved(&Saved::Committing(draft.clone(), note))?;
-        }
         let path = self.commit(&draft.clone().into_note(note))?;
-        if !other {
-            self.write_saved(&Saved::Committed {
-                draft: draft.id,
-                note,
-            })?;
-        }
+        // The note and its folders are durable, so the commit succeeded. Until `end` lands, the
+        // pending record drops late autosaves of this draft, and the next launch ends it.
+        let _ = self.end(draft, Some(note));
         Ok((note, path))
     }
 
-    /// Leaves another draft, and a committed one, in place.
-    pub fn clear_draft(&self, id: NoteId) -> Result<()> {
-        match self.saved()? {
-            Some(Saved::Typing(draft) | Saved::Committing(draft, _)) if draft.id == id => {
-                self.remove_draft()
-            }
-            _ => Ok(()),
-        }
+    /// Ends the draft at its revision. Its autosaves up to that revision are dropped, and its
+    /// saved text and any failed commit of it are removed.
+    pub fn clear_draft(&self, draft: &Draft) -> Result<()> {
+        self.end(draft, None)
     }
 
-    fn saved(&self) -> Result<Option<Saved>> {
-        let path = self.paths.draft();
-        match std::fs::read_to_string(&path) {
-            Ok(text) => frontmatter::parse_draft(&path, &text).map(Some),
+    /// The user's Enter stands, so a commit whose note never landed is committed again under the
+    /// note id it chose. However often this runs, that makes one note. A draft the user kept
+    /// editing after its commit failed holds newer text, which the live draft restores.
+    fn recover(&self, pending: Pending, live: Option<&Draft>) -> Result<()> {
+        let Pending { draft, note } = pending;
+        let edited = live.is_some_and(|live| live.id == draft.id && live.revision > draft.revision);
+        if edited || self.ended()?.covering(&draft).is_some() {
+            return remove(&self.paths.pending(draft.id));
+        }
+        let in_inbox = self
+            .inbox_paths(note)
+            .iter()
+            .any(|path| self.holds(path, note));
+        if in_inbox || self.search(note)?.is_none() {
+            self.commit(&draft.clone().into_note(note))?;
+        }
+        self.end(&draft, Some(note))
+    }
+
+    /// The removals skip their own fsync. Once `ended` names the draft, a file that comes back
+    /// is ignored, and the next write in `state/` syncs the folder.
+    fn end(&self, draft: &Draft, note: Option<NoteId>) -> Result<()> {
+        let mut ended = self.ended()?;
+        ended.push(End {
+            draft: draft.id,
+            revision: draft.revision,
+            note,
+        });
+        create_dir_durable(&self.paths.state)?;
+        write_atomic(
+            &self.paths.ended(),
+            ended.render().as_bytes(),
+            Mode::Replace,
+        )?;
+        let pending = self.pending(draft.id).ok().flatten();
+        if pending.is_some_and(|pending| pending.draft.revision <= draft.revision) {
+            let _ = remove(&self.paths.pending(draft.id));
+        }
+        let live = self.live().ok().flatten();
+        if live.is_some_and(|live| live.id == draft.id && live.revision <= draft.revision) {
+            let _ = remove(&self.paths.draft());
+        }
+        Ok(())
+    }
+
+    fn live(&self) -> Result<Option<Draft>> {
+        Ok(self
+            .read_draft(&self.paths.draft())?
+            .map(|(draft, _)| draft))
+    }
+
+    fn pending(&self, draft: NoteId) -> Result<Option<Pending>> {
+        let read = self.read_draft(&self.paths.pending(draft))?;
+        Ok(read.and_then(|(draft, note)| Some(Pending { draft, note: note? })))
+    }
+
+    /// A record that cannot be read is skipped, and stays for a later launch.
+    fn pendings(&self) -> Result<Vec<Pending>> {
+        let entries = match std::fs::read_dir(&self.paths.state) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Error::io(&self.paths.state)(e)),
+        };
+        let ids = entries.filter_map(|entry| {
+            let name = entry.ok()?.file_name();
+            let id = name.to_str()?.strip_prefix(PENDING)?.strip_suffix(".md")?;
+            id.parse::<NoteId>().ok()
+        });
+        Ok(ids
+            .filter_map(|id| self.pending(id).ok().flatten())
+            .collect())
+    }
+
+    fn write_pending(&self, draft: &Draft, note: NoteId) -> Result<()> {
+        create_dir_durable(&self.paths.state)?;
+        let text = frontmatter::render_draft(draft, Some(note));
+        write_atomic(
+            &self.paths.pending(draft.id),
+            text.as_bytes(),
+            Mode::Replace,
+        )
+    }
+
+    fn read_draft(&self, path: &Path) -> Result<Option<(Draft, Option<NoteId>)>> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => frontmatter::parse_draft(path, &text).map(Some),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Error::io(path)(e)),
         }
     }
 
-    fn write_saved(&self, saved: &Saved) -> Result<()> {
-        create_dir_durable(&self.paths.state)?;
-        let text = frontmatter::render_draft(saved);
-        write_atomic(&self.paths.draft(), text.as_bytes(), Mode::Replace)
-    }
-
-    /// Ids alone cannot tell a landed commit from text typed after it, so the body decides.
-    fn landed(&self, note: NoteId, text: &str) -> Option<PathBuf> {
-        self.inbox_paths(note).into_iter().find(|path| {
-            self.read(path)
-                .is_ok_and(|(_, parsed)| parsed.id() == Some(note) && parsed.body() == text)
-        })
-    }
-
-    /// The folder fsync may be what failed before. Text typed since stays a draft.
-    fn finish(&self, draft: &Draft, note: NoteId, path: &Path) -> Result<()> {
-        sync_dir(path.parent().expect("a note has a folder"))?;
-        match self.saved()? {
-            Some(Saved::Committing(saved, _))
-                if saved.id == draft.id && saved.text == draft.text =>
-            {
-                self.write_saved(&Saved::Committed {
-                    draft: draft.id,
-                    note,
-                })
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn remove_draft(&self) -> Result<()> {
-        let path = self.paths.draft();
-        match remove_file(&path) {
-            Ok(()) => sync_dir(&self.paths.state),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+    fn ended(&self) -> Result<Ended> {
+        let path = self.paths.ended();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Ended::parse(&text)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Ended::default()),
             Err(e) => Err(Error::io(path)(e)),
         }
     }
@@ -271,6 +384,13 @@ impl Store {
             dir.join(format!("{stamp}-{}.md", id.short())),
             dir.join(format!("{stamp}-{id}.md")),
         ]
+    }
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(Error::io(path)(e)),
+        _ => Ok(()),
     }
 }
 

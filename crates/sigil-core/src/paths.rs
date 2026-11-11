@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Config, DEFAULT_FILE};
 use crate::error::{Error, Result};
+use crate::note::NoteId;
 use crate::writer::{Mode, create_dir_durable, write_atomic};
+
+pub(crate) const PENDING: &str = "pending-";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -53,6 +56,16 @@ impl Paths {
 
     pub fn draft(&self) -> PathBuf {
         self.state.join("draft.md")
+    }
+
+    /// A draft's commit in flight, kept apart from `draft.md` so the next draft's autosave
+    /// cannot overwrite it.
+    pub fn pending(&self, draft: NoteId) -> PathBuf {
+        self.state.join(format!("{PENDING}{draft}.md"))
+    }
+
+    pub fn ended(&self) -> PathBuf {
+        self.state.join("ended")
     }
 
     pub fn ensure(&self) -> Result<()> {
