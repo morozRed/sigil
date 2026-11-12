@@ -228,7 +228,11 @@ fn a_moved_note_is_updated_where_it_lives() {
     let done = written(feed("Stop", t(1)));
     assert_eq!(done.note, live.note);
     let holders = notes_holding(&home.paths.notes, &live.note.to_string());
-    assert_eq!(holders, [moved.clone()], "one note, where the user put it");
+    assert_eq!(
+        holders,
+        std::slice::from_ref(&moved),
+        "one note, where the user put it"
+    );
     let text = std::fs::read_to_string(&moved).expect("still there");
     assert!(text.contains(&format!("ended: {}", t(1))), "{text}");
     assert!(text.contains("> Fixed the race.\n"), "{text}");
