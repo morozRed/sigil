@@ -375,7 +375,8 @@ fn hook_ids_ending_in_latest_or_lock_keep_their_own_runs() {
             runs.push(run);
         }
         for run in runs {
-            assert_eq!(log.records(&run.hook).records, [run.clone()], "{order:?}");
+            let records = log.records(&run.hook).records;
+            assert_eq!(records, std::slice::from_ref(&run), "{order:?}");
             assert_eq!(log.latest(&run.hook), Some(run), "{order:?}");
         }
         let ids: Vec<String> = log.hooks().iter().map(ToString::to_string).collect();
