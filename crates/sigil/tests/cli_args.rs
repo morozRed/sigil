@@ -7,6 +7,7 @@ use serde_json::Value;
 
 fn sigil(args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_HOME", scratch("home"))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -74,9 +75,11 @@ fn rune_args_pass_through_after_panel() {
         serde_json::json!([0.0, 0.0, 720.0, 48.0])
     );
     assert_eq!(element("plate")["fill"], "#1b1b1bff");
-    assert_eq!(element("label")["text"], "What just happened?");
-    assert_eq!(element("label")["color"], "#5f5f5fff");
-    assert_eq!(element("label")["rect"][0], 54.0);
+    assert_eq!(element("field")["text"], "");
+    assert_eq!(element("field")["color"], "#f2f2f2ff");
+    assert_eq!(element("field")["rect"][0], 20.0);
+    assert_eq!(element("hint")["text"], "↵ save");
+    assert_eq!(element("hint")["color"], "#5f5f5fff");
 }
 
 #[test]

@@ -1,0 +1,270 @@
+//! The capture panel. `state` decides, this file runs what it decides.
+
+mod below;
+mod context;
+mod hint;
+mod keys;
+#[cfg(test)]
+mod mod_tests;
+#[cfg(test)]
+mod motion_tests;
+mod opening;
+mod perf;
+mod state;
+mod toast;
+mod view;
+
+use std::fs::{File, TryLockError};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use rune::{
+    Align, App, AppHandle, AppSpec, DisplayTarget, OverlayPlacement, RunOptions, ScreenEdge,
+    Shortcut, ShortcutError, Tx, WindowOptions, WindowSpec,
+};
+use sigil_core::config::Config;
+use sigil_core::paths::home_dir;
+use sigil_core::{Paths, Store, StoreHandle, Written};
+
+use hint::HintState;
+use perf::Perf;
+use sigil::ui::tokens::{CORNER, FIELD_ROW, WIDTH};
+use state::{Effect, Panel};
+
+/// The Rune state: the panel's own state beside the handles that run its effects.
+struct Host {
+    panel: Panel,
+    me: AppHandle<Host>,
+    store: StoreHandle,
+    perf: Perf,
+    origin: Instant,
+    /// The clock of the frame being built, which the view cannot read from `Cx`.
+    frame_now: Instant,
+}
+
+impl Host {
+    /// The state's time is Rune's logical clock, so a headless script runs the toast and the
+    /// autosave on its virtual time. Natively it tracks the wall clock.
+    fn at(&self, clock: f64) -> Instant {
+        self.origin + Duration::from_secs_f64(clock.max(0.0))
+    }
+
+    fn now(&self, tx: &Tx) -> Instant {
+        self.at(tx.clock())
+    }
+
+    fn run(&mut self, effects: Vec<Effect>, tx: &mut Tx) {
+        for effect in effects {
+            match effect {
+                Effect::Capture => {
+                    let (now, context) = (self.now(tx), context::capture());
+                    self.panel.on_summon(now, context);
+                }
+                Effect::Place => self.me.place(
+                    DisplayTarget::UnderPointer,
+                    OverlayPlacement::Edge {
+                        edge: ScreenEdge::Top,
+                        margin: 180.0,
+                        align: Align::Center,
+                        inset: 0.0,
+                    },
+                ),
+                Effect::Show => self.me.show(),
+                Effect::Hide => self.me.hide(),
+                Effect::Focus => self.me.focus(),
+                Effect::SaveDraft(draft) => self.store.save_draft(draft),
+                Effect::Commit(draft) => self.store.commit(draft),
+                Effect::ClearDraft(draft) => self.store.clear_draft(draft),
+                Effect::Wake(after) => tx.wake_after(after),
+            }
+        }
+    }
+
+    fn on_written(&mut self, written: Written) {
+        match &written {
+            Written::Draft { durable } => self.perf.draft_durable(*durable),
+            Written::DraftFailed(error) => eprintln!("sigil panel: draft not saved: {error}"),
+            Written::CommitFailed { error, .. } => {
+                eprintln!("sigil panel: note not saved: {error}")
+            }
+            Written::Committed { .. } => {}
+        }
+        self.panel.on_written(written);
+    }
+}
+
+struct Setup {
+    paths: Paths,
+    config: Config,
+}
+
+impl Setup {
+    fn load() -> sigil_core::Result<Setup> {
+        let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
+        let config = Config::load(&home.join("config.yaml"))?;
+        Ok(Setup {
+            paths: Paths::new(home, &config),
+            config,
+        })
+    }
+
+    /// Runs when the app starts. `load_draft` recovers pending commits in `state/`, so it runs
+    /// before the writer takes a job.
+    fn open(self, me: AppHandle<Host>, perf: Perf) -> Result<Host, Box<dyn std::error::Error>> {
+        self.paths.ensure()?;
+        let store = Store::new(self.paths);
+        let restored = store.load_draft().unwrap_or_else(|error| {
+            eprintln!("sigil panel: the saved draft was not restored: {error}");
+            None
+        });
+        let writer = me.clone();
+        let store = StoreHandle::spawn(store, move |written| {
+            writer.update(move |host: &mut Host, _| host.on_written(written));
+        })?;
+        let origin = Instant::now();
+        Ok(Host {
+            panel: Panel::new(origin, restored, HintState::new(&self.config)),
+            me,
+            store,
+            perf,
+            origin,
+            frame_now: origin,
+        })
+    }
+}
+
+fn on_hotkey(s: &mut Host, tx: &mut Tx) {
+    let at = Instant::now();
+    let effects = s.panel.on_hotkey();
+    if effects.contains(&Effect::Show) {
+        s.perf.summoned(at);
+    }
+    s.run(effects, tx);
+}
+
+fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
+    let now = s.at(clock);
+    s.frame_now = now;
+    let (toast_gone, mut effects) = s.panel.on_toast_due(now);
+    effects.extend(s.panel.on_autosave_due(now));
+    s.run(effects, tx);
+    toast_gone
+}
+
+/// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr.
+fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str) {
+    for error in me.take_shortcut_errors() {
+        match error {
+            ShortcutError::Conflict => {
+                let owner = hotkey
+                    .parse::<Shortcut>()
+                    .ok()
+                    .and_then(|chord| me.shortcut_owner(&chord));
+                eprintln!(
+                    "sigil panel: Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
+                    owner.as_deref().unwrap_or("unknown"),
+                );
+            }
+            other => eprintln!(
+                "sigil panel: {hotkey} did not register ({other}). Set `hotkey` in {config_file}."
+            ),
+        }
+    }
+}
+
+/// The store assumes one writer, so a second panel on a home would write duplicate notes and
+/// could commit the other's unfinished draft. The lock lives as long as the returned file.
+fn lock_home(paths: &Paths) -> Result<File, String> {
+    let home = paths.home.display();
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(paths.state.join("panel.lock"))
+        .map_err(|error| format!("{home}: {error}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!("another panel already runs on {home}")),
+        Err(TryLockError::Error(error)) => Err(format!("{home}: {error}")),
+    }
+}
+
+/// A chord Rune cannot parse registers nothing, and a dead hotkey in an app with no Dock icon
+/// is invisible, so it falls back to the default and says why.
+fn chord(hotkey: &str, config_file: &str) -> (String, Option<String>) {
+    if hotkey.parse::<Shortcut>().is_ok() {
+        return (hotkey.to_owned(), None);
+    }
+    let default = Config::default().hotkey;
+    let warning =
+        format!("sigil panel: hotkey {hotkey:?} in {config_file} is not a chord, using {default}");
+    (default, Some(warning))
+}
+
+pub fn run(rune_args: Vec<String>) -> ExitCode {
+    let setup = match Setup::load() {
+        Ok(setup) => setup,
+        Err(error) => {
+            eprintln!("sigil panel: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(error) = setup.paths.ensure() {
+        eprintln!("sigil panel: {error}");
+        return ExitCode::FAILURE;
+    }
+    let _lock = match lock_home(&setup.paths) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("sigil panel: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // A window factory ignores App::accessory; only RunOptions keeps the Dock icon away.
+    let options = RunOptions { accessory: true };
+    let run = rune::try_run_windows_with_args(options, rune_args, move |_| [window(setup)]);
+    match run {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("sigil panel: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn window(setup: Setup) -> WindowSpec<Host> {
+    let spec = AppSpec {
+        poll: Some(poll),
+        on_key: Some(keys::on_key),
+        ..AppSpec::new("Sigil", (WIDTH, FIELD_ROW), || unreachable!(), view::view)
+    };
+    let perf = Perf::from_env(setup.paths.state.clone());
+    let config_file = setup.paths.config_file().display().to_string();
+    let (hotkey, warning) = chord(&setup.config.hotkey, &config_file);
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    let app = App::new(spec).windowless();
+    let me = app.handle();
+    let ready = me.clone();
+    let frames = perf.clone();
+    let app = app
+        .fit_content_height()
+        .global_shortcut(&hotkey, on_hotkey)
+        .on_focus(|s: &mut Host, keys, _| s.panel.on_focus(keys))
+        .on_modifiers(keys::on_mods)
+        .on_ready({
+            let hotkey = hotkey.clone();
+            move |_| report_shortcut_errors(&ready, &hotkey, &config_file)
+        })
+        .on_frame_encoded(move |frame| frames.frame(frame))
+        .init(move || {
+            setup.open(me, perf).unwrap_or_else(|error| {
+                eprintln!("sigil panel: {error}");
+                std::process::exit(1)
+            })
+        });
+    // Circular, like the plate's El::radius and the design's CSS; corner_radius alone is continuous.
+    let native = WindowOptions::launcher_panel()
+        .macos(|n| n.corner_radius(CORNER).corner_curve_circular().shadow(true));
+    WindowSpec::from_app("panel", app).configured_options(native)
+}
