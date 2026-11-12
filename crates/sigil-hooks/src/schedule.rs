@@ -5,9 +5,9 @@ use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// A local time on chosen weekdays. Each chosen day has exactly one slot: a time that a DST gap
-/// skips runs at the first instant after the gap, and a time that a DST fold repeats runs at
-/// its first occurrence.
+/// A local time on chosen weekdays. Each chosen day has exactly one slot. A time that a DST gap
+/// skips moves forward by the gap's length, so 02:30 in a 02:00 to 03:00 gap runs at 03:30. A
+/// time that a DST fold repeats runs at its first occurrence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {

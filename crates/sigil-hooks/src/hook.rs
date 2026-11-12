@@ -100,7 +100,7 @@ pub enum MissedPolicy {
 
 impl Default for MissedPolicy {
     fn default() -> MissedPolicy {
-        MissedPolicy::CatchUpWithin(Duration::from_secs(2 * 60 * 60))
+        MissedPolicy::CatchUpWithin(Duration::from_secs(12 * 60 * 60))
     }
 }
 
@@ -252,8 +252,22 @@ impl Hooks {
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') || path.extension().is_none_or(|e| e != "yaml") {
+            if name.starts_with('.') {
                 continue;
+            }
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("yaml") => {}
+                Some("yml") => {
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    found.errors.push(LoadError {
+                        reason: format!(
+                            "not loaded, because hooks end in .yaml; rename it to {stem}.yaml"
+                        ),
+                        path,
+                    });
+                    continue;
+                }
+                _ => continue,
             }
             match load(&path) {
                 Ok(hook) => found.hooks.push(hook),

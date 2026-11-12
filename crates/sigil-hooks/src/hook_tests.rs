@@ -78,3 +78,24 @@ fn missed_policy_reads_a_duration() {
         MissedPolicy::CatchUpWithin(Duration::from_secs(5400))
     );
 }
+
+#[test]
+fn missed_window_defaults_to_twelve_hours() {
+    let hook = parse("daily-note".parse().unwrap(), FIXTURE).expect("the fixture parses");
+    assert_eq!(
+        hook.missed,
+        MissedPolicy::CatchUpWithin(Duration::from_secs(12 * 60 * 60))
+    );
+}
+
+#[test]
+fn yml_file_is_an_error_naming_the_file() {
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE), ("brief.yml", FIXTURE)]);
+    let loaded = Hooks::load(dir.path());
+    let ids: Vec<&str> = loaded.hooks.iter().map(|hook| hook.id.as_str()).collect();
+    assert_eq!(ids, ["daily-note"]);
+    let error = loaded.error_for("brief").expect("brief.yml is reported");
+    let error = error.to_string();
+    assert!(error.contains("brief.yml"), "names the file: {error}");
+    assert!(error.contains("rename it to brief.yaml"), "{error}");
+}

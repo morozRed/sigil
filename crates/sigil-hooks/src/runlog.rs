@@ -131,9 +131,15 @@ impl RunRecord {
         }
     }
 
-    /// The slot for a scheduled run, the run id for a manual one.
+    /// The record's file name without `.json`. The run that holds a slot is named by the slot,
+    /// a duplicate that lost the slot by the slot and its run id, and a manual run by its run id.
+    /// So a duplicate never replaces the record of the run that holds its slot.
     pub fn key(&self) -> String {
-        self.slot.map_or_else(|| self.run.to_string(), Slot::key)
+        match (self.slot, &self.outcome) {
+            (None, _) => self.run.to_string(),
+            (Some(slot), RunOutcome::SkippedDuplicate) => format!("{}-{}", slot.key(), self.run),
+            (Some(slot), _) => slot.key(),
+        }
     }
 
     /// A run whose process died before it wrote its end.
@@ -195,7 +201,8 @@ pub enum Claim {
 }
 
 /// The run records under `state/runs/`, one file per run and one folder per hook, so a launchd
-/// tick, a catch-up and a manual fire never write the same file.
+/// tick, a catch-up and a manual fire never write the same file. Beside each folder,
+/// `<hook>.latest` names the newest record, so reading it costs the same at any log size.
 #[derive(Clone, Debug)]
 pub struct RunLog {
     runs: PathBuf,
@@ -217,33 +224,54 @@ impl RunLog {
 
     pub fn start_manual(&self, hook: &HookId, started: Timestamp) -> Result<RunRecord> {
         let record = RunRecord::running(hook.clone(), None, FiredBy::Manual, started);
-        self.write(&record)?;
+        self.write(&record, &self.lock(hook)?)?;
         Ok(record)
     }
 
     /// Claims the slot under the hook's lock. A slot whose record exists belongs to that record,
     /// unless the record is `running` and its process is dead, which this claim takes over.
     pub fn claim(&self, key: &SlotKey, fired_by: FiredBy, started: Timestamp) -> Result<Claim> {
-        let _lock = self.lock(&key.hook)?;
-        let path = self.dir(&key.hook).join(format!("{}.json", key.slot.key()));
-        match read(&path) {
-            Ok(held) if !held.is_abandoned() => return Ok(Claim::SkippedDuplicate(held)),
-            Ok(_) => {}
-            Err(ReadError::Missing) => {}
-            Err(ReadError::Io(source)) => return Err(Error::Io { path, source }),
-            Err(ReadError::Parse(reason)) => {
-                let source = io::Error::new(ErrorKind::InvalidData, reason);
-                return Err(Error::Io { path, source });
-            }
+        let lock = self.lock(&key.hook)?;
+        if let Some(held) = self.for_slot(key)?
+            && !held.is_abandoned()
+        {
+            return Ok(Claim::SkippedDuplicate(held));
         }
         let record = RunRecord::running(key.hook.clone(), Some(key.slot), fired_by, started);
-        self.write(&record)?;
+        self.write(&record, &lock)?;
         Ok(Claim::Claimed(record))
     }
 
-    /// Writes the run's end over its `running` record.
+    /// Writes the run's end over its `running` record. A `skipped_duplicate` record gets a file
+    /// of its own beside the slot's.
     pub fn finish(&self, record: &RunRecord) -> Result<()> {
-        self.write(record)
+        let lock = self.lock(&record.hook)?;
+        self.write(record, &lock)
+    }
+
+    /// The record that holds the slot: the run that claimed it, or the skip that recorded it as
+    /// missed. One file read.
+    pub fn for_slot(&self, key: &SlotKey) -> Result<Option<RunRecord>> {
+        let path = self.dir(&key.hook).join(format!("{}.json", key.slot.key()));
+        match read(&path) {
+            Ok(record) => Ok(Some(record)),
+            Err(ReadError::Missing) => Ok(None),
+            Err(ReadError::Io(source)) => Err(Error::Io { path, source }),
+            Err(ReadError::Parse(reason)) => {
+                let source = io::Error::new(ErrorKind::InvalidData, reason);
+                Err(Error::Io { path, source })
+            }
+        }
+    }
+
+    /// The newest record by start that is not a `skipped_duplicate`, read through the hook's
+    /// `latest` file. Only when that file is missing or names no readable record does this read
+    /// the whole log.
+    pub fn latest(&self, hook: &HookId) -> Option<RunRecord> {
+        self.pointed(hook).or_else(|| {
+            let mut records = self.records(hook).records.into_iter().rev();
+            records.find(|record| record.outcome != RunOutcome::SkippedDuplicate)
+        })
     }
 
     pub fn records(&self, hook: &HookId) -> Records {
@@ -294,16 +322,44 @@ impl RunLog {
         self.runs.join(hook.as_str())
     }
 
-    fn write(&self, record: &RunRecord) -> Result<()> {
+    fn latest_file(&self, hook: &HookId) -> PathBuf {
+        self.runs.join(format!("{hook}.latest"))
+    }
+
+    fn pointed(&self, hook: &HookId) -> Option<RunRecord> {
+        let key = std::fs::read_to_string(self.latest_file(hook)).ok()?;
+        let key = key.trim();
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        if key.is_empty() || !key.bytes().all(plain) {
+            return None;
+        }
+        read(&self.dir(hook).join(format!("{key}.json"))).ok()
+    }
+
+    /// Takes the hook's lock as `_held`, because moving `latest` reads it before replacing it.
+    fn write(&self, record: &RunRecord, _held: &File) -> Result<()> {
         let dir = self.dir(&record.hook);
         create_dir_durable(&dir)?;
+        let key = record.key();
         let mut json = serde_json::to_vec_pretty(record).expect("plain data");
         json.push(b'\n');
-        write_atomic(
-            &dir.join(format!("{}.json", record.key())),
-            &json,
-            Mode::Replace,
-        )
+        write_atomic(&dir.join(format!("{key}.json")), &json, Mode::Replace)?;
+        if record.outcome == RunOutcome::SkippedDuplicate {
+            return Ok(());
+        }
+        let newer = match self.pointed(&record.hook) {
+            Some(latest) if latest.run == record.run => false,
+            Some(latest) => (latest.started, latest.run) < (record.started, record.run),
+            None => true,
+        };
+        match newer {
+            true => write_atomic(
+                &self.latest_file(&record.hook),
+                key.as_bytes(),
+                Mode::Replace,
+            ),
+            false => Ok(()),
+        }
     }
 
     /// Held until the returned file drops. The kernel releases it when the process dies.

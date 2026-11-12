@@ -138,3 +138,150 @@ fn leftover_temp_file_is_ignored() {
     assert!(read.unreadable.is_empty(), "{:?}", read.unreadable);
     assert_eq!(log.hooks(), [hook]);
 }
+
+fn duplicate_of(key: &SlotKey, started: Timestamp) -> RunRecord {
+    RunRecord {
+        run: RunId::generate(),
+        hook: key.hook.clone(),
+        slot: Some(key.slot),
+        fired_by: FiredBy::Launchd,
+        started,
+        finished: Some(started),
+        outcome: RunOutcome::SkippedDuplicate,
+        agent: None,
+        prompt_digest: None,
+        output: None,
+    }
+}
+
+#[test]
+fn duplicate_record_keeps_the_winner() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let Claim::Claimed(mut winner) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
+        panic!("the first claim takes the slot");
+    };
+    let Claim::SkippedDuplicate(_) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
+        panic!("the second claim loses");
+    };
+    let duplicate = duplicate_of(&key(), now());
+    log.finish(&duplicate).unwrap();
+    winner.outcome = RunOutcome::Ok;
+    winner.finished = Some(now());
+    log.finish(&winner).unwrap();
+
+    assert_eq!(log.for_slot(&key()).unwrap(), Some(winner.clone()));
+    assert_eq!(
+        record_files(home.path(), "brief"),
+        [
+            format!("20261109T133000Z-{}.json", duplicate.run),
+            "20261109T133000Z.json".to_owned(),
+        ]
+    );
+    assert_eq!(
+        log.records(&key().hook).records,
+        [winner.clone(), duplicate]
+    );
+    assert_eq!(
+        log.latest(&key().hook),
+        Some(winner),
+        "a duplicate is not the last run"
+    );
+    let other = SlotKey {
+        slot: Slot("2026-11-10T13:30:00Z".parse().unwrap()),
+        ..key()
+    };
+    assert_eq!(log.for_slot(&other).unwrap(), None);
+}
+
+#[test]
+fn latest_is_newest_by_started() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let hook = key().hook;
+    assert_eq!(log.latest(&hook), None);
+
+    let mut manual = log.start_manual(&hook, now()).unwrap();
+    assert_eq!(
+        log.latest(&hook).as_ref(),
+        Some(&manual),
+        "a running run is the latest"
+    );
+    let earlier = now() - jiff::SignedDuration::from_hours(1);
+    let Claim::Claimed(mut late_write) = log.claim(&key(), FiredBy::Launchd, earlier).unwrap()
+    else {
+        panic!("the slot is free");
+    };
+    manual.outcome = RunOutcome::Failed("boom".to_owned());
+    log.finish(&manual).unwrap();
+    late_write.outcome = RunOutcome::Ok;
+    log.finish(&late_write).unwrap();
+    assert_eq!(
+        log.latest(&hook).as_ref(),
+        Some(&manual),
+        "the run that started last, not the one written last"
+    );
+
+    std::fs::remove_file(home.path().join("state/runs/brief.latest")).unwrap();
+    assert_eq!(
+        log.latest(&hook),
+        Some(manual),
+        "without the latest file, the log is read"
+    );
+}
+
+#[test]
+#[ignore = "perf probe; run with --ignored --nocapture and no rustc running"]
+fn latest_and_for_slot_at_ten_thousand_records() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let hook = key().hook;
+    let dir = home.path().join("state/runs/brief");
+    std::fs::create_dir_all(&dir).unwrap();
+    let base: Timestamp = "2025-01-01T08:30:00Z".parse().unwrap();
+    let mut slots = Vec::new();
+    for i in 0..9_999_i64 {
+        let started = base + jiff::SignedDuration::from_hours(i);
+        let slot = (i % 2 == 0).then_some(Slot(started));
+        let mut record = duplicate_of(&key(), started);
+        record.slot = slot;
+        record.fired_by = FiredBy::Manual;
+        record.outcome = RunOutcome::Ok;
+        slots.extend(slot);
+        std::fs::write(dir.join(format!("{}.json", record.key())), record.json()).unwrap();
+    }
+    let mut last = log.start_manual(&hook, now()).unwrap();
+    last.outcome = RunOutcome::Ok;
+    log.finish(&last).unwrap();
+    assert_eq!(record_files(home.path(), "brief").len(), 10_000);
+
+    let time = |f: &dyn Fn()| {
+        let mut ms: Vec<f64> = (0..1_000)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                f();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        (ms[500], ms[950])
+    };
+    let latest = time(&|| assert_eq!(log.latest(&hook).unwrap().run, last.run));
+    let middle = SlotKey {
+        hook: hook.clone(),
+        slot: slots[slots.len() / 2],
+    };
+    let for_slot = time(&|| assert!(log.for_slot(&middle).unwrap().is_some()));
+    let start = std::time::Instant::now();
+    assert_eq!(log.records(&hook).records.len(), 10_000);
+    let scan = start.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "10,000 records, 1,000 calls each, ms: latest p50 {:.3} p95 {:.3}, for_slot p50 {:.3} p95 {:.3}, one records() scan {scan:.1}",
+        latest.0, latest.1, for_slot.0, for_slot.1
+    );
+    assert!(latest.1 < 20.0, "SG-13 loads its overview in 20 ms p95");
+    assert!(
+        for_slot.1 < 50.0,
+        "SG-14 ticks with nothing due in 50 ms p95"
+    );
+}
