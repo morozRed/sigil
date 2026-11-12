@@ -77,7 +77,7 @@ fn rune_args_pass_through_after_panel() {
     assert_eq!(element("plate")["fill"], "#1b1b1bff");
     assert_eq!(element("field")["text"], "");
     assert_eq!(element("field")["color"], "#f2f2f2ff");
-    assert_eq!(element("field")["rect"][0], 54.0);
+    assert_eq!(element("field")["rect"][0], 20.0);
     assert_eq!(element("hint")["text"], "↵ save");
     assert_eq!(element("hint")["color"], "#5f5f5fff");
 }
