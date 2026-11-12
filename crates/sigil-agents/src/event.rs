@@ -5,8 +5,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use sigil_core::{AgentTool, SessionId};
 
-/// What a hook event says about the session. `SessionStart` has no kind, because Claude Code
-/// fires it at launch while the session sits idle.
+/// Claude Code fires `SessionStart` at launch while the session sits idle, so it maps to no kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Prompted,
@@ -31,7 +30,6 @@ pub struct AgentEvent {
     pub at: Timestamp,
 }
 
-/// Why an event is logged and dropped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Dropped {
     Malformed(String),
@@ -79,7 +77,6 @@ impl AgentEvent {
     }
 }
 
-/// Appendix E's hook event table, from spike A4.
 fn kind(tool: AgentTool, name: &str, reason: Option<String>) -> Option<EventKind> {
     use AgentTool::{ClaudeCode, Codex};
     Some(match (tool, name) {

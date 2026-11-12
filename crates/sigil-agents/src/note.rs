@@ -1,6 +1,5 @@
-//! The `agent_session` note for one session. Sigil writes the whole note once, then changes it
-//! by text: the `ended` line of the frontmatter and the block between its own markers in the
-//! body. Everything else, the user's edits included, keeps its exact bytes (plan risk 22).
+//! Edits an existing note by text, never by re-rendering, because `serde_yaml_ng` drops
+//! comments and rewrites scalars such as `1.10` to `1.1`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -23,8 +22,6 @@ pub fn path(notes: &Path, live: &LiveSession) -> PathBuf {
         .join(format!("{}.md", live.session))
 }
 
-/// Makes the note match the session and returns its id, which is the id already on disk when
-/// the note exists. `tail` is `Some` on a done event.
 pub fn upsert(
     notes: &Path,
     live: &LiveSession,
@@ -88,8 +85,6 @@ fn fresh(live: &LiveSession, transcript: Option<&Path>) -> String {
     frontmatter::render(&note)
 }
 
-/// Replaces the frontmatter line that starts with `key:`, or adds one before the closing
-/// `---`, or removes it when `value` is `None`. `None` when the text has no frontmatter.
 fn set_key(text: &str, key: &str, value: Option<&str>) -> Option<String> {
     let yaml_start = "---\n".len();
     let rest = text.strip_prefix("---\n")?;
@@ -144,12 +139,11 @@ fn block(tool: AgentTool, transcript: Option<&Path>, tail: Tail) -> Option<Strin
             Some(path) => format!("The transcript was missing at `{}`.\n", path.display()),
             None => "The agent named no transcript, so it was missing.\n".to_owned(),
         },
-        Tail::Unparsed => return None,
+        Tail::NoText => return None,
     };
     Some(format!("{OPEN}\n{inner}{CLOSE}\n"))
 }
 
-/// Replaces Sigil's block, markers included, or appends one when the user removed it.
 fn set_block(text: &str, block: &str) -> String {
     let span = line_at(text, OPEN, 0)
         .and_then(|open| Some((open, line_at(text, CLOSE, open)?)))
@@ -165,7 +159,6 @@ fn set_block(text: &str, block: &str) -> String {
     }
 }
 
-/// The byte offset of the first whole line equal to `line` at or after `from`, a line start.
 fn line_at(text: &str, line: &str, from: usize) -> Option<usize> {
     let mut at = from;
     for candidate in text[from..].split_inclusive('\n') {

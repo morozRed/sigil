@@ -13,24 +13,19 @@ use crate::transcript::{self, Tail};
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// The event left the state as it was, so nothing was written.
     Unchanged,
     Written {
         live: LiveSession,
-        /// The live file was written, but the note failed for this reason.
         note_failed: Option<String>,
     },
 }
 
-/// Folds one hook payload into the session's live file, and keeps its note in step when the
-/// session starts, finishes, or runs again after finishing.
 pub fn ingest(
     paths: &Paths,
     tool: AgentTool,
     input: &[u8],
     now: Timestamp,
 ) -> Result<Outcome, String> {
-    // Whole seconds, like a note's `created`, which a ULID's milliseconds truncate.
     let now = Timestamp::from_second(now.as_second()).unwrap_or(now);
     let event = AgentEvent::parse(tool, input, now).map_err(|dropped| dropped.to_string())?;
     let store = LiveStore::new(paths);
@@ -64,7 +59,6 @@ pub fn ingest(
     Ok(Outcome::Written { live, note_failed })
 }
 
-/// No hook payload carries the branch. A detached head or a folder outside git has none.
 fn branch(cwd: &Path) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -78,7 +72,6 @@ fn branch(cwd: &Path) -> Option<String> {
     (out.status.success() && !name.is_empty()).then_some(name)
 }
 
-/// Appends one line to `state/logs/ingest.log` under `home`.
 pub fn log(home: &Path, tool: &str, message: &str) -> std::io::Result<()> {
     let dir = home.join("state").join("logs");
     fs::create_dir_all(&dir)?;

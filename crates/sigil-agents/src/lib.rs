@@ -1,5 +1,3 @@
-//! Live Claude Code and Codex sessions, fed by their hooks through `sigil ingest`.
-
 pub mod event;
 pub mod ingest;
 pub mod live;

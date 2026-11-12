@@ -4,17 +4,13 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-/// What the end of a transcript says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tail {
     Message(String),
     Missing,
-    /// No assistant text in a format Sigil knows, so the note keeps metadata only.
-    Unparsed,
+    NoText,
 }
 
-/// The tail is read from the end in growing windows, so a long transcript costs no more than
-/// its last few messages. A final message further back than `LIMIT` is not found.
 const FIRST: u64 = 64 * 1024;
 const LIMIT: u64 = 4 * 1024 * 1024;
 
@@ -22,10 +18,10 @@ pub fn last_assistant_text(path: &Path) -> Tail {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Tail::Missing,
-        Err(_) => return Tail::Unparsed,
+        Err(_) => return Tail::NoText,
     };
     let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return Tail::Unparsed;
+        return Tail::NoText;
     };
     let mut window = FIRST;
     loop {
@@ -35,7 +31,7 @@ pub fn last_assistant_text(path: &Path) -> Tail {
             .seek(SeekFrom::Start(start))
             .and_then(|_| file.by_ref().take(window).read_to_end(&mut bytes));
         if read.is_err() {
-            return Tail::Unparsed;
+            return Tail::NoText;
         }
         let text = String::from_utf8_lossy(&bytes);
         let mut lines = text.lines();
@@ -46,7 +42,7 @@ pub fn last_assistant_text(path: &Path) -> Tail {
             return Tail::Message(message);
         }
         if start == 0 || window >= LIMIT {
-            return Tail::Unparsed;
+            return Tail::NoText;
         }
         window *= 4;
     }

@@ -13,6 +13,8 @@ use crate::event::{AgentEvent, EventKind};
 /// been interrupted with Esc in Claude Code, which fires no hook.
 pub const STALE_AFTER: SignedDuration = SignedDuration::from_hours(24);
 
+pub const DONE_SHOWN_FOR: SignedDuration = SignedDuration::from_hours(24);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AgentState {
@@ -26,7 +28,6 @@ pub enum AgentState {
 pub enum DoneReason {
     Stopped,
     Interrupted,
-    /// The `reason` of the `SessionEnd` payload, such as `prompt_input_exit`.
     Ended(String),
     Stale,
 }
@@ -56,7 +57,6 @@ impl From<String> for DoneReason {
 }
 
 impl AgentState {
-    /// Every event names the state it leaves the session in, whatever the state before it.
     pub fn after(kind: &EventKind) -> AgentState {
         match kind {
             EventKind::Prompted | EventKind::Resumed => AgentState::Running,
@@ -97,7 +97,6 @@ pub struct LiveSession {
     pub branch: Option<String>,
     #[serde(flatten)]
     pub state: AgentState,
-    /// When the state last changed. The elapsed time counts from here.
     pub since: Timestamp,
     pub started: Timestamp,
     pub last_event: Timestamp,
@@ -105,7 +104,6 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
-    /// The first event of any kind creates the session.
     pub fn start(event: &AgentEvent, branch: Option<String>, note: NoteId) -> LiveSession {
         LiveSession {
             tool: event.tool,
@@ -120,7 +118,6 @@ impl LiveSession {
         }
     }
 
-    /// `None` when the event leaves the state as it is, so nothing needs writing.
     pub fn apply(&self, event: &AgentEvent) -> Option<LiveSession> {
         let state = AgentState::after(&event.kind);
         (state != self.state).then(|| LiveSession {
@@ -131,8 +128,7 @@ impl LiveSession {
         })
     }
 
-    /// The session as it reads at `now`, with the stale rule applied.
-    pub fn at(mut self, now: Timestamp) -> LiveSession {
+    pub fn expire_stale(mut self, now: Timestamp) -> LiveSession {
         if !self.state.is_done() && now.duration_since(self.last_event) >= STALE_AFTER {
             self.state = AgentState::Done {
                 reason: DoneReason::Stale,
@@ -150,7 +146,6 @@ impl LiveSession {
     }
 }
 
-/// One file per session, so two sessions never write the same file.
 #[derive(Clone, Debug)]
 pub struct LiveStore {
     dir: PathBuf,
@@ -167,7 +162,6 @@ impl LiveStore {
         self.dir.join(format!("{}-{session}.json", tool.as_str()))
     }
 
-    /// A file that does not parse reads as no session, and the next write replaces it.
     pub fn get(&self, tool: AgentTool, session: &SessionId) -> Result<Option<LiveSession>, String> {
         let path = self.path(tool, session);
         match std::fs::read(&path) {
@@ -184,7 +178,6 @@ impl LiveStore {
             .map_err(|e| e.to_string())
     }
 
-    /// Every session, newest event first. Files that cannot be read are skipped.
     pub fn load(&self, now: Timestamp) -> Result<Vec<LiveSession>, String> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -193,17 +186,17 @@ impl LiveStore {
         };
         let mut sessions: Vec<LiveSession> = entries
             .filter_map(|entry| live_file(&entry.ok()?.path()))
-            .map(|live| live.at(now))
+            .map(|live| live.expire_stale(now))
             .collect();
         sessions.sort_by_key(|live| std::cmp::Reverse(live.last_event));
         Ok(sessions)
     }
 
-    /// What `sigil sessions` lists: every session not done, and those done in the last day.
     pub fn recent(&self, now: Timestamp) -> Result<Vec<LiveSession>, String> {
         let mut sessions = self.load(now)?;
-        sessions
-            .retain(|live| !live.state.is_done() || now.duration_since(live.since) < STALE_AFTER);
+        sessions.retain(|live| {
+            !live.state.is_done() || now.duration_since(live.since) < DONE_SHOWN_FOR
+        });
         Ok(sessions)
     }
 }
@@ -216,7 +209,6 @@ fn live_file(path: &Path) -> Option<LiveSession> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// `claude-code  running  rune  4m`, columns padded to the widest row.
 pub fn table(sessions: &[LiveSession], now: Timestamp) -> String {
     let rows: Vec<[String; 4]> = sessions
         .iter()

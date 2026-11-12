@@ -62,7 +62,6 @@ impl Ingest {
     }
 }
 
-/// The log is the record. Stderr is the fallback when the log cannot be written.
 fn report(tool: &str, failure: &str) {
     let logged = home()
         .ok_or_else(|| std::io::Error::other("no home"))

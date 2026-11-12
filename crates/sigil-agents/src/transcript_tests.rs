@@ -90,7 +90,7 @@ fn missing_and_unknown_formats() {
         Tail::Missing
     );
     let garbage = transcript(&["not json".into(), r#"{"role":"assistant"}"#.into()]);
-    assert_eq!(last_assistant_text(garbage.path()), Tail::Unparsed);
+    assert_eq!(last_assistant_text(garbage.path()), Tail::NoText);
     let empty = transcript(&[]);
-    assert_eq!(last_assistant_text(empty.path()), Tail::Unparsed);
+    assert_eq!(last_assistant_text(empty.path()), Tail::NoText);
 }
