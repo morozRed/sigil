@@ -8,8 +8,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sigil_core::{Paths, Tag};
 
+use crate::reconcile::ReconcileReport;
+
 /// Bump on any change to the tables below. A file at another version is dropped and rebuilt.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS notes (
@@ -22,13 +24,17 @@ const TABLES: &str = "
         intent TEXT,
         created INTEGER NOT NULL,
         tags TEXT NOT NULL,
-        app TEXT
+        app TEXT,
+        source TEXT,
+        first_line TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS notes_created ON notes(created);
-    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, body, tags);
+    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, body, tags, place);
 ";
 
-const BUSY_WAIT: Duration = Duration::from_secs(10);
+/// How long a process waits for another one's write, such as a cold rebuild of 10,000 notes
+/// on a loaded Mac. A reconcile that waits longer searches the index as it stands.
+const BUSY_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum Error {
@@ -122,7 +128,41 @@ enum Opened {
     Stale(u32),
 }
 
+/// An index brought up to date with `notes/`, and what `read` returned from it.
+pub struct Fresh<T> {
+    pub index: Index,
+    pub report: ReconcileReport,
+    pub value: T,
+}
+
 impl Index {
+    /// Opens the index, reconciles it with `notes/` and runs `read` on it. When SQLite finds
+    /// the file damaged at any of those steps, even in a page only a query reaches, it deletes
+    /// the file, rebuilds it from `notes/` and runs `read` once more. `index.reset()` says why.
+    pub fn open_or_rebuild<T>(
+        paths: &Paths,
+        mut read: impl FnMut(&Index) -> Result<T>,
+    ) -> Result<Fresh<T>> {
+        let mut fresh = |open: fn(&Paths) -> Result<Index>| -> Result<Fresh<T>> {
+            let mut index = open(paths)?;
+            let report = index.reconcile()?;
+            let value = read(&index)?;
+            Ok(Fresh {
+                index,
+                report,
+                value,
+            })
+        };
+        match fresh(Index::open) {
+            Err(Error::Corrupt { reason, .. }) => {
+                let mut rebuilt = fresh(Index::rebuild)?;
+                rebuilt.index.reset = Some(Reset::Corrupt(reason));
+                Ok(rebuilt)
+            }
+            fresh => fresh,
+        }
+    }
+
     /// Opens the index, creating it if it is missing, and rebuilds the file once if it is
     /// damaged or from another schema version. It does not read `notes/`; `reconcile` does.
     pub fn open(paths: &Paths) -> Result<Index> {
@@ -199,30 +239,41 @@ fn connect(file: &Path) -> Result<Opened> {
         conn.busy_timeout(BUSY_WAIT)?;
         conn.pragma_update_and_check(None, "journal_mode", "wal", |row| row.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "normal")?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        Ok(found == VERSION)
+        Ok(version(&conn)? == VERSION)
     };
     if setup().map_err(db)? {
         return Ok(Opened::Ready(conn));
     }
     let mut conn = conn;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db)?;
-    let found: u32 = tx
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(db)?;
-    match found {
-        VERSION => {}
-        0 => {
-            tx.execute_batch(TABLES).map_err(db)?;
-            tx.pragma_update(None, "user_version", VERSION)
-                .map_err(db)?;
-        }
-        other => return Ok(Opened::Stale(other)),
+    match create(&mut conn) {
+        Ok(VERSION) => Ok(Opened::Ready(conn)),
+        Ok(other) => Ok(Opened::Stale(other)),
+        // A process that waited out another one's write still finds the tables it created.
+        Err(e) if is_busy(&e) && version(&conn).map_err(db)? == VERSION => Ok(Opened::Ready(conn)),
+        Err(e) => Err(db(e)),
     }
-    tx.commit().map_err(db)?;
-    Ok(Opened::Ready(conn))
+}
+
+/// Creates the tables in an empty file, and returns the version the file ends up at.
+fn create(conn: &mut Connection) -> rusqlite::Result<u32> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found = version(&tx)?;
+    if found == 0 {
+        tx.execute_batch(TABLES)?;
+        tx.pragma_update(None, "user_version", VERSION)?;
+        tx.commit()?;
+        return Ok(VERSION);
+    }
+    Ok(found)
+}
+
+fn version(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Another process held the write lock for all of `BUSY_WAIT`.
+pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
 }
 
 fn delete(file: &Path) -> Result<()> {

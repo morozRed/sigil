@@ -6,5 +6,5 @@ mod schema;
 mod search;
 
 pub use reconcile::{ReconcileReport, Skipped};
-pub use schema::{Error, Index, Reset, Result, VERSION};
+pub use schema::{Error, Fresh, Index, Reset, Result, VERSION};
 pub use search::{Hit, Query, json};

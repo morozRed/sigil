@@ -7,13 +7,15 @@ use std::time::{Duration, Instant};
 
 use clap::Args;
 use sigil_core::{Paths, Tag};
-use sigil_index::{Hit, Index, Query, ReconcileReport};
+use sigil_index::{Index, Query};
 
 /// Search notes. Each word matches as a prefix, and every word must match.
 #[derive(Args)]
 pub struct Search {
-    /// Words to find. Quotes, `*`, `-` and other search syntax match as plain text.
-    #[arg(required_unless_present = "tags")]
+    /// Words to find. Quotes, `*`, `-` and other search syntax match as plain text. Put `--`
+    /// before words that start with `-`, as in `sigil search -- -flag`. With only `--json` or
+    /// `--tag`, it lists the newest notes.
+    #[arg(required_unless_present_any = ["tags", "json"])]
     terms: Vec<String>,
     /// Only notes with this tag, with or without the `#`. Repeat to require more tags.
     #[arg(long = "tag", value_name = "TAG")]
@@ -24,18 +26,10 @@ pub struct Search {
     /// Print the hits as a JSON array.
     #[arg(long)]
     json: bool,
-    /// Print open_ms, reconcile_ms and query_ms to stderr, measured in this process.
+    /// Print reconcile_ms (opening the index included) and query_ms to stderr, measured in
+    /// this process.
     #[arg(long)]
     timing: bool,
-}
-
-struct Found {
-    index: Index,
-    report: ReconcileReport,
-    hits: Vec<Hit>,
-    open: Duration,
-    reconcile: Duration,
-    query: Duration,
 }
 
 impl Search {
@@ -56,15 +50,15 @@ impl Search {
             tags: self.tags.clone(),
             limit: self.limit,
         };
-        // `open` rebuilds a file it cannot read at all. Damage deeper in the file shows up
-        // only when a query reaches it.
-        let found = match find(&paths, &query, Index::open) {
-            Err(error) if error.is_corrupt() => {
-                eprintln!("sigil search: {error}, so Sigil rebuilds it from notes/");
-                find(&paths, &query, Index::rebuild)?
-            }
-            found => found?,
-        };
+        let started = Instant::now();
+        let mut query_time = Duration::ZERO;
+        let found = Index::open_or_rebuild(&paths, |index| {
+            let queried = Instant::now();
+            let hits = index.search(&query);
+            query_time = queried.elapsed();
+            hits
+        })?;
+        let reconcile_time = started.elapsed().saturating_sub(query_time);
         if let Some(reset) = found.index.reset() {
             let file = Index::file(&paths);
             eprintln!("sigil search: rebuilt {} because {reset}", file.display());
@@ -73,23 +67,28 @@ impl Search {
             let path = skipped.path.display();
             eprintln!("sigil search: skipped {path}: {}", skipped.reason);
         }
+        if found.report.busy {
+            eprintln!(
+                "sigil search: another Sigil process is still updating the index, so these hits can miss its changes"
+            );
+        }
         if self.timing {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0;
             eprintln!(
-                "open_ms={:.3} reconcile_ms={:.3} query_ms={:.3}",
-                ms(found.open),
-                ms(found.reconcile),
-                ms(found.query)
+                "reconcile_ms={:.3} query_ms={:.3}",
+                ms(reconcile_time),
+                ms(query_time)
             );
         }
+        let hits = found.value;
         let out = if self.json {
-            format!("{}\n", sigil_index::json(&found.hits))
+            format!("{}\n", sigil_index::json(&hits))
         } else {
-            if found.hits.is_empty() {
+            if hits.is_empty() {
                 eprintln!("sigil search: no notes match");
             }
             let mut out = String::new();
-            for hit in &found.hits {
+            for hit in &hits {
                 let date = hit.local_created().strftime("%Y-%m-%d %H:%M");
                 let path = relative(&hit.path, &paths.home);
                 let _ = write!(out, "{}\n  {date}  {}\n", hit.snippet, path.display());
@@ -103,27 +102,40 @@ impl Search {
     }
 }
 
-fn find(
-    paths: &Paths,
-    query: &Query,
-    open: fn(&Paths) -> sigil_index::Result<Index>,
-) -> sigil_index::Result<Found> {
-    let started = Instant::now();
-    let mut index = open(paths)?;
-    let opened = Instant::now();
-    let report = index.reconcile()?;
-    let reconciled = Instant::now();
-    let hits = index.search(query)?;
-    Ok(Found {
-        index,
-        report,
-        hits,
-        open: opened - started,
-        reconcile: reconciled - opened,
-        query: reconciled.elapsed(),
-    })
-}
-
 fn relative<'a>(path: &'a Path, home: &Path) -> &'a Path {
     path.strip_prefix(home).unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use crate::cli::{Cli, Command};
+
+    fn parse(args: &[&str]) -> Result<super::Search, clap::Error> {
+        let args = ["sigil", "search"].iter().chain(args);
+        match Cli::try_parse_from(args)?.command {
+            Command::Search(search) => Ok(search),
+            _ => unreachable!("parsed a search"),
+        }
+    }
+
+    #[test]
+    fn json_alone_lists_recent_notes() {
+        let search = parse(&["--json"]).unwrap();
+        assert!(search.json && search.terms.is_empty());
+        assert!(parse(&[]).is_err(), "plain `sigil search` still asks for words");
+    }
+
+    #[test]
+    fn dash_words_after_double_dash_are_text() {
+        let search = parse(&["--json", "--limit", "3", "--", "-flag", "--x"]).unwrap();
+        assert_eq!(search.terms, ["-flag", "--x"]);
+        assert!(search.json);
+        assert_eq!(search.limit, 3);
+        let search = parse(&["--tag", "perf", "-", "bench"]).unwrap();
+        assert_eq!(search.terms, ["-", "bench"]);
+        let refused = parse(&["-flag", "--json"]).err().unwrap().to_string();
+        assert!(refused.contains("'-- -f'"), "{refused}");
+    }
 }

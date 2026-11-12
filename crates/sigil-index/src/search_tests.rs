@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
-use jiff::Timestamp;
-use sigil_core::{Config, Note, NoteId, Paths, Source, Store, Tag};
+use jiff::{SignedDuration, Timestamp, Zoned};
+use sigil_core::{Config, Note, NoteId, NoteKind, Paths, Source, Store, Tag};
 use tempfile::TempDir;
 
-use crate::{Index, Query};
+use crate::search::day_start;
+use crate::{Hit, Index, Query};
 
 fn home() -> (TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
@@ -94,32 +95,131 @@ fn ties_break_by_recency() {
     assert_eq!(find(&index, "same words", &[]), [newer, older]);
 }
 
+fn created_at(paths: &Paths, body: &str, created: &str) -> PathBuf {
+    let mut note = Note::new(body, Source::Cli);
+    note.created = created.parse().unwrap();
+    commit(paths, &note)
+}
+
+fn paths_of(hits: Vec<Hit>) -> Vec<PathBuf> {
+    hits.into_iter().map(|hit| hit.path).collect()
+}
+
+/// Chicago falls back from CDT (-05:00) to CST (-06:00) at 02:00 on 1 Nov 2026, so that day
+/// starts at an offset its evening no longer has.
 #[test]
 fn since_spans_local_midnight() {
     let (_dir, paths) = home();
-    let mut before = Note::new("late on the tenth", Source::Cli);
-    before.created = "2026-11-10T23:59:00-06:00".parse().unwrap();
-    commit(&paths, &before);
+    created_at(
+        &paths,
+        "late on the last of October",
+        "2026-10-31T23:59:00-05:00",
+    );
     let id: NoteId = "01JC8K0000000000000000TEST".parse().unwrap();
     let after = paths.notes.join("inbox/hand-written.md");
     std::fs::write(
         &after,
         format!(
-            "---\nschema: 1\nid: {id}\ncreated: 2026-11-11T00:01:00-06:00\nkind: scrap\nsource: cli\n---\njust after midnight\n"
+            "---\nschema: 1\nid: {id}\ncreated: 2026-11-01T00:01:00-05:00\nkind: scrap\nsource: cli\n---\njust after midnight\n"
         ),
     )
     .unwrap();
+    let repeated = created_at(&paths, "in the repeated hour", "2026-11-01T01:30:00-06:00");
     let index = index(&paths);
 
-    let midnight: Timestamp = "2026-11-11T00:00:00-06:00".parse().unwrap();
-    let today: Vec<PathBuf> = index
-        .since(midnight)
-        .unwrap()
-        .into_iter()
-        .map(|hit| hit.path)
-        .collect();
-    assert_eq!(today, [after]);
-    assert_eq!(index.recent(10).unwrap().len(), 2);
+    let now: Zoned = "2026-11-01T23:30:00-06:00[America/Chicago]"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        day_start(&now),
+        "2026-11-01T05:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    let today = paths_of(index.since(day_start(&now)).unwrap());
+    assert_eq!(today, [repeated, after]);
+    assert_eq!(index.recent(10).unwrap().len(), 3);
+}
+
+/// Santiago springs forward from 00:00 to 01:00 on 6 Sep 2026, so that day has no midnight.
+#[test]
+fn a_day_without_midnight_starts_at_one() {
+    let (_dir, paths) = home();
+    created_at(
+        &paths,
+        "last minute of the fifth",
+        "2026-09-05T23:59:30-04:00",
+    );
+    let first = created_at(
+        &paths,
+        "first minute of the sixth",
+        "2026-09-06T01:00:30-03:00",
+    );
+    let index = index(&paths);
+
+    let now: Zoned = "2026-09-06T12:00:00-03:00[America/Santiago]"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        day_start(&now),
+        "2026-09-06T04:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(paths_of(index.since(day_start(&now)).unwrap()), [first]);
+}
+
+#[test]
+fn today_reads_the_system_zone() {
+    let (_dir, paths) = home();
+    let now = add(&paths, "written just now");
+    let old = Zoned::now().timestamp() - SignedDuration::from_hours(50);
+    created_at(&paths, "written two days ago", &old.to_string());
+    let index = index(&paths);
+
+    assert_eq!(paths_of(index.today().unwrap()), [now]);
+}
+
+#[test]
+fn hits_carry_source_first_line_and_mtime() {
+    let (_dir, paths) = home();
+    let source: Source = "ingest:claude-code:4f1c-session".parse().unwrap();
+    let body = "\n  Fixed the router race,   then   checked\tthe bench\nsecond line\n";
+    let path = commit(&paths, &Note::new(body, source.clone()));
+    let index = index(&paths);
+
+    let hits = index.recent(5).unwrap();
+    let [hit] = hits.as_slice() else {
+        panic!("{hits:?}")
+    };
+    assert_eq!(hit.source.as_ref(), Some(&source));
+    assert_eq!(
+        hit.first_line,
+        "  Fixed the router race,   then   checked\tthe bench"
+    );
+    assert_eq!(
+        hit.snippet,
+        "Fixed the router race, then checked the bench second line"
+    );
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(hit.modified, Timestamp::try_from(mtime).unwrap());
+    let json: serde_json::Value = serde_json::from_str(&crate::json(&hits)).unwrap();
+    for key in ["source", "first_line", "modified", "snippet"] {
+        assert!(json[0].get(key).is_some(), "{key} missing from {json}");
+    }
+}
+
+#[test]
+fn cwd_and_branch_are_searchable() {
+    let (_dir, paths) = home();
+    let mut note = Note::new("session ended", Source::Cli);
+    note.kind = NoteKind::AgentSession;
+    note.extra
+        .insert("cwd".into(), "/Users/me/sources/rune".into());
+    note.extra.insert("branch".into(), "sg-07-agents".into());
+    let session = commit(&paths, &note);
+    add(&paths, "a session about something else");
+    let index = index(&paths);
+
+    assert_eq!(find(&index, "rune", &[]), std::slice::from_ref(&session));
+    assert_eq!(find(&index, "sg-07", &[]), std::slice::from_ref(&session));
+    assert_eq!(find(&index, "agents session", &[]), [session]);
 }
 
 #[test]

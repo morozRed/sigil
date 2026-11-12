@@ -1,4 +1,7 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Barrier;
+use std::time::Duration;
 
 use sigil_core::{Config, Note, Paths, Source, Store};
 use tempfile::TempDir;
@@ -164,4 +167,114 @@ fn a_note_with_broken_frontmatter_is_still_found() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!((hits[0].path.clone(), hits[0].id), (path, None));
+}
+
+#[test]
+fn racing_reconciles_write_each_note_once() {
+    let (_dir, paths) = home();
+    let inbox = paths.notes.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let count = 2000;
+    for i in 0..count {
+        std::fs::write(inbox.join(format!("{i}.md")), format!("racing note {i}\n")).unwrap();
+    }
+    drop(Index::open(&paths).unwrap());
+
+    let start = Barrier::new(8);
+    let reports: Vec<_> = std::thread::scope(|scope| {
+        let racers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut index = Index::open(&paths).unwrap();
+                    start.wait();
+                    index.reconcile()
+                })
+            })
+            .collect();
+        racers.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+
+    let reports: Vec<_> = reports.into_iter().map(Result::unwrap).collect();
+    let written: usize = reports.iter().map(|r| r.added + r.changed).sum();
+    assert_eq!(
+        written, count,
+        "one racer indexes, the rest find it done: {reports:?}"
+    );
+    assert!(reports.iter().all(|r| !r.busy && r.notes == count));
+    assert_eq!(search(&reconciled(&paths), "racing").len(), 50);
+}
+
+#[test]
+fn a_reconcile_behind_a_long_write_reads_the_old_snapshot() {
+    let (_dir, paths) = home();
+    let old = add(&paths, "snapshot note one");
+    drop(reconciled(&paths));
+    let new = add(&paths, "snapshot note two");
+    let writer = rusqlite::Connection::open(Index::file(&paths)).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut index = Index::open(&paths).unwrap();
+    index.conn.busy_timeout(Duration::from_millis(100)).unwrap();
+    let report = index.reconcile().unwrap();
+    assert!(report.busy, "{report:?}");
+    assert_eq!(search(&index, "snapshot"), std::slice::from_ref(&old));
+
+    drop(writer);
+    let report = index.reconcile().unwrap();
+    assert_eq!((report.busy, report.added), (false, 1), "{report:?}");
+    assert_eq!(search(&index, "two"), [new]);
+}
+
+#[test]
+fn an_unreadable_folder_is_skipped_by_name() {
+    let (_dir, paths) = home();
+    let locked = paths.notes.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("hidden.md"), "folder note behind a lock\n").unwrap();
+    let open = add(&paths, "folder note in the open");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut index = Index::open(&paths).unwrap();
+    let report = index.reconcile();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let report = report.unwrap();
+    let skipped: Vec<&PathBuf> = report.skipped.iter().map(|s| &s.path).collect();
+    assert_eq!(skipped, [&locked], "{report:?}");
+    assert_eq!(search(&index, "folder"), [open]);
+}
+
+#[test]
+fn open_or_rebuild_recovers_from_damage_past_the_header() {
+    let (_dir, paths) = home();
+    for i in 0..300 {
+        add(
+            &paths,
+            &format!("damaged pages note {i} {}", "padding ".repeat(40)),
+        );
+    }
+    drop(reconciled(&paths));
+    let file = Index::file(&paths);
+    let mut bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.len() > 64 * 1024, "{} bytes", bytes.len());
+    bytes[4096..].fill(0xA5);
+    std::fs::write(&file, bytes).unwrap();
+    assert!(
+        Index::open(&paths).unwrap().reset().is_none(),
+        "the header still reads fine"
+    );
+
+    let query = Query {
+        terms: "damaged".into(),
+        tags: Vec::new(),
+        limit: 50,
+    };
+    let fresh = Index::open_or_rebuild(&paths, |index| index.search(&query)).unwrap();
+    assert!(
+        matches!(fresh.index.reset(), Some(Reset::Corrupt(_))),
+        "{:?}",
+        fresh.index.reset()
+    );
+    assert_eq!(fresh.report.added, 300);
+    assert_eq!(fresh.value.len(), 50);
 }

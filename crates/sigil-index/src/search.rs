@@ -5,7 +5,7 @@ use jiff::{Timestamp, Zoned};
 use rusqlite::types::Value;
 use rusqlite::{Row, params_from_iter};
 use serde::Serialize;
-use sigil_core::{Intent, NoteId, NoteKind, Tag};
+use sigil_core::{Intent, NoteId, NoteKind, Source, Tag};
 
 use crate::schema::{Error, Index, Result, parse};
 
@@ -27,6 +27,15 @@ pub struct Hit {
     pub intent: Option<Intent>,
     pub tags: Vec<Tag>,
     pub app: Option<String>,
+    /// Who wrote the note, such as `ingest:claude-code:<session>`. `None` for a file without
+    /// Sigil frontmatter.
+    pub source: Option<Source>,
+    /// The body's first line with any text on it, as written: not trimmed, joined or cut.
+    pub first_line: String,
+    /// The file's mtime when the index last read it.
+    pub modified: Timestamp,
+    /// Part of the body on one line, cut at 160 characters: around the match for a search,
+    /// the start of the body for a listing.
     pub snippet: String,
 }
 
@@ -41,7 +50,8 @@ pub fn json(hits: &[Hit]) -> String {
     serde_json::to_string(hits).expect("hits are plain data")
 }
 
-const COLUMNS: &str = "n.id, n.path, n.created, n.kind, n.intent, n.tags, n.app";
+const COLUMNS: &str =
+    "n.id, n.path, n.created, n.kind, n.intent, n.tags, n.app, n.source, n.first_line, n.mtime_ns";
 const SNIPPET_CHARS: usize = 160;
 
 impl Index {
@@ -74,6 +84,11 @@ impl Index {
     /// whose frontmatter names another UTC offset still lands on the right side of `start`.
     pub fn since(&self, start: Timestamp) -> Result<Vec<Hit>> {
         self.listed(&[], Some(start), None)
+    }
+
+    /// Every note created since the start of today in the Mac's time zone, newest first.
+    pub fn today(&self) -> Result<Vec<Hit>> {
+        self.since(day_start(&Zoned::now()))
     }
 
     fn listed(
@@ -122,9 +137,19 @@ impl Index {
                 .filter_map(|t| t.parse().ok())
                 .collect(),
             app: text(6)?,
-            snippet: one_line(&text(7)?.unwrap_or_default()),
+            source: text(7)?.and_then(|s| s.parse().ok()),
+            first_line: text(8)?.unwrap_or_default(),
+            modified: Timestamp::from_nanosecond(row.get::<_, i64>(9)?.into()).unwrap_or_default(),
+            snippet: one_line(&text(10)?.unwrap_or_default()),
         })
     }
+}
+
+/// The first instant of `now`'s day in its zone. On a day whose midnight a daylight-saving
+/// change skips, that is the first time the clock shows.
+pub(crate) fn day_start(now: &Zoned) -> Timestamp {
+    now.start_of_day()
+        .map_or_else(|_| now.timestamp(), |day| day.timestamp())
 }
 
 fn expression(terms: &str) -> Option<String> {
