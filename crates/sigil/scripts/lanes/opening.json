@@ -1,0 +1,10 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.10, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 0.10, "type": "mark", "name": "t0"},
+  {"t": 0.30, "type": "mark", "name": "t200"},
+  {"t": 0.70, "type": "mark", "name": "t600"},
+  {"t": 1.00, "type": "mark", "name": "t900"},
+  {"t": 1.70, "type": "mark", "name": "t1600"},
+  {"t": 2.00, "type": "mark", "name": "end"}
+]}

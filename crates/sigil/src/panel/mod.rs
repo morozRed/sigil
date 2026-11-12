@@ -162,7 +162,7 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     let (tabs_changed, wake) = s.panel.on_tabs_due(now);
     effects.extend(wake);
     s.run(effects, tx);
-    toast_gone || tabs_changed
+    toast_gone | tabs_changed | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
 }
 
 /// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the

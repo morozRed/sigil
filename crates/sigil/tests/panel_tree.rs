@@ -91,7 +91,7 @@ fn typing_enter_and_the_toast_show_in_the_field_row() {
     assert!(
         toast["path"]
             .as_str()
-            .is_some_and(|p| p.starts_with("plate/field-row/")),
+            .is_some_and(|p| p.ends_with("plate/field-row/toast")),
         "the toast is inside the plate's field row: {toast}"
     );
     let saved_notes = notes(&home);
@@ -124,23 +124,21 @@ fn rect_of(tree: &Value, key: &str) -> Vec<f64> {
 }
 
 #[test]
-fn the_field_starts_20_pt_inside_the_plate_while_there_is_no_badge() {
+fn the_field_starts_54_pt_inside_the_plate_after_the_star() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/capture.json");
     let dir = scratch("panel-tree-gap");
     let typed = tree(&script, &dir.join("home"), "typed", &dir.join("typed.json"));
     let (plate, field) = (rect_of(&typed, "plate"), rect_of(&typed, "field"));
+    let star = rect_of(&typed, "star");
     assert_eq!(
         field[0] - plate[0],
-        20.0,
+        54.0,
         "plate {plate:?}, field {field:?}"
     );
-    assert!(
-        typed["elements"]
-            .as_array()
-            .expect("elements")
-            .iter()
-            .all(|e| e["key"] != "inset"),
-        "no slot is reserved for a badge that is None"
+    assert_eq!(
+        (star[0] - plate[0], star[1] - plate[1], star[2], star[3]),
+        (14.0, 10.0, 28.0, 28.0),
+        "the settled star sits in the field's inset: star {star:?}, plate {plate:?}"
     );
 }
 
