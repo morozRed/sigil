@@ -1,0 +1,282 @@
+use std::path::PathBuf;
+
+use jiff::{SignedDuration, Timestamp, Zoned};
+use sigil_core::{Config, Note, NoteId, NoteKind, Paths, Source, Store, Tag};
+use tempfile::TempDir;
+
+use crate::search::day_start;
+use crate::{Hit, Index, Query};
+
+fn home() -> (TempDir, Paths) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), &Config::default());
+    paths.ensure().unwrap();
+    (dir, paths)
+}
+
+fn commit(paths: &Paths, note: &Note) -> PathBuf {
+    Store::new(paths.clone()).commit(note).unwrap()
+}
+
+fn add(paths: &Paths, body: &str) -> PathBuf {
+    commit(paths, &Note::new(body, Source::Cli))
+}
+
+fn tagged(paths: &Paths, body: &str, tag: &str) -> PathBuf {
+    let mut note = Note::new(body, Source::Cli);
+    note.tags = vec![tag.parse().unwrap()];
+    commit(paths, &note)
+}
+
+fn index(paths: &Paths) -> Index {
+    let mut index = Index::open(paths).unwrap();
+    index.reconcile().unwrap();
+    index
+}
+
+fn find(index: &Index, terms: &str, tags: &[&str]) -> Vec<PathBuf> {
+    let query = Query {
+        terms: terms.into(),
+        tags: tags.iter().map(|t| t.parse::<Tag>().unwrap()).collect(),
+        limit: 50,
+    };
+    index
+        .search(&query)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.path)
+        .collect()
+}
+
+#[test]
+fn prefix_match() {
+    let (_dir, paths) = home();
+    let wanted = add(&paths, "want to benchmark virtual_rows tomorrow");
+    add(&paths, "an unrelated line about the router");
+    let index = index(&paths);
+
+    assert_eq!(find(&index, "bench", &[]), std::slice::from_ref(&wanted));
+    assert_eq!(find(&index, "virt", &[]), std::slice::from_ref(&wanted));
+    assert_eq!(find(&index, "virtual_rows tom", &[]), [wanted]);
+    assert_eq!(find(&index, "benchmarks", &[]), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn tag_filter() {
+    let (_dir, paths) = home();
+    let perf = tagged(&paths, "profile the frame loop", "perf");
+    tagged(&paths, "profile the hook runner", "hooks");
+    add(&paths, "profile nothing in particular");
+    let index = index(&paths);
+
+    assert_eq!(find(&index, "profile", &[]).len(), 3);
+    assert_eq!(
+        find(&index, "profile", &["perf"]),
+        std::slice::from_ref(&perf)
+    );
+    assert_eq!(find(&index, "", &["#Perf"]), [perf]);
+    assert_eq!(
+        find(&index, "profile", &["perf", "hooks"]),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn ties_break_by_recency() {
+    let (_dir, paths) = home();
+    let mut newer = Note::new("same words in both notes", Source::Cli);
+    newer.created = "2026-11-10T12:00:00Z".parse().unwrap();
+    let mut older = Note::new("same words in both notes", Source::Cli);
+    older.created = "2026-11-01T12:00:00Z".parse().unwrap();
+    let newer = commit(&paths, &newer);
+    let older = commit(&paths, &older);
+    let index = index(&paths);
+
+    assert_eq!(find(&index, "same words", &[]), [newer, older]);
+}
+
+fn created_at(paths: &Paths, body: &str, created: &str) -> PathBuf {
+    let mut note = Note::new(body, Source::Cli);
+    note.created = created.parse().unwrap();
+    commit(paths, &note)
+}
+
+fn paths_of(hits: Vec<Hit>) -> Vec<PathBuf> {
+    hits.into_iter().map(|hit| hit.path).collect()
+}
+
+/// Chicago falls back from CDT (-05:00) to CST (-06:00) at 02:00 on 1 Nov 2026, so that day
+/// starts at an offset its evening no longer has.
+#[test]
+fn since_spans_local_midnight() {
+    let (_dir, paths) = home();
+    created_at(
+        &paths,
+        "late on the last of October",
+        "2026-10-31T23:59:00-05:00",
+    );
+    let id: NoteId = "01JC8K0000000000000000TEST".parse().unwrap();
+    let after = paths.notes.join("inbox/hand-written.md");
+    std::fs::write(
+        &after,
+        format!(
+            "---\nschema: 1\nid: {id}\ncreated: 2026-11-01T00:01:00-05:00\nkind: scrap\nsource: cli\n---\njust after midnight\n"
+        ),
+    )
+    .unwrap();
+    let repeated = created_at(&paths, "in the repeated hour", "2026-11-01T01:30:00-06:00");
+    let index = index(&paths);
+
+    let now: Zoned = "2026-11-01T23:30:00-06:00[America/Chicago]"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        day_start(&now),
+        "2026-11-01T05:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    let today = paths_of(index.since(day_start(&now)).unwrap());
+    assert_eq!(today, [repeated, after]);
+    assert_eq!(index.recent(10).unwrap().len(), 3);
+}
+
+/// Santiago springs forward from 00:00 to 01:00 on 6 Sep 2026, so that day has no midnight.
+#[test]
+fn a_day_without_midnight_starts_at_one() {
+    let (_dir, paths) = home();
+    created_at(
+        &paths,
+        "last minute of the fifth",
+        "2026-09-05T23:59:30-04:00",
+    );
+    let first = created_at(
+        &paths,
+        "first minute of the sixth",
+        "2026-09-06T01:00:30-03:00",
+    );
+    let index = index(&paths);
+
+    let now: Zoned = "2026-09-06T12:00:00-03:00[America/Santiago]"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        day_start(&now),
+        "2026-09-06T04:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(paths_of(index.since(day_start(&now)).unwrap()), [first]);
+}
+
+const TODAY_ZONE: &str = "Pacific/Kiritimati";
+
+/// Kiritimati is 14 hours ahead of UTC, so its day never starts at UTC midnight. The test
+/// reruns itself in a child process with `TZ` set, so it changes no other test's zone.
+#[test]
+fn today_reads_the_system_zone() {
+    if std::env::var_os("SIGIL_TODAY_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "search::tests::today_reads_the_system_zone"])
+            .env("TZ", TODAY_ZONE)
+            .env("SIGIL_TODAY_CHILD", "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{out}");
+        assert!(out.contains("1 passed"), "{out}");
+        return;
+    }
+    let (_dir, paths) = home();
+    let now = Timestamp::now();
+    let local = day_start(&now.in_tz(TODAY_ZONE).unwrap());
+    let utc = day_start(&now.in_tz("UTC").unwrap());
+    let between = local + utc.duration_since(local) / 2;
+    let fresh = add(&paths, "written just now");
+    let edge = created_at(&paths, "between the two midnights", &between.to_string());
+    created_at(
+        &paths,
+        "written two days ago",
+        &(now - SignedDuration::from_hours(50)).to_string(),
+    );
+    let index = index(&paths);
+
+    let expected = if local < utc {
+        vec![fresh, edge]
+    } else {
+        vec![fresh]
+    };
+    assert_eq!(paths_of(index.today().unwrap()), expected);
+}
+
+#[test]
+fn hits_carry_source_first_line_and_mtime() {
+    let (_dir, paths) = home();
+    let source: Source = "ingest:claude-code:4f1c-session".parse().unwrap();
+    let body = "\n  Fixed the router race,   then   checked\tthe bench\nsecond line\n";
+    let path = commit(&paths, &Note::new(body, source.clone()));
+    let index = index(&paths);
+
+    let hits = index.recent(5).unwrap();
+    let [hit] = hits.as_slice() else {
+        panic!("{hits:?}")
+    };
+    assert_eq!(hit.source.as_ref(), Some(&source));
+    assert_eq!(
+        hit.first_line,
+        "  Fixed the router race,   then   checked\tthe bench"
+    );
+    assert_eq!(
+        hit.snippet,
+        "Fixed the router race, then checked the bench second line"
+    );
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(hit.modified, Timestamp::try_from(mtime).unwrap());
+    let json: serde_json::Value = serde_json::from_str(&crate::json(&hits)).unwrap();
+    for key in ["source", "first_line", "modified", "snippet"] {
+        assert!(json[0].get(key).is_some(), "{key} missing from {json}");
+    }
+}
+
+#[test]
+fn cwd_and_branch_are_searchable() {
+    let (_dir, paths) = home();
+    let mut note = Note::new("session ended", Source::Cli);
+    note.kind = NoteKind::AgentSession;
+    note.extra
+        .insert("cwd".into(), "/Users/me/sources/rune".into());
+    note.extra.insert("branch".into(), "sg-07-agents".into());
+    let session = commit(&paths, &note);
+    add(&paths, "a session about something else");
+    let index = index(&paths);
+
+    assert_eq!(find(&index, "rune", &[]), std::slice::from_ref(&session));
+    assert_eq!(find(&index, "sg-07", &[]), std::slice::from_ref(&session));
+    assert_eq!(find(&index, "agents session", &[]), [session]);
+}
+
+#[test]
+fn query_syntax_is_matched_as_text() {
+    let (_dir, paths) = home();
+    let note = add(&paths, "NEAR the \"quoted\" bench - star*");
+    let index = index(&paths);
+
+    for terms in [
+        "\"",
+        "*",
+        "NEAR(",
+        "-",
+        "AND",
+        "a OR",
+        "^x",
+        "NEAR(bench",
+        "{bench}",
+    ] {
+        let query = Query {
+            terms: terms.into(),
+            tags: Vec::new(),
+            limit: 5,
+        };
+        assert!(index.search(&query).is_ok(), "{terms:?} failed");
+    }
+    assert_eq!(find(&index, "\"bench", &[]), std::slice::from_ref(&note));
+    assert_eq!(find(&index, "NEAR(", &[]), std::slice::from_ref(&note));
+    assert_eq!(find(&index, "star* -", &[]), [note]);
+    assert_eq!(find(&index, "-", &[]), Vec::<PathBuf>::new());
+}
