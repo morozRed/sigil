@@ -52,7 +52,7 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 - **SG-04 search.** Merged on 12 Nov 2026 as PR #4. `sigil search <words>` over all notes, from a rebuildable index. `--timing` prints how long the index check and the query took.
 - **SG-05 hooks.** Merged on 12 Nov 2026 as PR #3. Hooks in `~/.sigil/hooks/*.yaml`, run by hand with `sigil hooks run`, with a run log.
 - **SG-06 agents from the CLI.** Merged on 12 Nov 2026 as PR #6. `sigil ask "…" --note <id>` talks to Claude or another agent over ACP and saves the transcript as a note. Claude runs through `@agentclientprotocol/claude-agent-acp` on your existing Claude Code login. Every session starts with Claude's write and shell tools off, because the adapter otherwise edits files without asking.
-- **SG-07 agent tracking.** Claude Code's and Codex's hooks report each session to Sigil as it runs, waits on you, and ends. A permission request means waiting on you. Codex runs the hooks only after you trust them in its `/hooks` screen. Live state is running, waiting on you, or done, with elapsed time. Percent progress like "60% into the atlas" is not something agents report, so it is out.
+- **SG-07 agent tracking.** Merged on 12 Nov 2026 as PR #5. Claude Code's and Codex's hooks report each session to Sigil as it runs, waits on you, and ends. A permission request means waiting on you. Codex runs the hooks only after you trust them in its `/hooks` screen. Live state is running, waiting on you, or done, with elapsed time. Percent progress like "60% into the atlas" is not something agents report, so it is out.
 
 ## Batch 4 (parallel, after SG-03)
 
