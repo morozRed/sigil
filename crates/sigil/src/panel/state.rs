@@ -32,6 +32,7 @@ pub enum Effect {
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
+    Quit,
 }
 
 pub struct Panel {
@@ -110,6 +111,14 @@ impl Panel {
             effects.push(Effect::SaveDraft(self.draft.clone()));
         }
         effects.push(Effect::Hide);
+        effects
+    }
+
+    /// `sigil://quit`. The draft is handed over before `Quit`, because the process ends without
+    /// waiting for the autosave timer.
+    pub fn on_quit(&mut self) -> Vec<Effect> {
+        let mut effects = self.on_dismiss();
+        effects.push(Effect::Quit);
         effects
     }
 

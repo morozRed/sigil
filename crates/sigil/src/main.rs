@@ -1,13 +1,11 @@
 use std::process::ExitCode;
 
-use clap::Parser;
-
 mod app;
 mod cli;
 mod panel;
 
 fn main() -> ExitCode {
-    cli::Cli::parse().command.run()
+    cli::Cli::parse_env().command.run()
 }
 
 fn run_panel(rune_args: Vec<String>) -> ExitCode {

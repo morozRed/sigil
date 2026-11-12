@@ -70,16 +70,20 @@ fn a_bad_link_is_logged_with_its_reason_and_changes_nothing() {
 }
 
 #[test]
-fn a_quit_link_leaves_the_typed_draft_on_disk() {
-    let dir = scratch("panel-url-quit");
+fn an_oversized_link_is_logged_once_and_clipped_with_its_size() {
+    let dir = scratch("panel-url-oversized");
+    let huge = format!("sigil://open?note={}", "A".repeat(100_000));
     let out = run(
         &dir,
-        r#"{"t": 0.3, "open_url": "sigil://summon"},
-           {"t": 0.6, "type": "type", "text": "ab", "every": 0.02},
-           {"t": 0.625, "open_url": "sigil://quit"},
-           {"t": 2.0, "type": "mark", "name": "end"}"#,
+        &format!(
+            r#"{{"t": 0.3, "open_url": "{huge}"}},
+               {{"t": 0.9, "type": "mark", "name": "end"}}"#
+        ),
     );
     assert!(out.status.success(), "{}", stderr(&out));
-    let draft = fs::read_to_string(dir.join("home/state/draft.md")).expect("the draft was saved");
-    assert!(draft.ends_with("ab"), "{draft}");
+    let log = stderr(&out);
+    let ignored: Vec<&str> = log.lines().filter(|l| l.contains("ignored link")).collect();
+    assert_eq!(ignored.len(), 1, "{log}");
+    assert!(ignored[0].len() < 500, "{} bytes logged", ignored[0].len());
+    assert!(ignored[0].contains("100018 bytes"), "{}", ignored[0]);
 }

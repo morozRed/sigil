@@ -105,6 +105,24 @@ fn escape_hands_a_pending_autosave_to_the_store_before_hiding() {
 }
 
 #[test]
+fn quitting_hands_a_pending_autosave_to_the_store_before_the_quit() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "typed just before the quit link");
+    let effects = p.on_quit();
+    let saved = p.draft.clone();
+    assert_eq!(
+        effects,
+        vec![Effect::SaveDraft(saved), Effect::Hide, Effect::Quit]
+    );
+}
+
+#[test]
+fn quitting_a_hidden_panel_only_quits() {
+    let (mut p, _) = panel();
+    assert_eq!(p.on_quit(), vec![Effect::Quit]);
+}
+
+#[test]
 fn hotkey_hide_hands_a_pending_autosave_to_the_store_before_hiding() {
     let (mut p, now) = summoned();
     type_text(&mut p, now, "typed just before the chord");

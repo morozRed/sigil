@@ -6,8 +6,12 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 fn sigil(args: &[&str]) -> Output {
+    sigil_in(args, &scratch("home"))
+}
+
+fn sigil_in(args: &[&str], home: &Path) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
-        .env("SIGIL_HOME", scratch("home"))
+        .env("SIGIL_HOME", home)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -97,6 +101,20 @@ fn unknown_subcommand_exits_2() {
         "{}",
         stderr(&out)
     );
+}
+
+#[test]
+fn no_subcommand_runs_the_panel_like_sigil_panel() {
+    let home = scratch("home-bad-config");
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::write(home.join("config.yaml"), "hotkey: [unclosed\n").expect("config");
+
+    let bare = sigil_in(&[], &home);
+    let explicit = sigil_in(&["panel"], &home);
+    assert_eq!(explicit.status.code(), Some(1), "{}", stderr(&explicit));
+    assert_eq!(bare.status.code(), Some(1), "{}", stderr(&bare));
+    assert_eq!(stderr(&bare), stderr(&explicit));
+    assert!(stderr(&bare).contains("sigil panel:"), "{}", stderr(&bare));
 }
 
 #[test]

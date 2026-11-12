@@ -4,7 +4,6 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser};
-
 use install::Uninstall;
 
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)");
@@ -14,6 +13,18 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)")
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// LaunchServices starts a bundle with no arguments (a `sigil://` link, Spotlight, a
+    /// notification click), and that is the panel.
+    pub fn parse_env() -> Cli {
+        let mut args: Vec<_> = std::env::args_os().collect();
+        if args.len() == 1 {
+            args.push("panel".into());
+        }
+        Cli::parse_from(args)
+    }
 }
 
 macro_rules! commands {

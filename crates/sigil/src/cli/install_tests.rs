@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use plist::Value;
 use tempfile::tempdir;
@@ -65,6 +65,42 @@ fn plist_points_at_bundle_executable() {
     );
     assert_eq!(arguments[1].as_string(), Some("panel"));
     assert!(!job.contains_key("KeepAlive"), "a quit app stays quit");
+}
+
+fn relative_from_here(target: &Path) -> PathBuf {
+    let here = std::env::current_dir().expect("a working directory");
+    let up = here.components().filter(|c| matches!(c, Component::Normal(_)));
+    let mut path: PathBuf = up.map(|_| "..").collect();
+    path.extend(target.components().filter(|c| matches!(c, Component::Normal(_))));
+    path
+}
+
+#[test]
+fn a_relative_app_path_is_written_to_the_job_as_an_absolute_one() {
+    let root = tempdir().expect("temp dir");
+    let app = root.path().join("Sigil Notes.app");
+    std::fs::create_dir_all(app.join("Contents")).expect("bundle");
+    let mut info = plist::Dictionary::new();
+    info.insert("CFBundleIdentifier".into(), BUNDLE_ID.into());
+    Value::Dictionary(info)
+        .to_file_xml(app.join("Contents/Info.plist"))
+        .expect("Info.plist");
+
+    let relative = relative_from_here(&app);
+    assert!(relative.is_relative());
+    let bundle = Bundle::read(&relative).expect("reads through a relative path");
+    let agents = tempdir().expect("temp dir");
+    install(agents.path(), &bundle, None, None).expect("install");
+
+    let job = read(&agents.path().join(format!("{BUNDLE_ID}.plist")));
+    let program = job["ProgramArguments"].as_array().expect("arguments")[0]
+        .as_string()
+        .expect("path");
+    assert!(Path::new(program).is_absolute(), "{program}");
+    assert_eq!(
+        Path::new(program),
+        app.canonicalize().expect("exists").join("Contents/MacOS/sigil")
+    );
 }
 
 #[test]

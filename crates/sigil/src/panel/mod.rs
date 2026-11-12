@@ -87,6 +87,7 @@ impl Host {
                         self.panel.tabs.today.request();
                     }
                 }
+                Effect::Quit => self.me.quit(),
             }
         }
     }
@@ -207,11 +208,13 @@ fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
         Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
         Ok(Url::Open(id)) => app::open_note(id),
         Ok(Url::Quit) => {
-            let effects = s.panel.on_dismiss();
+            let effects = s.panel.on_quit();
             s.run(effects, tx);
-            s.me.quit();
         }
-        Err(rejected) => eprintln!("sigil panel: ignored link {raw:?}: {rejected}"),
+        Err(rejected) => eprintln!(
+            "sigil panel: ignored link {}: {rejected}",
+            url::preview(raw)
+        ),
     }
 }
 

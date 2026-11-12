@@ -1,6 +1,6 @@
 use sigil_core::NoteId;
 
-use super::url::{Rejected, Url, open_link, parse};
+use super::url::{Rejected, Url, open_link, parse, preview};
 
 const ID: &str = "01J8ZQ3K5V7M2N4P6R8T0W1XYZ";
 
@@ -89,4 +89,25 @@ fn a_rejection_names_the_id() {
         .unwrap_err()
         .to_string();
     assert!(message.contains("../../etc/passwd"), "{message}");
+}
+
+#[test]
+fn a_link_over_the_limit_is_refused_and_never_echoed_whole() {
+    let huge = format!("sigil://open?note={}", "A".repeat(5000));
+    let rejected = parse(&huge).expect_err("oversized");
+    assert_eq!(rejected, Rejected::TooLong(huge.len()));
+    assert!(rejected.to_string().len() < 100, "{rejected}");
+
+    let within = format!("sigil://open?note={}", "A".repeat(1500));
+    let shown = parse(&within).expect_err("not a ULID").to_string();
+    assert!(shown.len() < 200, "{} bytes", shown.len());
+}
+
+#[test]
+fn a_preview_keeps_a_short_link_and_clips_a_long_one_on_a_char_boundary() {
+    assert_eq!(preview("sigil://summon"), "\"sigil://summon\"");
+    let long = "é".repeat(400);
+    let shown = preview(&long);
+    assert!(shown.len() < 200, "{shown}");
+    assert!(shown.ends_with("(800 bytes)"), "{shown}");
 }

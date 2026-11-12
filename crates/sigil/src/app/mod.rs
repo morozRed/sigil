@@ -22,7 +22,11 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    /// The path is made absolute here, because the login job it writes runs with another
+    /// working directory.
     pub fn read(path: &Path) -> Result<Bundle, String> {
+        let path =
+            std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
         let plist = path.join("Contents/Info.plist");
         let info = plist::Value::from_file(&plist)
             .map_err(|error| format!("{}: {error}", plist.display()))?;
@@ -32,8 +36,8 @@ impl Bundle {
             .and_then(plist::Value::as_string)
             .ok_or_else(|| format!("{} has no CFBundleIdentifier", plist.display()))?;
         Ok(Bundle {
-            path: path.to_owned(),
             id: id.to_owned(),
+            path,
         })
     }
 

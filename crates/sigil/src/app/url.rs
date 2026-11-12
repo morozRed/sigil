@@ -14,8 +14,14 @@ pub enum Url {
     Quit,
 }
 
+/// Longer than any link Sigil makes (a note link is under 60 bytes), so it is refused before it
+/// is parsed or echoed.
+const MAX_LINK: usize = 2048;
+const CLIP: usize = 120;
+
 #[derive(Debug, PartialEq)]
 pub enum Rejected {
+    TooLong(usize),
     Scheme,
     Host(String),
     Query { host: &'static str, query: String },
@@ -25,17 +31,42 @@ pub enum Rejected {
 impl fmt::Display for Rejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Rejected::Scheme => write!(f, "not a {SCHEME}:// link"),
-            Rejected::Host(host) => write!(f, "unknown action {host:?}"),
-            Rejected::Query { host, query } => {
-                write!(f, "{SCHEME}://{host} does not take {query:?}")
+            Rejected::TooLong(bytes) => {
+                write!(f, "{bytes} bytes is over the {MAX_LINK} byte limit")
             }
-            Rejected::Note(id) => write!(f, "note id {id:?} is not a ULID"),
+            Rejected::Scheme => write!(f, "not a {SCHEME}:// link"),
+            Rejected::Host(host) => write!(f, "unknown action {:?}", clip(host)),
+            Rejected::Query { host, query } => {
+                write!(f, "{SCHEME}://{host} does not take {:?}", clip(query))
+            }
+            Rejected::Note(id) => write!(f, "note id {:?} is not a ULID", clip(id)),
         }
     }
 }
 
+/// What a log line says about a link: the link itself when it is short, else its start and its
+/// size.
+pub fn preview(raw: &str) -> String {
+    let shown = clip(raw);
+    if shown.len() == raw.len() {
+        format!("{raw:?}")
+    } else {
+        format!("{shown:?}... ({} bytes)", raw.len())
+    }
+}
+
+fn clip(text: &str) -> &str {
+    let end = (0..=CLIP.min(text.len()))
+        .rev()
+        .find(|&at| text.is_char_boundary(at))
+        .unwrap_or(0);
+    &text[..end]
+}
+
 pub fn parse(raw: &str) -> Result<Url, Rejected> {
+    if raw.len() > MAX_LINK {
+        return Err(Rejected::TooLong(raw.len()));
+    }
     let rest = strip_scheme(raw).ok_or(Rejected::Scheme)?;
     let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
     let (host, query) = rest.split_once('?').unwrap_or((rest, ""));
