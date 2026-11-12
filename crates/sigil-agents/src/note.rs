@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_yaml_ng::{Mapping, Value};
 use sigil_core::frontmatter::{self, Parsed};
 use sigil_core::writer::{Mode, create_dirs_synced, write_atomic};
-use sigil_core::{AgentTool, Note, NoteId, NoteKind, Source};
+use sigil_core::{AgentTool, Note, NoteId, NoteKind, Paths, Source, Store};
 
 use crate::live::LiveSession;
 use crate::transcript::Tail;
@@ -22,20 +22,23 @@ pub fn path(notes: &Path, live: &LiveSession) -> PathBuf {
         .join(format!("{}.md", live.session))
 }
 
+/// `known` says an earlier event of this session already wrote `live.note`, so a note missing
+/// from its own path may have been moved.
 pub fn upsert(
-    notes: &Path,
+    paths: &Paths,
     live: &LiveSession,
+    known: bool,
     transcript: Option<&Path>,
     tail: Option<Tail>,
 ) -> Result<NoteId, String> {
-    let path = path(notes, live);
-    let (old, id) = match std::fs::read_to_string(&path) {
-        Ok(text) => {
+    let notes = &paths.notes;
+    let (path, old) = locate(paths, live, known)?;
+    let (old, id) = match old {
+        Some(text) => {
             let id = existing_id(&path, &text)?;
             (Some(text), id)
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => (None, live.note),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        None => (None, live.note),
     };
     let base = old.clone().unwrap_or_else(|| fresh(live, transcript));
     let ended = live.state.is_done().then(|| live.since.to_string());
@@ -52,6 +55,33 @@ pub fn upsert(
     Ok(id)
 }
 
+/// Walks `notes/` only for a known session, because a new session's id is on no note yet and
+/// the walk reads every note.
+fn locate(
+    paths: &Paths,
+    live: &LiveSession,
+    known: bool,
+) -> Result<(PathBuf, Option<String>), String> {
+    let own = path(&paths.notes, live);
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|e| (e.kind(), format!("{}: {e}", path.display())))
+    };
+    match read(&own) {
+        Ok(text) => return Ok((own, Some(text))),
+        Err((ErrorKind::NotFound, _)) if known => {}
+        Err((ErrorKind::NotFound, _)) => return Ok((own, None)),
+        Err((_, reason)) => return Err(reason),
+    }
+    match Store::new(paths.clone()).find(live.note) {
+        Ok(moved) => {
+            let text = read(&moved).map_err(|(_, reason)| reason)?;
+            Ok((moved, Some(text)))
+        }
+        Err(sigil_core::Error::NotFound { .. }) => Ok((own, None)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn existing_id(path: &Path, text: &str) -> Result<NoteId, String> {
     match frontmatter::parse(path, text).map_err(|e| e.to_string())? {
         Parsed::Note(note) => Ok(note.id),
@@ -62,9 +92,19 @@ fn existing_id(path: &Path, text: &str) -> Result<NoteId, String> {
 }
 
 fn fresh(live: &LiveSession, transcript: Option<&Path>) -> String {
+    let branch = live
+        .branch
+        .as_ref()
+        .map(|branch| format!(" ({branch})"))
+        .unwrap_or_default();
+    let header = format!(
+        "{} session in {}{branch}\n",
+        live.tool.as_str(),
+        live.project()
+    );
     let mut note = Note::with_id(
         live.note,
-        "",
+        header,
         Source::Ingest {
             tool: live.tool,
             session: live.session.clone(),

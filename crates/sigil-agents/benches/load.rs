@@ -25,14 +25,14 @@ fn main() {
     }
 
     for _ in 0..20 {
-        assert_eq!(store.load(now).expect("loads").len(), FILES);
+        assert_eq!(store.load(now).expect("loads").sessions.len(), FILES);
     }
     let mut ms: Vec<f64> = (0..500)
         .map(|_| {
             let start = Instant::now();
             let loaded = store.load(now).expect("loads");
             let elapsed = start.elapsed();
-            assert_eq!(loaded.len(), FILES);
+            assert_eq!(loaded.sessions.len(), FILES);
             elapsed.as_secs_f64() * 1000.0
         })
         .collect();

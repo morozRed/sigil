@@ -223,6 +223,7 @@ fn silent_24h_session_reads_done_stale() {
         let mut states: Vec<_> = store
             .load(now)
             .expect("loads")
+            .sessions
             .into_iter()
             .map(|live| (live.session.to_string(), live.state))
             .collect();
@@ -270,4 +271,94 @@ fn table_prints_the_plan_example() {
         table(&[live, codex], t(2 * 3600)),
         "claude-code  waiting on you  rune  2h\ncodex        waiting on you  x     2h\n"
     );
+}
+
+#[test]
+fn a_stale_session_takes_new_events_and_shows_again() {
+    let home = home();
+    let store = LiveStore::new(&home.paths);
+    let feed = |name, at| {
+        let input = payload(name, "s1", "/nowhere");
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    feed("UserPromptSubmit", t(0));
+    let later = t(0) + SignedDuration::from_hours(25);
+    assert!(store.recent(later).expect("loads").sessions.is_empty());
+
+    let Outcome::Written { live, .. } = feed("UserPromptSubmit", later) else {
+        panic!("a prompt on a stale session records it");
+    };
+    assert_eq!(live.state, AgentState::Running);
+    assert_eq!((live.since, live.last_event), (later, later));
+    let next = later + SignedDuration::from_secs(1);
+    assert_eq!(feed("PostToolUse", next), Outcome::Unchanged);
+
+    let shown = store.recent(next).expect("loads").sessions;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].state, AgentState::Running);
+    assert_eq!(shown[0].last_event, later);
+}
+
+#[test]
+fn codex_interrupt_ends_interrupted() {
+    let home = home();
+    let codex = include_str!("../fixtures/a4-codex.jsonl");
+    let interrupt = codex
+        .lines()
+        .position(|line| line.contains("\"Interrupt\""))
+        .expect("A4 pressed Esc in Codex");
+    let mut session = None;
+    for (n, line) in codex.lines().take(interrupt + 1).enumerate() {
+        if let Ok(Outcome::Written { live, .. }) =
+            ingest(&home.paths, AgentTool::Codex, line.as_bytes(), t(n as i64))
+        {
+            session = Some(live.session);
+        }
+    }
+    let session = session
+        .expect("A4's Codex run reached the store")
+        .to_string();
+    let interrupted = AgentState::Done {
+        reason: DoneReason::Interrupted,
+    };
+    assert_eq!(state(&home, AgentTool::Codex, &session), interrupted);
+    let loaded = LiveStore::new(&home.paths).load(t(99)).expect("loads");
+    assert_eq!(loaded.sessions[0].state, interrupted);
+}
+
+#[test]
+fn an_older_event_does_not_overwrite_a_later_one() {
+    let home = home();
+    let feed = |name, at| {
+        let input = payload(name, "s1", "/nowhere");
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    feed("UserPromptSubmit", t(0));
+    feed("PermissionRequest", t(5));
+    assert_eq!(feed("PostToolUse", t(4)), Outcome::Unchanged);
+    assert_eq!(
+        state(&home, AgentTool::ClaudeCode, "s1"),
+        AgentState::WaitingOnYou
+    );
+    assert!(matches!(feed("PostToolUse", t(5)), Outcome::Written { .. }));
+}
+
+#[test]
+fn load_names_damaged_files_and_keeps_the_good_ones() {
+    let home = home();
+    let store = LiveStore::new(&home.paths);
+    let good = LiveSession::start(&event(EventKind::Prompted, t(0)), None, NoteId::generate());
+    store.put(&good).expect("writes");
+    let dir = home.paths.state.join("agents");
+    let bad = dir.join("claude-code-broken.json");
+    std::fs::write(&bad, "{ not json").expect("writes");
+    std::fs::write(dir.join("notes.txt"), "not a live file").expect("writes");
+
+    let loaded = store.load(t(1)).expect("loads");
+    assert_eq!(loaded.sessions, [good]);
+    let damaged: Vec<_> = loaded.damaged.iter().map(|d| &d.path).collect();
+    assert_eq!(damaged, [&bad]);
+    let named = loaded.damaged[0].to_string();
+    assert!(named.contains("claude-code-broken.json"), "{named}");
+    assert_eq!(store.recent(t(1)).expect("loads").damaged.len(), 1);
 }

@@ -136,7 +136,11 @@ fn unparseable_transcript_writes_metadata_only() {
     );
     assert!(note.contains("ended: "), "{note}");
     let body = note.rsplit("---\n").next().expect("a body");
-    assert_eq!(body, "", "metadata only: {note}");
+    assert!(
+        body.starts_with("claude-code session in unparseable-project"),
+        "{note}"
+    );
+    assert_eq!(body.lines().count(), 1, "metadata only: {note}");
     assert!(log_lines(&home).is_empty(), "{:?}", log_lines(&home));
 }
 
@@ -173,4 +177,25 @@ fn post_tool_use_while_running_writes_nothing() {
     assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
     assert_eq!(tree(&home), before, "no file written, touched or added");
     assert_eq!(states(&home), ["running"]);
+}
+
+#[test]
+fn sessions_names_a_damaged_live_file() {
+    let home = scratch("damaged");
+    let project = scratch("damaged-project");
+    ingest(
+        &home,
+        &hook("UserPromptSubmit", &project, &project.join("t.jsonl")),
+    );
+    let bad = home.join("state/agents/claude-code-broken.json");
+    std::fs::write(&bad, "{ not json").expect("writes");
+
+    for args in [&["sessions"][..], &["sessions", "--json"]] {
+        let out = sigil(&home, args, b"");
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains(&bad.display().to_string()), "{stderr}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("running"));
+    }
 }

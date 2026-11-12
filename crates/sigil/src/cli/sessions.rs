@@ -16,16 +16,23 @@ pub struct Sessions {
 impl Sessions {
     pub fn run(self) -> ExitCode {
         let now = Timestamp::now();
-        let sessions = Paths::resolve()
+        let loaded = Paths::resolve()
             .map_err(|e| e.to_string())
             .and_then(|paths| LiveStore::new(&paths).recent(now));
-        match sessions {
-            Ok(sessions) if self.json => print!("{}", live::json(&sessions)),
-            Ok(sessions) => print!("{}", live::table(&sessions, now)),
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
             Err(error) => {
                 eprintln!("sigil sessions: {error}");
                 return ExitCode::FAILURE;
             }
+        };
+        for damaged in &loaded.damaged {
+            eprintln!("sigil sessions: skipped a damaged live file, {damaged}");
+        }
+        if self.json {
+            print!("{}", live::json(&loaded.sessions));
+        } else {
+            print!("{}", live::table(&loaded.sessions, now));
         }
         ExitCode::SUCCESS
     }

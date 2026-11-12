@@ -7,4 +7,4 @@ mod transcript;
 pub use event::{AgentEvent, Dropped, EventKind};
 pub use ingest::{Outcome, ingest};
 pub use jiff::Timestamp;
-pub use live::{AgentState, DoneReason, LiveSession, LiveStore};
+pub use live::{AgentState, Damaged, DoneReason, LiveSession, LiveStore, Loaded};
