@@ -38,6 +38,7 @@ commands! {
     Version,
     Add in add,
     Show in show,
+    Hooks in hooks,
 }
 
 /// Run the capture panel. Everything after `panel` goes to Rune (--snap, --tree, --script; --help lists them).

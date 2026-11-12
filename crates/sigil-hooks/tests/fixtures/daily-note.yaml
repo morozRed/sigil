@@ -1,0 +1,11 @@
+title: Daily note
+trigger:
+  schedule:
+    at: "08:30"
+steps:
+  - save_note:
+      path: daily/{{date}}.md
+      template: |
+        # {{date}}
+
+        Opened by the {{hook}} hook at {{time}}.
