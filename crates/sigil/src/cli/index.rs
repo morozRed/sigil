@@ -14,7 +14,7 @@ pub struct Index {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Delete the index and build it again from every note.
+    /// Build the index again from every note.
     Rebuild,
 }
 
@@ -36,7 +36,7 @@ impl Index {
 fn rebuild() -> Result<(), Box<dyn Error>> {
     let paths = Paths::resolve()?;
     let started = Instant::now();
-    let report = sigil_index::Index::rebuild(&paths)?.reconcile()?;
+    let (_, report) = sigil_index::Index::rebuild(&paths)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     for skipped in &report.skipped {
         let path = skipped.path.display();

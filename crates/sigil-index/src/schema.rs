@@ -1,8 +1,10 @@
 use std::fmt;
-use std::io::ErrorKind;
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -10,7 +12,7 @@ use sigil_core::{Paths, Tag};
 
 use crate::reconcile::ReconcileReport;
 
-/// Bump on any change to the tables below. A file at another version is dropped and rebuilt.
+/// Bump on any change to the tables below. A file at another version is rebuilt.
 pub const VERSION: u32 = 2;
 
 const TABLES: &str = "
@@ -63,11 +65,10 @@ impl Error {
         let path = path.to_owned();
         move |error| {
             let reason = error.to_string();
-            match error.sqlite_error_code() {
-                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
-                    Error::Corrupt { path, reason }
-                }
-                _ => Error::Db { path, reason },
+            if is_corrupt(&error) {
+                Error::Corrupt { path, reason }
+            } else {
+                Error::Db { path, reason }
             }
         }
     }
@@ -93,7 +94,7 @@ impl std::error::Error for Error {}
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Why `Index::open` dropped the file and started over.
+/// Why `Index` rebuilt the file from `notes/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reset {
     Version { found: u32 },
@@ -115,7 +116,11 @@ impl fmt::Display for Reset {
 }
 
 /// The derived index in `state/index.sqlite`. `notes/` is the source of truth, so every
-/// problem with this file is solved by deleting it and reading `notes/` again.
+/// problem with this file is solved by reading `notes/` again.
+///
+/// Other processes may have the file open at any time, so Sigil never deletes or replaces
+/// it. A rebuild writes a fresh index into the same file as one SQLite write transaction:
+/// every reader sees the old index or the new one, never a missing or half-built file.
 pub struct Index {
     pub(crate) conn: Connection,
     pub(crate) notes: PathBuf,
@@ -123,9 +128,11 @@ pub struct Index {
     reset: Option<Reset>,
 }
 
-enum Opened {
-    Ready(Connection),
+/// What `connect` found in the file.
+enum Found {
+    Ready,
     Stale(u32),
+    Damaged(String),
 }
 
 /// An index brought up to date with `notes/`, and what `read` returned from it.
@@ -137,14 +144,14 @@ pub struct Fresh<T> {
 
 impl Index {
     /// Opens the index, reconciles it with `notes/` and runs `read` on it. When SQLite finds
-    /// the file damaged at any of those steps, even in a page only a query reaches, it deletes
-    /// the file, rebuilds it from `notes/` and runs `read` once more. `index.reset()` says why.
+    /// the file damaged at any of those steps, even in a page only a query reaches, it
+    /// rebuilds the index from `notes/` and runs `read` once more. `index.reset()` says why.
+    /// Racing processes that find the same damage rebuild it once.
     pub fn open_or_rebuild<T>(
         paths: &Paths,
         mut read: impl FnMut(&Index) -> Result<T>,
     ) -> Result<Fresh<T>> {
-        let mut fresh = |open: fn(&Paths) -> Result<Index>| -> Result<Fresh<T>> {
-            let mut index = open(paths)?;
+        let mut fresh = |mut index: Index| -> Result<Fresh<T>> {
             let report = index.reconcile()?;
             let value = read(&index)?;
             Ok(Fresh {
@@ -153,46 +160,42 @@ impl Index {
                 value,
             })
         };
-        match fresh(Index::open) {
-            Err(Error::Corrupt { reason, .. }) => {
-                let mut rebuilt = fresh(Index::rebuild)?;
-                rebuilt.index.reset = Some(Reset::Corrupt(reason));
-                Ok(rebuilt)
-            }
-            fresh => fresh,
-        }
-    }
-
-    /// Opens the index, creating it if it is missing, and rebuilds the file once if it is
-    /// damaged or from another schema version. It does not read `notes/`; `reconcile` does.
-    pub fn open(paths: &Paths) -> Result<Index> {
-        let file = Index::file(paths);
-        std::fs::create_dir_all(&paths.state).map_err(Error::io(&paths.state))?;
-        let (conn, reset) = match connect(&file) {
-            Ok(Opened::Ready(conn)) => (conn, None),
-            Ok(Opened::Stale(found)) => (reconnect(&file)?, Some(Reset::Version { found })),
-            Err(Error::Corrupt { reason, .. }) => (reconnect(&file)?, Some(Reset::Corrupt(reason))),
-            Err(error) => return Err(error),
+        let reason = match Index::open(paths).and_then(&mut fresh) {
+            Err(Error::Corrupt { reason, .. }) => reason,
+            done => return done,
         };
-        Ok(Index {
-            conn,
-            notes: paths.notes.clone(),
-            file,
-            reset,
+        let _lock = rebuild_lock(paths)?;
+        match Index::open_locked(paths).and_then(&mut fresh) {
+            Err(Error::Corrupt { .. }) => {}
+            repaired => return repaired,
+        }
+        let (mut index, report) = Index::rebuild_locked(paths)?;
+        index.reset = Some(Reset::Corrupt(reason));
+        let value = read(&index)?;
+        Ok(Fresh {
+            index,
+            report,
+            value,
         })
     }
 
-    /// Deletes the file and opens an empty one. The next `reconcile` reads every note.
-    pub fn rebuild(paths: &Paths) -> Result<Index> {
-        let file = Index::file(paths);
+    /// Opens the index, creating it if it is missing. When the file is damaged or from
+    /// another schema version, it rebuilds the index from `notes/` first.
+    pub fn open(paths: &Paths) -> Result<Index> {
         std::fs::create_dir_all(&paths.state).map_err(Error::io(&paths.state))?;
-        let conn = reconnect(&file)?;
-        Ok(Index {
-            conn,
-            notes: paths.notes.clone(),
-            file,
-            reset: None,
-        })
+        if let (conn, Found::Ready) = connect(&Index::file(paths))? {
+            return Ok(Index::new(conn, paths));
+        }
+        let _lock = rebuild_lock(paths)?;
+        Index::open_locked(paths)
+    }
+
+    /// Builds the index again from every note and writes it over the file in one
+    /// transaction. Returns what the build read.
+    pub fn rebuild(paths: &Paths) -> Result<(Index, ReconcileReport)> {
+        std::fs::create_dir_all(&paths.state).map_err(Error::io(&paths.state))?;
+        let _lock = rebuild_lock(paths)?;
+        Index::rebuild_locked(paths)
     }
 
     pub fn file(paths: &Paths) -> PathBuf {
@@ -201,6 +204,62 @@ impl Index {
 
     pub fn reset(&self) -> Option<&Reset> {
         self.reset.as_ref()
+    }
+
+    fn new(conn: Connection, paths: &Paths) -> Index {
+        Index {
+            conn,
+            notes: paths.notes.clone(),
+            file: Index::file(paths),
+            reset: None,
+        }
+    }
+
+    /// `open` for a caller holding the rebuild lock. Another process may have rebuilt the
+    /// file while this one waited for the lock, so it looks again before it rebuilds.
+    fn open_locked(paths: &Paths) -> Result<Index> {
+        let (conn, found) = connect(&Index::file(paths))?;
+        let reset = match found {
+            Found::Ready => return Ok(Index::new(conn, paths)),
+            Found::Stale(found) => Reset::Version { found },
+            Found::Damaged(reason) => Reset::Corrupt(reason),
+        };
+        let (mut index, _) = Index::refill(conn, paths)?;
+        index.reset = Some(reset);
+        Ok(index)
+    }
+
+    fn rebuild_locked(paths: &Paths) -> Result<(Index, ReconcileReport)> {
+        let (conn, _) = connect(&Index::file(paths))?;
+        Index::refill(conn, paths)
+    }
+
+    /// Reads every note into a private temporary database, then copies it over the live
+    /// file with SQLite's backup API, which writes every page in one transaction through
+    /// the file's own WAL. It never parses the old pages, so damage below the header does
+    /// not stop it.
+    fn refill(mut live: Connection, paths: &Paths) -> Result<(Index, ReconcileReport)> {
+        let file = Index::file(paths);
+        let db = |e| Error::db(&file)(e);
+        let mut fresh = Index::new(Connection::open("").map_err(db)?, paths);
+        create(&mut fresh.conn).map_err(db)?;
+        let report = fresh.reconcile()?;
+        if let Err(e) = copy(&fresh.conn, &mut live) {
+            if !is_corrupt(&e) {
+                return Err(db(e));
+            }
+            reset(&live).map_err(db)?;
+            copy(&fresh.conn, &mut live).map_err(db)?;
+        }
+        match setup(&mut live).map_err(db)? {
+            VERSION => Ok((Index::new(live, paths), report)),
+            other => Err(Error::Db {
+                path: file.clone(),
+                reason: format!(
+                    "another process wrote schema version {other} while Sigil rebuilt it"
+                ),
+            }),
+        }
     }
 }
 
@@ -221,36 +280,61 @@ pub(crate) fn tags_column(tags: &[Tag]) -> String {
     tags.iter().map(Tag::as_str).collect::<Vec<_>>().join(" ")
 }
 
-fn reconnect(file: &Path) -> Result<Connection> {
-    delete(file)?;
-    match connect(file)? {
-        Opened::Ready(conn) => Ok(conn),
-        Opened::Stale(found) => Err(Error::Db {
-            path: file.to_owned(),
-            reason: format!("another process wrote schema version {found} while Sigil rebuilt it"),
-        }),
+/// Held while a process rebuilds the index, so processes that find the same damage rebuild
+/// it once. The OS drops the lock when its holder exits, so a crash leaves nothing stale.
+fn rebuild_lock(paths: &Paths) -> Result<File> {
+    let path = paths.state.join("index.lock");
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(Error::io(&path))?;
+    file.lock().map_err(Error::io(&path))?;
+    Ok(file)
+}
+
+fn connect(file: &Path) -> Result<(Connection, Found)> {
+    let db = |e| Error::db(file)(e);
+    let mut conn = Connection::open(file).map_err(db)?;
+    conn.busy_timeout(BUSY_WAIT).map_err(db)?;
+    let found = match setup(&mut conn) {
+        Ok(VERSION) => Found::Ready,
+        Ok(other) => Found::Stale(other),
+        Err(e) if is_corrupt(&e) => Found::Damaged(e.to_string()),
+        Err(e) => return Err(db(e)),
+    };
+    Ok((conn, found))
+}
+
+/// Puts the file in WAL mode, creates the tables in an empty file, and returns the version
+/// the file ends up at.
+fn setup(conn: &mut Connection) -> rusqlite::Result<u32> {
+    wal(conn)?;
+    conn.pragma_update(None, "synchronous", "normal")?;
+    match version(conn)? {
+        0 => match create(conn) {
+            // A process that waited out another one's write still finds the tables it created.
+            Err(e) if is_busy(&e) && version(conn)? == VERSION => Ok(VERSION),
+            created => created,
+        },
+        found => Ok(found),
     }
 }
 
-fn connect(file: &Path) -> Result<Opened> {
-    let db = |e| Error::db(file)(e);
-    let conn = Connection::open(file).map_err(db)?;
-    let setup = || -> rusqlite::Result<bool> {
-        conn.busy_timeout(BUSY_WAIT)?;
-        conn.pragma_update_and_check(None, "journal_mode", "wal", |row| row.get::<_, String>(0))?;
-        conn.pragma_update(None, "synchronous", "normal")?;
-        Ok(version(&conn)? == VERSION)
-    };
-    if setup().map_err(db)? {
-        return Ok(Opened::Ready(conn));
-    }
-    let mut conn = conn;
-    match create(&mut conn) {
-        Ok(VERSION) => Ok(Opened::Ready(conn)),
-        Ok(other) => Ok(Opened::Stale(other)),
-        // A process that waited out another one's write still finds the tables it created.
-        Err(e) if is_busy(&e) && version(&conn).map_err(db)? == VERSION => Ok(Opened::Ready(conn)),
-        Err(e) => Err(db(e)),
+/// Switching a new file to WAL needs an exclusive lock, and SQLite reports busy at once,
+/// without the busy handler, while another process holds any lock on it. So this waits here.
+fn wal(conn: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + BUSY_WAIT;
+    loop {
+        match conn
+            .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get::<_, String>(0))
+        {
+            Err(e) if is_busy(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            switched => return switched.map(drop),
+        }
     }
 }
 
@@ -271,19 +355,34 @@ fn version(conn: &Connection) -> rusqlite::Result<u32> {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
+/// Writes every page of `from` over `to` in one write transaction on `to`.
+fn copy(from: &Connection, to: &mut Connection) -> rusqlite::Result<()> {
+    match Backup::new(from, to)?.step(-1)? {
+        StepResult::Done => Ok(()),
+        _ => Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("another process held the index for the whole wait".into()),
+        )),
+    }
+}
+
+/// Empties a file whose header SQLite cannot read, in place. SQLite documents this
+/// sequence as working on any damaged file.
+fn reset(conn: &Connection) -> rusqlite::Result<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_RESET_DATABASE, true)?;
+    let vacuumed = conn.execute_batch("VACUUM");
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_RESET_DATABASE, false)?;
+    vacuumed
+}
+
 /// Another process held the write lock for all of `BUSY_WAIT`.
 pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
     error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
 }
 
-fn delete(file: &Path) -> Result<()> {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut name = file.as_os_str().to_owned();
-        name.push(suffix);
-        match std::fs::remove_file(&name) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(Error::io(name)(e)),
-            _ => {}
-        }
-    }
-    Ok(())
+fn is_corrupt(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
 }

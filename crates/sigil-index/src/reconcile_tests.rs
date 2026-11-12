@@ -6,7 +6,7 @@ use std::time::Duration;
 use sigil_core::{Config, Note, Paths, Source, Store};
 use tempfile::TempDir;
 
-use crate::{Hit, Index, Query, Reset};
+use crate::{Hit, Index, Query, ReconcileReport, Reset};
 
 fn home() -> (TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
@@ -109,8 +109,15 @@ fn rebuild_equals_incremental() {
     };
     let incremental = answers(&index);
     drop(index);
-    let mut rebuilt = Index::rebuild(&paths).unwrap();
-    assert_eq!(rebuilt.reconcile().unwrap().added, 3);
+    let (mut rebuilt, report) = Index::rebuild(&paths).unwrap();
+    assert_eq!(report.added, 3);
+    assert_eq!(
+        rebuilt.reconcile().unwrap(),
+        ReconcileReport {
+            notes: 3,
+            ..Default::default()
+        }
+    );
 
     assert_eq!(incremental[0].len(), 3, "{incremental:?}");
     assert_eq!(answers(&rebuilt), incremental);
@@ -277,4 +284,74 @@ fn open_or_rebuild_recovers_from_damage_past_the_header() {
     );
     assert_eq!(fresh.report.added, 300);
     assert_eq!(fresh.value.len(), 50);
+}
+
+#[test]
+fn a_rebuild_keeps_the_file_that_open_handles_share() {
+    let (_dir, paths) = home();
+    add(&paths, "written before the rebuild");
+    let mut early = reconciled(&paths);
+
+    drop(Index::rebuild(&paths).unwrap());
+    let late_note = add(&paths, "written after the rebuild");
+    assert_eq!(early.reconcile().unwrap().added, 1);
+
+    let late = Index::open(&paths).unwrap();
+    assert_eq!(search(&late, "after"), [late_note]);
+    assert_eq!(search(&late, "written").len(), 2);
+}
+
+#[test]
+fn racing_repairs_of_one_damage_rebuild_once() {
+    let (_dir, paths) = home();
+    for i in 0..300 {
+        add(
+            &paths,
+            &format!("racing repair note {i} {}", "padding ".repeat(40)),
+        );
+    }
+    drop(reconciled(&paths));
+    let file = Index::file(&paths);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[4096..].fill(0xA5);
+    std::fs::write(&file, bytes).unwrap();
+
+    let query = Query {
+        terms: "racing".into(),
+        tags: Vec::new(),
+        limit: 50,
+    };
+    let start = Barrier::new(8);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let racers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    Index::open_or_rebuild(&paths, |index| index.search(&query))
+                })
+            })
+            .collect();
+        racers.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+
+    let fresh: Vec<_> = results.into_iter().map(Result::unwrap).collect();
+    assert!(fresh.iter().all(|f| f.value.len() == 50));
+    let added: usize = fresh.iter().map(|f| f.report.added).sum();
+    assert_eq!(added, 300, "one racer rebuilds, the rest find it repaired");
+}
+
+#[test]
+fn a_new_file_waits_out_another_process_lock() {
+    let (_dir, paths) = home();
+    add(&paths, "first open of a new index");
+    let holder = rusqlite::Connection::open(Index::file(&paths)).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let opened = std::thread::scope(|scope| {
+        let opener = scope.spawn(|| Index::open(&paths).map(|mut index| index.reconcile()));
+        std::thread::sleep(Duration::from_millis(300));
+        holder.execute_batch("COMMIT").unwrap();
+        opener.join().unwrap()
+    });
+    assert_eq!(opened.unwrap().unwrap().added, 1);
 }

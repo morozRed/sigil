@@ -165,15 +165,44 @@ fn a_day_without_midnight_starts_at_one() {
     assert_eq!(paths_of(index.since(day_start(&now)).unwrap()), [first]);
 }
 
+const TODAY_ZONE: &str = "Pacific/Kiritimati";
+
+/// Kiritimati is 14 hours ahead of UTC, so its day never starts at UTC midnight. The test
+/// reruns itself in a child process with `TZ` set, so it changes no other test's zone.
 #[test]
 fn today_reads_the_system_zone() {
+    if std::env::var_os("SIGIL_TODAY_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "search::tests::today_reads_the_system_zone"])
+            .env("TZ", TODAY_ZONE)
+            .env("SIGIL_TODAY_CHILD", "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{out}");
+        assert!(out.contains("1 passed"), "{out}");
+        return;
+    }
     let (_dir, paths) = home();
-    let now = add(&paths, "written just now");
-    let old = Zoned::now().timestamp() - SignedDuration::from_hours(50);
-    created_at(&paths, "written two days ago", &old.to_string());
+    let now = Timestamp::now();
+    let local = day_start(&now.in_tz(TODAY_ZONE).unwrap());
+    let utc = day_start(&now.in_tz("UTC").unwrap());
+    let between = local + utc.duration_since(local) / 2;
+    let fresh = add(&paths, "written just now");
+    let edge = created_at(&paths, "between the two midnights", &between.to_string());
+    created_at(
+        &paths,
+        "written two days ago",
+        &(now - SignedDuration::from_hours(50)).to_string(),
+    );
     let index = index(&paths);
 
-    assert_eq!(paths_of(index.today().unwrap()), [now]);
+    let expected = if local < utc {
+        vec![fresh, edge]
+    } else {
+        vec![fresh]
+    };
+    assert_eq!(paths_of(index.today().unwrap()), expected);
 }
 
 #[test]
