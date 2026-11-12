@@ -33,9 +33,13 @@ impl Perf {
         if std::env::var_os("SIGIL_PERF").is_none_or(|v| v != "1") {
             return Perf::default();
         }
+        Perf::writing_to(state.join("perf.jsonl"))
+    }
+
+    fn writing_to(path: PathBuf) -> Perf {
         Perf {
             inner: Some(Arc::new(Mutex::new(Inner {
-                path: state.join("perf.jsonl"),
+                path,
                 file: None,
                 summoned: None,
                 awaiting_frame: false,
@@ -83,11 +87,13 @@ impl Perf {
     }
 
     pub fn frame(&self, frame: &FrameEncoded) {
-        if frame.outcome() != FrameOutcome::Drawn {
-            return;
+        if frame.outcome() == FrameOutcome::Drawn {
+            self.drawn(frame.at());
         }
+    }
+
+    fn drawn(&self, drawn: Instant) {
         self.with(|p| {
-            let drawn = frame.at();
             if let (true, Some(summoned)) = (std::mem::take(&mut p.awaiting_frame), p.summoned) {
                 let took = drawn.saturating_duration_since(summoned);
                 p.line(&format!(
@@ -132,3 +138,7 @@ impl Inner {
         let _ = writeln!(file, "{line}");
     }
 }
+
+#[cfg(test)]
+#[path = "perf_tests.rs"]
+mod tests;

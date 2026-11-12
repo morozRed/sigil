@@ -93,13 +93,20 @@ impl Panel {
         self.keys = keys;
     }
 
+    /// Esc and the hotkey on a panel with keys. A pending autosave is handed over before the hide,
+    /// so the draft is durable without waiting for a timer the hidden panel may never run.
     pub fn on_dismiss(&mut self) -> Vec<Effect> {
         if !mem::replace(&mut self.shown, false) {
             return Vec::new();
         }
         self.keys = false;
         self.toast = None;
-        vec![Effect::Hide]
+        let mut effects = Vec::new();
+        if self.autosave.take().is_some() {
+            effects.push(Effect::SaveDraft(self.draft.clone()));
+        }
+        effects.push(Effect::Hide);
+        effects
     }
 
     /// The field's text changed. An edit that empties it ends the draft, so a draft with no

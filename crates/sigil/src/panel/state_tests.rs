@@ -80,7 +80,7 @@ fn submit_shows_the_toast_in_the_field_row() {
 fn escape_hides_and_keeps_draft() {
     let (mut p, now) = summoned();
     type_text(&mut p, now, "half a thought");
-    assert_eq!(p.on_dismiss(), vec![Effect::Hide]);
+    assert_eq!(p.on_dismiss().last(), Some(&Effect::Hide));
     assert!(!p.shown);
     assert_eq!(p.edit.text, "half a thought");
     assert_eq!(p.draft.text, "half a thought");
@@ -88,6 +88,38 @@ fn escape_hides_and_keeps_draft() {
     p.on_summon(now, None);
     assert_eq!(p.edit.text, "half a thought");
     assert_eq!(p.edit.range(), (14, 14), "the caret is back at the end");
+}
+
+#[test]
+fn escape_hands_a_pending_autosave_to_the_store_before_hiding() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "typed just before Esc");
+    let effects = p.on_dismiss();
+    let saved = p.draft.clone();
+    assert_eq!(effects, vec![Effect::SaveDraft(saved), Effect::Hide]);
+    assert!(p.autosave.is_none());
+    assert!(
+        p.on_autosave_due(now + AUTOSAVE_DELAY).is_empty(),
+        "the timer has nothing left to save"
+    );
+}
+
+#[test]
+fn hotkey_hide_hands_a_pending_autosave_to_the_store_before_hiding() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "typed just before the chord");
+    let effects = p.on_hotkey();
+    assert_eq!(effects.len(), 2);
+    assert!(matches!(&effects[0], Effect::SaveDraft(d) if d.text == "typed just before the chord"));
+    assert_eq!(effects[1], Effect::Hide);
+}
+
+#[test]
+fn hiding_with_no_pending_autosave_saves_nothing_again() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "already on disk");
+    p.on_autosave_due(now + AUTOSAVE_DELAY);
+    assert_eq!(p.on_dismiss(), vec![Effect::Hide]);
 }
 
 #[test]
