@@ -288,11 +288,8 @@ fn host(home: &std::path::Path) -> Host {
     }
 }
 
-fn record(key_at: Option<f64>) -> rune::motion_gate::Recording {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let home = std::env::temp_dir().join(format!("sigil-opening-gate-{}-{id}", std::process::id()));
-    let mut runtime = Runtime::new(host(&home), view::view, (720.0, 48.0), Env::new(true, 1.0));
+fn summoned(home: &std::path::Path) -> Run<Host> {
+    let mut runtime = Runtime::new(host(home), view::view, (720.0, 48.0), Env::new(true, 1.0));
     runtime.poll = Some(poll);
     let mut run = Run::new(runtime, 120.0);
     run.idle(0.5);
@@ -304,29 +301,96 @@ fn record(key_at: Option<f64>) -> rune::motion_gate::Recording {
             s.panel.on_focus(true);
         })
     });
+    run
+}
+
+fn type_a(run: &mut Run<Host>) {
+    run.act("key", |rt| {
+        rt.update(|s, tx| {
+            keys::on_field_key(
+                s,
+                &rune::KeyEvent {
+                    key: rune::Key::Text("a".into()),
+                    mods: rune::Mods::default(),
+                },
+                tx,
+            );
+            s.panel.edit.insert("a");
+            keys::on_change(s, tx);
+        })
+    });
+}
+
+fn scratch_home() -> std::path::PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("sigil-opening-gate-{}-{id}", std::process::id()))
+}
+
+fn shell_width(run: &Run<Host>) -> f32 {
+    run.rt.presented("shell").expect("the shell is drawn").0[2]
+}
+
+fn record(key_at: Option<f64>) -> rune::motion_gate::Recording {
+    let home = scratch_home();
+    let mut run = summoned(&home);
     match key_at {
         None => run.play(2.0),
         Some(after) => {
             run.play(after);
-            run.act("key", |rt| {
-                rt.update(|s, tx| {
-                    keys::on_field_key(
-                        s,
-                        &rune::KeyEvent {
-                            key: rune::Key::Text("a".into()),
-                            mods: rune::Mods::default(),
-                        },
-                        tx,
-                    );
-                    s.panel.edit.insert("a");
-                    keys::on_change(s, tx);
-                })
-            });
+            type_a(&mut run);
             run.play(0.5);
         }
     }
     let _ = std::fs::remove_dir_all(&home);
     run.rec
+}
+
+#[test]
+fn a_bare_modifier_does_not_snap() {
+    let home = scratch_home();
+    let mut run = summoned(&home);
+    run.play(0.1);
+    run.act("shift", |rt| {
+        rt.update(|s, tx| {
+            keys::on_mods(
+                s,
+                rune::Mods {
+                    shift: true,
+                    ..rune::Mods::default()
+                },
+                tx,
+            )
+        })
+    });
+    run.play(0.05);
+    let rolling = shell_width(&run);
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(
+        rolling < 720.0,
+        "the plate is {rolling} wide, still rolling"
+    );
+}
+
+#[test]
+fn a_settled_panel_asks_for_no_more_frames() {
+    for key_at in [None, Some(0.1)] {
+        let home = scratch_home();
+        let mut run = summoned(&home);
+        run.play(key_at.unwrap_or(0.3));
+        if key_at.is_none() {
+            assert!(
+                run.rt.wake_deadline().is_some(),
+                "a rolling plate asks for its next frame"
+            );
+        } else {
+            type_a(&mut run);
+        }
+        run.play(2.0);
+        let asked = run.rt.wake_deadline();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(asked, None, "key at {key_at:?}");
+    }
 }
 
 /// The no-key opening raises no finding, so the plate's morph, the star's draw and slide and the
