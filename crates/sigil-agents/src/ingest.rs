@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use jiff::{Timestamp, Unit};
+use jiff::Timestamp;
 use sigil_core::{AgentTool, NoteId, Paths};
 
 use crate::event::AgentEvent;
@@ -30,7 +30,8 @@ pub fn ingest(
     input: &[u8],
     now: Timestamp,
 ) -> Result<Outcome, String> {
-    let now = now.round(Unit::Second).unwrap_or(now);
+    // Whole seconds, like a note's `created`, which a ULID's milliseconds truncate.
+    let now = Timestamp::from_second(now.as_second()).unwrap_or(now);
     let event = AgentEvent::parse(tool, input, now).map_err(|dropped| dropped.to_string())?;
     let store = LiveStore::new(paths);
     let (mut live, note_due) = match store.get(tool, &event.session)? {
