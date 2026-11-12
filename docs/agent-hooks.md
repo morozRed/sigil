@@ -68,6 +68,6 @@ Codex fires `Interrupt` in both cases.
 
 ## The note
 
-Sigil writes the note once when the session starts, with one plain line at the top of the body, such as `claude-code session in rune (router)`. After that it changes only the `ended` line of the frontmatter and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your other edits, comments and formatting stay as you left them, the first line included. If you delete the markers, the next finished turn adds a new block at the end. If you move the note elsewhere under `notes/`, Sigil finds it by its id and updates it there.
+Sigil writes the note once when the session starts, with one plain line at the top of the body, such as `claude-code session in rune (router)`. After that it changes only the `ended` line of the frontmatter and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your edits outside the markers, comments and formatting included, stay as you left them, the first line too. Text you type between the markers is Sigil's, and the next finished turn replaces it. If you delete a marker, the next finished turn adds a new block at the end and leaves your text and the stray marker where they are. If you move the note elsewhere under `notes/`, Sigil finds it by its id and updates it there.
 
 `sigil sessions` warns on stderr about a live file it cannot read, and names the file. The session's next event replaces it, and keeps the note at the note's own path.
