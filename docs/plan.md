@@ -267,7 +267,7 @@ The window stays SG-01's `WindowOptions::launcher_panel()`. It is the only windo
 
 **Files.**
 
-- [ ] Create `crates/sigil/src/panel/{mod,state,view,keys,toast}.rs` and `crates/sigil/src/panel/state_tests.rs`.
+- [ ] Create `crates/sigil/src/panel/{mod,state,view,keys,toast,perf}.rs` and `crates/sigil/src/panel/{state,perf,motion}_tests.rs`. `perf.rs` holds the `SIGIL_PERF=1` JSONL writer, which never stops the panel: a failed open or write drops the metric with one stderr line.
 - [ ] Create the stubs `crates/sigil/src/panel/{opening,context,hint,below}.rs`, each with the signatures in Appendix E and bodies that return the settled pose, `None`, the plain `↵ save` hint and no rows.
 - [ ] Create `crates/sigil/tests/panel_tree.rs` and `crates/sigil/scripts/lanes/capture.json`.
 - [ ] Edit `crates/sigil/src/main.rs` to build the panel app.
