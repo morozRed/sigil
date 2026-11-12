@@ -3539,6 +3539,14 @@ dependencies = [
 [[package]]
 name = "sigil-agents"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sigil-core",
+ "tempfile",
+]
 
 [[package]]
 name = "sigil-core"

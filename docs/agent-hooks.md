@@ -1,0 +1,73 @@
+# Agent hooks
+
+Sigil tracks your Claude Code and Codex sessions through their hooks. Each hook pipes its event to `sigil ingest`, which keeps one live state file per session under `~/.sigil/state/agents/` and one `agent_session` note per session under `~/.sigil/notes/agents/YYYY/MM/<session>.md`. `sigil sessions` lists them:
+
+```text
+claude-code  running         rune   4m
+codex        waiting on you  sigil  12s
+```
+
+A session is `running` after you send a prompt, `waiting on you` while a permission dialog is open, and `done` when the turn stops or the session ends. When a turn finishes, Sigil copies the agent's last message from the transcript into the note. Agents do not report progress, so Sigil shows only the state and how long the session has been in it.
+
+## Before you start
+
+Nothing puts `sigil` on your `PATH` yet, so each hook calls it by absolute path. Replace `/ABSOLUTE/PATH/sigil` in the snippets below with the output of:
+
+```sh
+realpath target/release/sigil
+```
+
+`sigil ingest` prints nothing and always exits 0, within about 2 s at most. Claude Code reads an allow or deny answer from a `PermissionRequest` hook's output and treats exit code 2 as a denial, so Sigil never answers for you. Failures go to `~/.sigil/state/logs/ingest.log`.
+
+## Claude Code
+
+Merge this into the `hooks` of `~/.claude/settings.json`, or of a project's `.claude/settings.json` to track only that project:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest claude-code", "timeout": 5 }] }],
+    "PermissionRequest":  [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest claude-code", "timeout": 5 }] }],
+    "PostToolUse":        [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest claude-code", "timeout": 5 }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest claude-code", "timeout": 5 }] }],
+    "Stop":               [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest claude-code", "timeout": 5 }] }],
+    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest claude-code", "timeout": 5 }] }]
+  }
+}
+```
+
+`PostToolUse` fires on every tool call. When the session is already running, `sigil ingest` reads its live file and exits without writing.
+
+Leave out `Notification` and `SessionStart`. A permission `Notification` arrives 6 s after the dialog, and its idle type fires 60 s after a finished turn, which would show a done session as waiting. `SessionStart` fires at launch while the session sits idle.
+
+## Codex
+
+Put this in `~/.codex/hooks.json`. Codex needs hooks turned on in `~/.codex/config.toml` with `hooks = true` under `[features]`.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest codex", "timeout": 5 }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest codex", "timeout": 5 }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest codex", "timeout": 5 }] }],
+    "Interrupt":         [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest codex", "timeout": 3 }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest codex", "timeout": 5 }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "/ABSOLUTE/PATH/sigil ingest codex", "timeout": 3 }] }]
+  }
+}
+```
+
+Codex runs these hooks only after you review and trust them in `/hooks`. The trust is tied to each hook's hash, so after you edit a hook, trust it again. Codex clamps `Interrupt` and `SessionEnd` hook timeouts to 3 s. Leave Codex's `notify` setting alone, because it also fires for background turns while a dialog is open.
+
+## What Sigil cannot see
+
+- In Claude Code, a turn you interrupt with Esc fires no hook. The session reads `running` until its next event, or until 24 h without an event, when it reads `done` with reason `stale`. Any later event in that session brings it back.
+- In Claude Code, a permission you deny with Esc fires no hook. The session stays `waiting on you`, which matches the screen, since Claude waits for your next prompt.
+
+Codex fires `Interrupt` in both cases.
+
+## The note
+
+Sigil writes the note once when the session starts, with one plain line at the top of the body, such as `claude-code session in rune (router)`. After that it changes only the `ended` line of the frontmatter and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your edits outside the markers, comments and formatting included, stay as you left them, the first line too. Text you type between the markers is Sigil's, and the next finished turn replaces it. If you delete a marker, the next finished turn adds a new block at the end and leaves your text and the stray marker where they are. If you move the note elsewhere under `notes/`, Sigil finds it by its id and updates it there.
+
+`sigil sessions` warns on stderr about a live file it cannot read, and names the file. The session's next event replaces it, and keeps the note at the note's own path.
