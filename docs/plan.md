@@ -736,7 +736,7 @@ Native lanes send their first key 60 ms or more after the chord. Keys in the fir
 - [ ] Lane 2. Headless. Type each design sample line and snap the field row at `--scale 2`. Save `hints.png` as a strip. Pass when the hints read `↵ save as done #router`, `↵ save`, `↵ save as todo #perf` and `↵ save as question #hooks`, right-aligned in `#5f5f5f` with the parts in `#8e8e8e`.
 - [ ] Lane 3. Native. Capture over Safari. Save `safari.png`. Pass when the bundle id is `com.apple.Safari`.
 - [ ] Lane 4. Native. Capture over a full-screen app on its own Space. Save `fullscreen.png`. Pass when the context names that app.
-- [ ] Lane 5. Native. Summon over TextEdit, type a draft, Esc, switch to Finder with `osascript -e 'tell application "Finder" to activate'`, re-summon and submit. Save `switch.png`. Pass when the context names Finder, the app in front at the last summon.
+- [ ] Lane 5. Native. Summon over TextEdit, type a draft, Esc, switch to Finder with `open -a Finder` (no AppleScript to Finder, which raises an Automation prompt), re-summon and submit. Save `switch.png`. Pass when the context names Finder, the app in front at the last summon.
 - [ ] Lane 6. Native. Capture over Sigil's own panel re-summoned twice. Save `self.png`. Pass when the context never names Sigil.
 - [ ] Lane 7. CLI. Edit `config.yaml` to add a tag rule `rune` for `#rune`, then capture `rune docs need a pass`. Save `custom-tag.txt`. Pass when the hint and the note both carry `#rune`.
 - [ ] Lane 8. Headless. Type `fixed`, then delete it character by character. Save `hint-live.png` with `--frames`. Pass when the hint changes on the same frame as the text and ends at `↵ save`.
