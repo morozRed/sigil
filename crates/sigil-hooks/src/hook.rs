@@ -255,7 +255,8 @@ impl Hooks {
             if name.starts_with('.') {
                 continue;
             }
-            match path.extension().and_then(|e| e.to_str()) {
+            let extension = path.extension().and_then(|e| e.to_str());
+            match extension.map(str::to_ascii_lowercase).as_deref() {
                 Some("yaml") => {}
                 Some("yml") => {
                     let stem = path.file_stem().unwrap_or_default().to_string_lossy();

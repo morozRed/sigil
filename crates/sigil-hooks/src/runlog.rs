@@ -201,8 +201,9 @@ pub enum Claim {
 }
 
 /// The run records under `state/runs/`, one file per run and one folder per hook, so a launchd
-/// tick, a catch-up and a manual fire never write the same file. Beside each folder,
-/// `<hook>.latest` names the newest record, so reading it costs the same at any log size.
+/// tick, a catch-up and a manual fire never write the same file. Inside each folder, writers take
+/// `.lock`, and `.latest` names the newest record, so reading it costs the same at any log size.
+/// A hook id never starts with a dot, so neither file can be another hook's folder.
 #[derive(Clone, Debug)]
 pub struct RunLog {
     runs: PathBuf,
@@ -265,13 +266,15 @@ impl RunLog {
     }
 
     /// The newest record by start that is not a `skipped_duplicate`, read through the hook's
-    /// `latest` file. Only when that file is missing or names no readable record does this read
-    /// the whole log.
+    /// `.latest` file. Only when that file is missing or names a run its record file does not
+    /// hold does this read the whole log.
     pub fn latest(&self, hook: &HookId) -> Option<RunRecord> {
-        self.pointed(hook).or_else(|| {
-            let mut records = self.records(hook).records.into_iter().rev();
-            records.find(|record| record.outcome != RunOutcome::SkippedDuplicate)
-        })
+        self.pointed(hook).or_else(|| self.newest(hook))
+    }
+
+    fn newest(&self, hook: &HookId) -> Option<RunRecord> {
+        let mut records = self.records(hook).records.into_iter().rev();
+        records.find(|record| record.outcome != RunOutcome::SkippedDuplicate)
     }
 
     pub fn records(&self, hook: &HookId) -> Records {
@@ -323,49 +326,56 @@ impl RunLog {
     }
 
     fn latest_file(&self, hook: &HookId) -> PathBuf {
-        self.runs.join(format!("{hook}.latest"))
+        self.dir(hook).join(".latest")
     }
 
+    /// `.latest` holds `<key> <run>`, and is trusted only while `<key>.json` holds that run.
     fn pointed(&self, hook: &HookId) -> Option<RunRecord> {
-        let key = std::fs::read_to_string(self.latest_file(hook)).ok()?;
-        let key = key.trim();
+        let text = std::fs::read_to_string(self.latest_file(hook)).ok()?;
+        let (key, run) = text.trim_end().split_once(' ')?;
         let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         if key.is_empty() || !key.bytes().all(plain) {
             return None;
         }
-        read(&self.dir(hook).join(format!("{key}.json"))).ok()
+        let run: RunId = run.parse().ok()?;
+        let record = read(&self.dir(hook).join(format!("{key}.json"))).ok()?;
+        (record.run == run).then_some(record)
     }
 
-    /// Takes the hook's lock as `_held`, because moving `latest` reads it before replacing it.
+    /// Takes the hook's lock as `_held`, because moving `.latest` reads it before replacing it.
+    /// `.latest` moves before the record lands, so a crash between the two leaves it naming a run
+    /// that its file does not hold, and `latest` reads the log. An untrusted `.latest` is
+    /// replaced by the newer of this record and the log's newest.
     fn write(&self, record: &RunRecord, _held: &File) -> Result<()> {
-        let dir = self.dir(&record.hook);
-        create_dir_durable(&dir)?;
-        let key = record.key();
+        if record.outcome != RunOutcome::SkippedDuplicate {
+            let pointed = self.pointed(&record.hook);
+            let known = pointed.clone().or_else(|| self.newest(&record.hook));
+            let newest = match &known {
+                Some(known) if (known.started, known.run) > (record.started, record.run) => known,
+                _ => record,
+            };
+            if pointed.is_none_or(|pointed| pointed.run != newest.run) {
+                let pointer = format!("{} {}\n", newest.key(), newest.run);
+                write_atomic(
+                    &self.latest_file(&record.hook),
+                    pointer.as_bytes(),
+                    Mode::Replace,
+                )?;
+            }
+        }
         let mut json = serde_json::to_vec_pretty(record).expect("plain data");
         json.push(b'\n');
-        write_atomic(&dir.join(format!("{key}.json")), &json, Mode::Replace)?;
-        if record.outcome == RunOutcome::SkippedDuplicate {
-            return Ok(());
-        }
-        let newer = match self.pointed(&record.hook) {
-            Some(latest) if latest.run == record.run => false,
-            Some(latest) => (latest.started, latest.run) < (record.started, record.run),
-            None => true,
-        };
-        match newer {
-            true => write_atomic(
-                &self.latest_file(&record.hook),
-                key.as_bytes(),
-                Mode::Replace,
-            ),
-            false => Ok(()),
-        }
+        let path = self
+            .dir(&record.hook)
+            .join(format!("{}.json", record.key()));
+        write_atomic(&path, &json, Mode::Replace)
     }
 
     /// Held until the returned file drops. The kernel releases it when the process dies.
     fn lock(&self, hook: &HookId) -> Result<File> {
-        create_dir_durable(&self.runs)?;
-        let path = self.runs.join(format!("{hook}.lock"));
+        let dir = self.dir(hook);
+        create_dir_durable(&dir)?;
+        let path = dir.join(".lock");
         let file = File::options()
             .create(true)
             .truncate(false)

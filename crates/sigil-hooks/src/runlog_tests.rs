@@ -32,11 +32,11 @@ fn now() -> Timestamp {
 }
 
 fn latest_file(dir: &Path, hook: &str) -> PathBuf {
-    dir.join("state/runs").join(format!("{hook}.latest"))
+    dir.join("state/runs").join(hook).join(".latest")
 }
 
 fn dangling_pointer() -> String {
-    RunId::generate().to_string()
+    format!("{} {}", RunId::generate(), RunId::generate())
 }
 
 fn newest_by_scan(log: &RunLog, hook: &HookId) -> Option<RunRecord> {
@@ -309,7 +309,11 @@ fn older_run_finishes_after_damage(pointer: &str) {
     log.finish(&newer).unwrap();
 
     std::fs::write(latest_file(home.path(), "brief"), pointer).unwrap();
-    assert_eq!(log.latest(&hook).as_ref(), Some(&newer), "falls back to the log");
+    assert_eq!(
+        log.latest(&hook).as_ref(),
+        Some(&newer),
+        "falls back to the log"
+    );
     older.outcome = RunOutcome::Ok;
     log.finish(&older).unwrap();
     assert_eq!(
@@ -327,6 +331,28 @@ fn damaged_pointer_is_not_pinned_to_an_older_run() {
 #[test]
 fn dangling_pointer_is_not_pinned_to_an_older_run() {
     older_run_finishes_after_damage(&dangling_pointer());
+}
+
+#[test]
+fn pointer_to_a_slot_its_run_has_not_reached_is_not_trusted() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let hook = key().hook;
+    let Claim::Claimed(slot_run) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
+        panic!("the slot is free");
+    };
+    let mut manual = log.start_manual(&hook, now()).unwrap();
+    manual.outcome = RunOutcome::Ok;
+    log.finish(&manual).unwrap();
+
+    let reclaimer = RunId::generate();
+    let pointer = format!("{} {reclaimer}", slot_run.key());
+    std::fs::write(latest_file(home.path(), "brief"), pointer).unwrap();
+    assert_eq!(
+        log.latest(&hook),
+        Some(manual),
+        "the slot's file still holds the older run, so the log is read"
+    );
 }
 
 #[test]
