@@ -99,3 +99,15 @@ fn yml_file_is_an_error_naming_the_file() {
     assert!(error.contains("brief.yml"), "names the file: {error}");
     assert!(error.contains("rename it to brief.yaml"), "{error}");
 }
+
+#[test]
+fn extension_matches_in_any_case() {
+    let dir = hooks_dir(&[("loud.YAML", FIXTURE), ("short.YML", FIXTURE)]);
+    let loaded = Hooks::load(dir.path());
+    let ids: Vec<&str> = loaded.hooks.iter().map(|hook| hook.id.as_str()).collect();
+    assert_eq!(ids, ["loud"]);
+    let error = loaded.error_for("short").expect("short.YML is reported");
+    let error = error.to_string();
+    assert!(error.contains("short.YML"), "names the file: {error}");
+    assert!(error.contains("rename it to short.yaml"), "{error}");
+}

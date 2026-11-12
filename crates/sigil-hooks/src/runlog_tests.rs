@@ -1,4 +1,6 @@
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
+use std::time::Instant;
 
 use sigil_core::Config;
 
@@ -27,6 +29,19 @@ fn record_files(dir: &Path, hook: &str) -> Vec<String> {
 
 fn now() -> Timestamp {
     Timestamp::now()
+}
+
+fn latest_file(dir: &Path, hook: &str) -> PathBuf {
+    dir.join("state/runs").join(format!("{hook}.latest"))
+}
+
+fn dangling_pointer() -> String {
+    RunId::generate().to_string()
+}
+
+fn newest_by_scan(log: &RunLog, hook: &HookId) -> Option<RunRecord> {
+    let mut records = log.records(hook).records.into_iter().rev();
+    records.find(|record| record.outcome != RunOutcome::SkippedDuplicate)
 }
 
 #[test]
@@ -222,12 +237,124 @@ fn latest_is_newest_by_started() {
         "the run that started last, not the one written last"
     );
 
-    std::fs::remove_file(home.path().join("state/runs/brief.latest")).unwrap();
+    std::fs::remove_file(latest_file(home.path(), "brief")).unwrap();
     assert_eq!(
         log.latest(&hook),
         Some(manual),
         "without the latest file, the log is read"
     );
+}
+
+const CHILD_HOME: &str = "SIGIL_RUNLOG_TEST_CHILD_HOME";
+
+#[test]
+#[ignore = "the child process that kill_mid_write_leaves_latest_newest kills"]
+fn manual_starts_until_killed() {
+    let Some(home) = std::env::var_os(CHILD_HOME) else {
+        return;
+    };
+    let log = log_in(Path::new(&home));
+    for _ in 0..1_000 {
+        log.start_manual(&key().hook, now()).unwrap();
+    }
+}
+
+#[test]
+fn kill_mid_write_leaves_latest_newest() {
+    let tries = 20;
+    let hook = key().hook;
+    let mut behind = Vec::new();
+    for i in 0..tries {
+        let home = tempfile::tempdir().unwrap();
+        let log = log_in(home.path());
+        log.start_manual(&hook, now()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runlog::tests::manual_starts_until_killed"])
+            .args(["--ignored", "--quiet"])
+            .env(CHILD_HOME, home.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while record_files(home.path(), "brief").len() < 2 + i % 3 {
+            if Instant::now() > deadline || child.try_wait().unwrap().is_some() {
+                let _ = child.kill();
+                panic!("the child wrote no second record");
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        if log.latest(&hook) != newest_by_scan(&log, &hook) {
+            behind.push(i);
+        }
+    }
+    assert!(
+        behind.is_empty(),
+        "{} of {tries} SIGKILLs left latest naming an older record, tries {behind:?}",
+        behind.len()
+    );
+}
+
+fn older_run_finishes_after_damage(pointer: &str) {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let hook = key().hook;
+    let ten: Timestamp = "2026-11-09T10:00:00Z".parse().unwrap();
+    let mut older = log.start_manual(&hook, ten).unwrap();
+    let mut newer = log
+        .start_manual(&hook, ten + jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    newer.outcome = RunOutcome::Ok;
+    log.finish(&newer).unwrap();
+
+    std::fs::write(latest_file(home.path(), "brief"), pointer).unwrap();
+    assert_eq!(log.latest(&hook).as_ref(), Some(&newer), "falls back to the log");
+    older.outcome = RunOutcome::Ok;
+    log.finish(&older).unwrap();
+    assert_eq!(
+        log.latest(&hook),
+        Some(newer),
+        "finishing the older run does not make it the latest"
+    );
+}
+
+#[test]
+fn damaged_pointer_is_not_pinned_to_an_older_run() {
+    older_run_finishes_after_damage("../../etc/x\0garbage");
+}
+
+#[test]
+fn dangling_pointer_is_not_pinned_to_an_older_run() {
+    older_run_finishes_after_damage(&dangling_pointer());
+}
+
+#[test]
+fn hook_ids_ending_in_latest_or_lock_keep_their_own_runs() {
+    for order in [
+        ["foo", "foo.latest", "foo.lock"],
+        ["foo.latest", "foo.lock", "foo"],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let log = log_in(home.path());
+        let mut runs = Vec::new();
+        for id in order {
+            let hook: HookId = id.parse().unwrap();
+            let mut run = log
+                .start_manual(&hook, now())
+                .unwrap_or_else(|e| panic!("{order:?}: hook {id} starts: {e}"));
+            run.outcome = RunOutcome::Ok;
+            log.finish(&run)
+                .unwrap_or_else(|e| panic!("{order:?}: hook {id} finishes: {e}"));
+            runs.push(run);
+        }
+        for run in runs {
+            assert_eq!(log.records(&run.hook).records, [run.clone()], "{order:?}");
+            assert_eq!(log.latest(&run.hook), Some(run), "{order:?}");
+        }
+        let ids: Vec<String> = log.hooks().iter().map(ToString::to_string).collect();
+        assert_eq!(ids, ["foo", "foo.latest", "foo.lock"], "{order:?}");
+    }
 }
 
 #[test]
