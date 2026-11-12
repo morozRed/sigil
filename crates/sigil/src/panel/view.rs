@@ -6,8 +6,8 @@ use sigil::ui::tokens::{
     CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, WIDTH,
 };
 
-/// The design's `.r-input` right padding.
-const FIELD_RIGHT_INSET: f32 = 20.0;
+/// The design's `.r-input` padding, kept on the right and, with no badge, on the left.
+const FIELD_PAD: f32 = 20.0;
 
 pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (panel, now) = (&s.panel, s.frame_now);
@@ -29,14 +29,12 @@ fn plate(field_row: El, below: Option<El>) -> El {
 }
 
 fn field_row(badge: Option<El>, field: El, tail: El) -> El {
-    row()
-        .key("field-row")
-        .h(FIELD_ROW)
-        .pr(FIELD_RIGHT_INSET)
-        .center_y()
-        .child(el().key("inset").w(FIELD_INSET).h_full().children(badge))
-        .child(field)
-        .child(tail.ml(FIELD_GAP))
+    let row = row().key("field-row").h(FIELD_ROW).pr(FIELD_PAD).center_y();
+    let row = match badge {
+        Some(badge) => row.child(el().key("inset").w(FIELD_INSET).h_full().child(badge)),
+        None => row.pl(FIELD_PAD),
+    };
+    row.child(field).child(tail.ml(FIELD_GAP))
 }
 
 fn field(s: &Host) -> El {

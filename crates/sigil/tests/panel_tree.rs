@@ -100,6 +100,37 @@ fn typing_enter_and_the_toast_show_in_the_field_row() {
     assert_eq!(text_of(&gone, "hint").as_deref(), Some("↵ save"));
 }
 
+fn rect_of(tree: &Value, key: &str) -> Vec<f64> {
+    let element = tree["elements"]
+        .as_array()
+        .expect("elements")
+        .iter()
+        .find(|e| e["key"] == key)
+        .unwrap_or_else(|| panic!("{key} is in the tree"));
+    serde_json::from_value(element["rect"].clone()).expect("rect")
+}
+
+#[test]
+fn the_field_starts_20_pt_inside_the_plate_while_there_is_no_badge() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/capture.json");
+    let dir = scratch("panel-tree-gap");
+    let typed = tree(&script, &dir.join("home"), "typed", &dir.join("typed.json"));
+    let (plate, field) = (rect_of(&typed, "plate"), rect_of(&typed, "field"));
+    assert_eq!(
+        field[0] - plate[0],
+        20.0,
+        "plate {plate:?}, field {field:?}"
+    );
+    assert!(
+        typed["elements"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .all(|e| e["key"] != "inset"),
+        "no slot is reserved for a badge that is None"
+    );
+}
+
 #[test]
 fn the_first_summon_shows_the_saved_draft() {
     let dir = scratch("panel-tree-draft");
