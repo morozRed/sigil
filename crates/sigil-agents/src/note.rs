@@ -185,10 +185,7 @@ fn block(tool: AgentTool, transcript: Option<&Path>, tail: Tail) -> Option<Strin
 }
 
 fn set_block(text: &str, block: &str) -> String {
-    let span = line_at(text, OPEN, 0)
-        .and_then(|open| Some((open, line_at(text, CLOSE, open)?)))
-        .map(|(open, close)| (open, close + CLOSE.len()));
-    match span {
+    match managed_span(text) {
         Some((open, end)) => {
             let after = text[end..].strip_prefix('\n').unwrap_or(&text[end..]);
             format!("{}{block}{after}", &text[..open])
@@ -199,13 +196,18 @@ fn set_block(text: &str, block: &str) -> String {
     }
 }
 
-fn line_at(text: &str, line: &str, from: usize) -> Option<usize> {
-    let mut at = from;
-    for candidate in text[from..].split_inclusive('\n') {
-        if candidate.trim_end_matches(['\n', '\r']) == line {
-            return Some(at);
+/// The first opening marker that a closing marker follows with no other opening marker between them.
+/// An opening marker left without its closing one is user territory, so it never anchors a span.
+fn managed_span(text: &str) -> Option<(usize, usize)> {
+    let mut open = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        match line.trim_end_matches(['\n', '\r']) {
+            OPEN => open = Some(at),
+            CLOSE if open.is_some() => return Some((open?, at + CLOSE.len())),
+            _ => {}
         }
-        at += candidate.len();
+        at += line.len();
     }
     None
 }

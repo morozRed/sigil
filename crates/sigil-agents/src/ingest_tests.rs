@@ -95,6 +95,39 @@ fn a_done_update_keeps_the_users_edits() {
 }
 
 #[test]
+fn a_deleted_closing_marker_never_costs_the_user_their_text() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let transcript = project.path().join("t.jsonl");
+    let feed = |name: &str, at| {
+        let input = hook(name, project.path(), &transcript);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    std::fs::write(&transcript, reply("first answer")).expect("writes");
+    let live = written(feed("Stop", t(0)));
+    let path = note::path(&home.paths.notes, &live);
+    let note_text = std::fs::read_to_string(&path).expect("the note exists");
+
+    let damaged = note_text.replace("<!-- /sigil:last-message -->\n", "") + "USER TAIL\n";
+    std::fs::write(&path, damaged).expect("the user deletes the closing marker");
+
+    for (answer, at) in [("second answer", 1), ("third answer", 3)] {
+        std::fs::write(&transcript, reply(answer)).expect("writes");
+        written(feed("UserPromptSubmit", t(at)));
+        written(feed("Stop", t(at + 1)));
+        let text = std::fs::read_to_string(&path).expect("still there");
+        assert!(text.contains("USER TAIL\n"), "after {answer}: {text}");
+        assert!(text.contains("> first answer\n"), "after {answer}: {text}");
+        assert!(
+            text.ends_with(&format!(
+                "<!-- sigil:last-message -->\nLast message from Claude Code, copied from its transcript:\n\n> {answer}\n<!-- /sigil:last-message -->\n"
+            )),
+            "after {answer}: {text}"
+        );
+    }
+}
+
+#[test]
 fn branch_comes_from_git_and_a_plain_folder_has_none() {
     let repo = tempfile::tempdir().expect("tempdir");
     let init = Command::new("git")
