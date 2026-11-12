@@ -1,3 +1,4 @@
+use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Barrier;
@@ -354,4 +355,85 @@ fn a_new_file_waits_out_another_process_lock() {
         opener.join().unwrap()
     });
     assert_eq!(opened.unwrap().unwrap().added, 1);
+}
+
+fn page_size(paths: &Paths) -> u32 {
+    let conn = rusqlite::Connection::open(Index::file(paths)).unwrap();
+    conn.pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap()
+}
+
+fn assert_searchable_after_rebuild(paths: &Paths, word: &str, note: &PathBuf) {
+    let query = Query {
+        terms: word.into(),
+        tags: Vec::new(),
+        limit: 50,
+    };
+    let fresh = Index::open_or_rebuild(paths, |index| index.search(&query)).unwrap();
+    assert_eq!(
+        fresh.value.into_iter().map(|h| h.path).collect::<Vec<_>>(),
+        std::slice::from_ref(note)
+    );
+    drop(fresh.index);
+    drop(Index::rebuild(paths).unwrap());
+    let index = Index::open(paths).unwrap();
+    assert_eq!(search(&index, word), std::slice::from_ref(note));
+}
+
+#[test]
+fn a_header_with_another_page_size_is_rebuilt() {
+    let (_dir, paths) = home();
+    let note = add(&paths, "pagesize header survives");
+    drop(reconciled(&paths));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(Index::file(&paths))
+        .unwrap();
+    file.seek(SeekFrom::Start(16)).unwrap();
+    file.write_all(&[0x20, 0x00]).unwrap();
+    drop(file);
+
+    assert_searchable_after_rebuild(&paths, "pagesize", &note);
+}
+
+#[test]
+fn a_file_with_another_page_size_is_rebuilt_and_keeps_its_page_size() {
+    let (_dir, paths) = home();
+    let note = add(&paths, "foreign pages survive");
+    let conn = rusqlite::Connection::open(Index::file(&paths)).unwrap();
+    conn.pragma_update(None, "page_size", 8192).unwrap();
+    conn.pragma_update(None, "journal_mode", "wal").unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    conn.execute_batch("CREATE TABLE other (x)").unwrap();
+    drop(conn);
+    assert_eq!(page_size(&paths), 8192);
+
+    assert_searchable_after_rebuild(&paths, "foreign", &note);
+    assert_eq!(page_size(&paths), 8192);
+}
+
+#[test]
+fn the_wal_shrinks_after_a_rebuild_beside_an_open_reader() {
+    let (_dir, paths) = home();
+    for i in 0..1500 {
+        add(
+            &paths,
+            &format!("wal size note {i} {}", "padding words ".repeat(120)),
+        );
+    }
+    drop(reconciled(&paths));
+    let reader = Index::open(&paths).unwrap();
+    drop(Index::rebuild(&paths).unwrap());
+    let wal = Index::file(&paths).with_extension("sqlite-wal");
+    let after_rebuild = std::fs::metadata(&wal).unwrap().len();
+    assert!(after_rebuild > 2 << 20, "{after_rebuild} bytes");
+
+    let mut index = Index::open(&paths).unwrap();
+    add(&paths, "wal size one more write");
+    index.reconcile().unwrap();
+    add(&paths, "wal size second write");
+    index.reconcile().unwrap();
+    let after_write = std::fs::metadata(&wal).unwrap().len();
+    assert!(after_write <= 1 << 20, "{after_write} bytes");
+    drop(reader);
 }

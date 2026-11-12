@@ -38,6 +38,10 @@ const TABLES: &str = "
 /// on a loaded Mac. A reconcile that waits longer searches the index as it stands.
 const BUSY_WAIT: Duration = Duration::from_secs(30);
 
+/// A rebuild leaves a WAL as big as the index while a reader holds the file open. After the
+/// next checkpoint the WAL restarts and SQLite cuts it down to this size.
+const WAL_SIZE_LIMIT: i64 = 1 << 20;
+
 #[derive(Debug)]
 pub enum Error {
     Io {
@@ -237,15 +241,26 @@ impl Index {
     /// Reads every note into a private temporary database, then copies it over the live
     /// file with SQLite's backup API, which writes every page in one transaction through
     /// the file's own WAL. It never parses the old pages, so damage below the header does
-    /// not stop it.
+    /// not stop it. The private database takes the live file's page size, because the
+    /// backup refuses to write pages of another size into a WAL file.
     fn refill(mut live: Connection, paths: &Paths) -> Result<(Index, ReconcileReport)> {
         let file = Index::file(paths);
         let db = |e| Error::db(&file)(e);
-        let mut fresh = Index::new(Connection::open("").map_err(db)?, paths);
+        let size = match page_size(&live) {
+            Ok(size) => size,
+            Err(e) if is_damage(&e) => {
+                reset(&live).map_err(db)?;
+                page_size(&live).map_err(db)?
+            }
+            Err(e) => return Err(db(e)),
+        };
+        let private = Connection::open("").map_err(db)?;
+        private.pragma_update(None, "page_size", size).map_err(db)?;
+        let mut fresh = Index::new(private, paths);
         create(&mut fresh.conn).map_err(db)?;
         let report = fresh.reconcile()?;
         if let Err(e) = copy(&fresh.conn, &mut live) {
-            if !is_corrupt(&e) {
+            if !is_damage(&e) {
                 return Err(db(e));
             }
             reset(&live).map_err(db)?;
@@ -312,6 +327,7 @@ fn connect(file: &Path) -> Result<(Connection, Found)> {
 fn setup(conn: &mut Connection) -> rusqlite::Result<u32> {
     wal(conn)?;
     conn.pragma_update(None, "synchronous", "normal")?;
+    conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
     match version(conn)? {
         0 => match create(conn) {
             // A process that waited out another one's write still finds the tables it created.
@@ -351,6 +367,10 @@ fn create(conn: &mut Connection) -> rusqlite::Result<u32> {
     Ok(found)
 }
 
+fn page_size(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.pragma_query_value(None, "page_size", |row| row.get(0))
+}
+
 fn version(conn: &Connection) -> rusqlite::Result<u32> {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
 }
@@ -378,6 +398,11 @@ fn reset(conn: &Connection) -> rusqlite::Result<()> {
 /// Another process held the write lock for all of `BUSY_WAIT`.
 pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
     error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+}
+
+/// A header or page SQLite cannot use, or a page size the backup cannot write into the file.
+fn is_damage(error: &rusqlite::Error) -> bool {
+    is_corrupt(error) || error.sqlite_error_code() == Some(ErrorCode::ReadOnly)
 }
 
 fn is_corrupt(error: &rusqlite::Error) -> bool {
