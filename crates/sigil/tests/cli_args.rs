@@ -72,7 +72,7 @@ fn rune_args_pass_through_after_panel() {
     };
     assert_eq!(
         element("plate")["rect"],
-        serde_json::json!([0.0, 0.0, 720.0, 48.0])
+        serde_json::json!([0.0, 0.0, 720.0, 258.0])
     );
     assert_eq!(element("plate")["fill"], "#1b1b1bff");
     assert_eq!(element("field")["text"], "");

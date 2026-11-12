@@ -261,7 +261,7 @@ fn seed_today(home: &Path, count: usize) {
     }
 }
 
-fn elements<'a>(tree: &'a Value) -> &'a Vec<Value> {
+fn elements(tree: &Value) -> &Vec<Value> {
     tree["elements"].as_array().expect("elements")
 }
 
