@@ -14,7 +14,8 @@ pub struct Ask {
     /// The question. Several arguments join with spaces.
     #[arg(required = true)]
     prompt: Vec<String>,
-    /// The agent's id in config.yaml. Optional when config.yaml lists only one.
+    /// The agent's id in config.yaml. Optional when config.yaml lists only one. `claude` runs
+    /// the Claude Code adapter through npx when config.yaml has no `claude` entry.
     #[arg(long)]
     agent: Option<AgentId>,
     /// Attach a note, by id or path, for the agent to read.

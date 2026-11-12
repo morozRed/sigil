@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use sigil_core::config::{AgentProfile, EnvValue, PermissionPolicy, SecretRef};
 use sigil_core::{AgentId, Config};
@@ -31,6 +32,19 @@ impl std::fmt::Debug for Launch {
     }
 }
 
+/// Used for `--agent claude` when config.yaml has no `claude` entry. The pin is the adapter
+/// version spike A3 checked.
+static CLAUDE: LazyLock<AgentProfile> = LazyLock::new(|| AgentProfile {
+    id: "claude".parse().expect("claude is a valid agent id"),
+    command: "npx".into(),
+    args: vec![
+        "--yes".into(),
+        "@agentclientprotocol/claude-agent-acp@0.106.0".into(),
+    ],
+    env: BTreeMap::new(),
+    policy: PermissionPolicy::default(),
+});
+
 /// The named profile, or the only one when none is named.
 pub fn find<'a>(config: &'a Config, id: Option<&AgentId>) -> Result<&'a AgentProfile, Error> {
     let known = || config.agents.iter().map(|a| a.id.clone()).collect();
@@ -39,6 +53,7 @@ pub fn find<'a>(config: &'a Config, id: Option<&AgentId>) -> Result<&'a AgentPro
             .agents
             .iter()
             .find(|a| &a.id == id)
+            .or_else(|| (*id == CLAUDE.id).then_some(&*CLAUDE))
             .ok_or_else(|| Error::UnknownAgent {
                 id: id.clone(),
                 known: known(),

@@ -88,3 +88,27 @@ fn find_picks_the_named_or_the_only_agent() {
     let error = find(&config, Some(&three)).unwrap_err();
     assert!(error.to_string().contains("one, two"), "{error}");
 }
+
+#[test]
+fn claude_runs_the_pinned_adapter_unless_config_names_its_own() {
+    let claude = "claude".parse().unwrap();
+    let empty = Config::default();
+    let builtin = find(&empty, Some(&claude)).unwrap();
+    assert_eq!(builtin.command, PathBuf::from("npx"));
+    assert_eq!(
+        builtin.args,
+        ["--yes", "@agentclientprotocol/claude-agent-acp@0.106.0"]
+    );
+    assert_eq!(builtin.policy, PermissionPolicy::NotesAndCwd);
+
+    let config = Config {
+        agents: vec![profile("claude", "/opt/claude-acp")],
+        ..Config::default()
+    };
+    let configured = find(&config, Some(&claude)).unwrap();
+    assert_eq!(configured.command, PathBuf::from("/opt/claude-acp"));
+    assert!(matches!(
+        find(&empty, None),
+        Err(Error::NoAgentChosen { .. })
+    ));
+}
