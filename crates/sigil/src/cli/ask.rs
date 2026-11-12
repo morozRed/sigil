@@ -40,41 +40,62 @@ impl Ask {
     fn ask(self) -> Result<ExitCode, Box<dyn Error>> {
         let paths = Paths::resolve()?;
         paths.ensure()?;
+        self.ask_in(&paths)
+    }
+
+    fn ask_in(self, paths: &Paths) -> Result<ExitCode, Box<dyn Error>> {
         let config = Config::load(&paths.config_file())?;
-        let launch = sigil_acp::launch(sigil_acp::find(&config, self.agent.as_ref())?)?;
-        let attach = match &self.note {
-            Some(note) => Some(attachment(&Store::new(paths.clone()), note)?),
-            None => None,
-        };
+        let profile = sigil_acp::find(&config, self.agent.as_ref())?;
         let cwd = match self.cwd {
             Some(cwd) => cwd,
             None => std::env::current_dir()?,
         };
-        let ask = sigil_acp::Ask {
-            prompt: self.prompt.join(" "),
-            cwd,
-            attach,
-        };
-        let finished = sigil_acp::ask(&paths, &launch, ask, stream, sigil_acp::ctrl_c())?;
+        let mut ask = sigil_acp::Ask::new(self.prompt.join(" "), &cwd)?;
+        if let Some(note) = &self.note {
+            ask = ask.attach(attachment(&Store::new(paths.clone()), note)?)?;
+        }
+        if let Some(warning) = home_warning(ask.cwd(), std::env::home_dir().as_deref()) {
+            say(&warning);
+        }
+        let launch = sigil_acp::launch(profile)?;
+        let finished = sigil_acp::ask(paths, &launch, ask, stream, sigil_acp::interrupted())?;
 
         let session = &finished.session;
         if !session.reply.is_empty() && !session.reply.ends_with('\n') {
             println!();
         }
-        let shown = finished.path.strip_prefix(&paths.home).unwrap_or(&finished.path);
         let (code, said) = match &session.outcome {
             Some(Outcome::Stopped(StopReason::Cancelled)) => (ExitCode::from(130), "cancelled"),
             Some(Outcome::Stopped(StopReason::Refusal)) => (ExitCode::FAILURE, "refused"),
             Some(Outcome::Stopped(_)) => (ExitCode::SUCCESS, "saved"),
             Some(Outcome::Failed(error)) => {
-                eprintln!("sigil ask: {error}");
+                say(error);
                 (ExitCode::FAILURE, "partial transcript")
             }
             None => (ExitCode::FAILURE, "unfinished"),
         };
-        eprintln!("sigil ask: {said}, {}", shown.display());
+        if let Some(path) = &finished.path {
+            say(&format!("{said}, {}", path.strip_prefix(&paths.home).unwrap_or(path).display()));
+        }
         Ok(code)
     }
+}
+
+/// The agent may read anything under its cwd over ACP, and the home folder holds keys and
+/// tokens.
+fn home_warning(cwd: &Path, home: Option<&Path>) -> Option<String> {
+    let home = home?.canonicalize().ok()?;
+    (cwd == home).then(|| {
+        "warning: the cwd is your home folder, so the agent may read any file in it; pass --cwd \
+         to narrow it"
+            .to_owned()
+    })
+}
+
+/// Never panics, unlike `eprintln!`, because the terminal may be gone after a SIGHUP and Sigil
+/// still has an agent to stop and a transcript to save.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stderr(), "sigil ask: {line}");
 }
 
 fn stream(event: Event) {
@@ -83,7 +104,7 @@ fn stream(event: Event) {
             let mut out = std::io::stdout().lock();
             let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
         }
-        Event::Activity(entry) => eprintln!("sigil ask: {}", sigil_acp::session::describe(entry)),
+        Event::Activity(entry) => say(&sigil_acp::session::describe(entry)),
     }
 }
 
@@ -104,5 +125,64 @@ fn locate(path: &Path, home: &Path) -> PathBuf {
         home.join(path)
     } else {
         path.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use sigil_core::{Config, Paths};
+
+    use super::{Ask, home_warning};
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sigil-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_bad_note_or_cwd_fails_before_the_keychain_is_read() {
+        let dir = temp("ask-order");
+        let paths = Paths::new(dir.clone(), &Config::default());
+        paths.ensure().unwrap();
+        let service = format!("sigil-test-absent-{}", std::process::id());
+        let config = format!(
+            "agents:\n  - id: vault\n    command: /bin/sh\n    env:\n      TOKEN: {{ keychain: \
+             {{ service: {service}, account: nobody }} }}\n"
+        );
+        std::fs::write(paths.config_file(), config).unwrap();
+        let ask = |note: Option<&str>, cwd: &Path| Ask {
+            prompt: vec!["ping".into()],
+            agent: Some("vault".parse().unwrap()),
+            note: note.map(str::to_owned),
+            cwd: Some(cwd.to_owned()),
+        };
+
+        let said = ask(Some("missing-note.md"), &dir)
+            .ask_in(&paths)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("missing-note.md"), "{said}");
+        let said = ask(None, &dir.join("no-such-dir"))
+            .ask_in(&paths)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("no-such-dir"), "{said}");
+        let said = ask(None, &dir).ask_in(&paths).unwrap_err().to_string();
+        assert!(said.contains("Keychain"), "{said}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn asking_from_the_home_folder_warns() {
+        let home = Path::new("/tmp").canonicalize().unwrap();
+
+        assert!(home_warning(&home, Some(&home)).is_some());
+        assert!(home_warning(&home, Some(Path::new("/tmp"))).is_some());
+        assert_eq!(home_warning(Path::new("/"), Some(&home)), None);
+        assert_eq!(home_warning(&home, None), None);
     }
 }

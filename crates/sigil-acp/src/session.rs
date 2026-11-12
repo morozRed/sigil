@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde_yaml_ng::{Mapping, Value};
@@ -11,23 +11,37 @@ use crate::policy::Verdict;
 
 /// The ACP stop reasons, kept apart from the wire type so the crate's public surface does not
 /// change when the protocol crate does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StopReason {
     EndTurn,
     MaxTokens,
     MaxTurnRequests,
     Refusal,
     Cancelled,
+    /// A stop reason ACP v1 does not define, kept as the agent sent it.
+    Unknown(String),
 }
 
 impl StopReason {
-    pub fn as_str(self) -> &'static str {
+    pub fn parse(wire: &str) -> StopReason {
+        match wire {
+            "end_turn" => StopReason::EndTurn,
+            "max_tokens" => StopReason::MaxTokens,
+            "max_turn_requests" => StopReason::MaxTurnRequests,
+            "refusal" => StopReason::Refusal,
+            "cancelled" => StopReason::Cancelled,
+            other => StopReason::Unknown(other.to_owned()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
         match self {
             StopReason::EndTurn => "end_turn",
             StopReason::MaxTokens => "max_tokens",
             StopReason::MaxTurnRequests => "max_turn_requests",
             StopReason::Refusal => "refusal",
             StopReason::Cancelled => "cancelled",
+            StopReason::Unknown(_) => "unknown",
         }
     }
 }
@@ -58,6 +72,9 @@ pub enum Activity {
         verdict: Verdict,
     },
     CancelSent,
+    /// The agent did not exit within 0.5 s of Sigil closing its input, so Sigil
+    /// killed its process group.
+    Killed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,12 +94,21 @@ pub struct AgentSession {
     pub transcript: NoteId,
     pub prompt: String,
     pub attached: Option<Attached>,
+    /// Every text chunk of the turn, the narration between tool calls included.
     pub reply: String,
+    /// The text after the turn's last tool call: the agent's answer without its narration.
+    pub final_message: String,
     pub activity: Vec<Activity>,
 }
 
 impl AgentSession {
-    pub fn tool(&mut self, id: String, title: Option<String>, status: Option<String>) {
+    pub fn text(&mut self, text: &str) {
+        self.reply.push_str(text);
+        self.final_message.push_str(text);
+    }
+
+    /// Records a tool call or its update. A call not seen before starts a new final message.
+    pub fn tool(&mut self, id: String, title: Option<String>, status: Option<String>) -> bool {
         let known = self.activity.iter_mut().find_map(|entry| match entry {
             Activity::Tool {
                 id: known,
@@ -99,12 +125,17 @@ impl AgentSession {
                 if status.is_some() {
                     *known_status = status;
                 }
+                false
             }
-            None => self.activity.push(Activity::Tool {
-                title: title.unwrap_or_else(|| id.clone()),
-                id,
-                status,
-            }),
+            None => {
+                self.activity.push(Activity::Tool {
+                    title: title.unwrap_or_else(|| id.clone()),
+                    id,
+                    status,
+                });
+                self.final_message.clear();
+                true
+            }
         }
     }
 
@@ -125,7 +156,12 @@ impl AgentSession {
             put("ended", ended.to_string());
         }
         match &self.outcome {
-            Some(Outcome::Stopped(reason)) => put("stop_reason", reason.as_str().into()),
+            Some(Outcome::Stopped(reason)) => {
+                put("stop_reason", reason.as_str().into());
+                if let StopReason::Unknown(raw) = reason {
+                    put("stop_reason_raw", raw.clone());
+                }
+            }
             Some(Outcome::Failed(error)) => put("error", error.clone()),
             None => {}
         }
@@ -153,11 +189,13 @@ impl AgentSession {
 
     /// `notes/agents/YYYY/MM/<session>.md`, by the UTC month the turn started, as the inbox is.
     pub fn write(&self, paths: &Paths) -> sigil_core::Result<PathBuf> {
-        let dir = paths
-            .notes
-            .join("agents")
-            .join(self.started.strftime("%Y/%m").to_string());
-        create_dirs_synced(&paths.notes, &dir)?;
+        self.write_under(&paths.notes, &paths.notes.join("agents"))
+    }
+
+    /// `<folder>/YYYY/MM/<session>.md`, syncing each new folder up to `root`.
+    pub fn write_under(&self, root: &Path, folder: &Path) -> sigil_core::Result<PathBuf> {
+        let dir = folder.join(self.started.strftime("%Y/%m").to_string());
+        create_dirs_synced(root, &dir)?;
         let text = frontmatter::render(&self.note());
         let mut path = dir.join(format!("{}.md", self.session));
         if let Err(sigil_core::Error::Io { source, .. }) =
@@ -190,6 +228,9 @@ pub fn describe(entry: &Activity) -> String {
             format!("Permission for `{tool}`: {}", verdict(v))
         }
         Activity::CancelSent => "Cancel sent".into(),
+        Activity::Killed => {
+            "Killed: the agent did not exit when Sigil closed its input, so Sigil killed it".into()
+        }
     }
 }
 

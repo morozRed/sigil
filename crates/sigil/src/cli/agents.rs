@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use sigil_core::config::{EnvValue, PermissionPolicy};
@@ -20,6 +21,9 @@ enum AgentsCommand {
     Check {
         /// The agent's id in config.yaml, or `claude` for the built-in Claude Code adapter.
         id: AgentId,
+        /// Seconds to wait for the agent to answer `initialize` before stopping it.
+        #[arg(long, value_name = "SECS", default_value_t = sigil_acp::CHECK_TIMEOUT.as_secs())]
+        timeout: u64,
     },
 }
 
@@ -41,9 +45,11 @@ impl AgentsCommand {
         let config = Config::load(&paths.config_file())?;
         match self {
             AgentsCommand::List => Ok(list(&config, &paths)),
-            AgentsCommand::Check { id } => {
+            AgentsCommand::Check { id, timeout } => {
                 let launch = sigil_acp::launch(sigil_acp::find(&config, Some(&id))?)?;
-                let checked = sigil_acp::check(&launch)?;
+                let timeout = Duration::from_secs(timeout);
+                let checked =
+                    sigil_acp::check(&paths, &launch, timeout, sigil_acp::interrupted())?;
                 let name = match (&checked.name, &checked.version) {
                     (Some(name), Some(version)) => format!("{name} {version}"),
                     _ => "(the agent sent no agentInfo)".into(),

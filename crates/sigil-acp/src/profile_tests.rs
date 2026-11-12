@@ -112,3 +112,11 @@ fn claude_runs_the_pinned_adapter_unless_config_names_its_own() {
         Err(Error::NoAgentChosen { .. })
     ));
 }
+
+#[test]
+fn an_unknown_agent_is_named_plainly() {
+    let error = find(&Config::default(), Some(&"nope".parse().unwrap())).unwrap_err();
+    let said = error.to_string();
+    assert!(said.starts_with("no agent nope;"), "{said}");
+    assert!(said.contains("claude is built in"), "{said}");
+}

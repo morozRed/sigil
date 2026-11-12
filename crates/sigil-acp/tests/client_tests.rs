@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
-use sigil_acp::{Activity, Ask, Attached, Event, Finished, Launch, Outcome, StopReason, Verdict};
+use sigil_acp::{
+    Activity, Ask, Attached, Event, Finished, Launch, Outcome, StopReason, Transcript, Verdict,
+};
 use sigil_core::config::PermissionPolicy;
 use sigil_core::{Config, Note, NoteKind, Parsed, Paths, Source, Store};
 use tokio::sync::Notify;
@@ -44,24 +47,34 @@ fn fake(args: &[&str]) -> Launch {
     }
 }
 
-fn ask(home: &Home, launch: &Launch, attach: Option<Attached>) -> (Finished, Vec<String>) {
-    run(home, launch, attach, false)
+enum Stop {
+    Never,
+    OnFirstText,
+    After(Duration),
 }
 
-fn run(
-    home: &Home,
-    launch: &Launch,
-    attach: Option<Attached>,
-    cancel_on_first_text: bool,
-) -> (Finished, Vec<String>) {
+fn question(home: &Home) -> Ask {
+    Ask::new("ping", &home.cwd).unwrap()
+}
+
+fn ask(home: &Home, launch: &Launch, attach: Option<Attached>) -> (Finished, Vec<String>) {
+    let mut question = question(home);
+    if let Some(note) = attach {
+        question = question.attach(note).unwrap();
+    }
+    run(home, launch, question, Stop::Never)
+}
+
+fn run(home: &Home, launch: &Launch, question: Ask, when: Stop) -> (Finished, Vec<String>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = seen.clone();
     let first_text = Arc::new(Notify::new());
     let on_first_text = first_text.clone();
     let stop = async move {
-        match cancel_on_first_text {
-            true => first_text.notified().await,
-            false => std::future::pending().await,
+        match when {
+            Stop::Never => std::future::pending().await,
+            Stop::OnFirstText => first_text.notified().await,
+            Stop::After(wait) => tokio::time::sleep(wait).await,
         }
     };
     let on_event = move |event: Event| {
@@ -74,19 +87,15 @@ fn run(
         };
         sink.lock().unwrap().push(line);
     };
-    let question = Ask {
-        prompt: "ping".into(),
-        cwd: home.cwd.clone(),
-        attach,
-    };
     let finished = sigil_acp::ask(&home.paths, launch, question, on_event, stop).unwrap();
     let seen = seen.lock().unwrap().clone();
     (finished, seen)
 }
 
 fn saved(finished: &Finished) -> Note {
-    let text = std::fs::read_to_string(&finished.path).unwrap();
-    match sigil_core::frontmatter::parse(&finished.path, &text).unwrap() {
+    let path = finished.path.as_ref().expect("a saved transcript");
+    let text = std::fs::read_to_string(path).unwrap();
+    match sigil_core::frontmatter::parse(path, &text).unwrap() {
         Parsed::Note(note) => *note,
         other => panic!("the transcript is not a note: {other:?}"),
     }
@@ -102,6 +111,24 @@ fn recorded(path: &Path, method: &str) -> Value {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .find(|message| message["method"] == method)
         .unwrap_or_else(|| panic!("the agent never got {method}"))
+}
+
+/// The fake's session id is `fake-<pid>-<nanos>`.
+fn fake_pid(finished: &Finished) -> i32 {
+    let id = finished.session.session.as_str();
+    id.split('-').nth(1).unwrap().parse().unwrap()
+}
+
+fn gone(pid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
 }
 
 #[test]
@@ -136,7 +163,8 @@ fn streams_chunks_in_order() {
         .join("agents")
         .join(month)
         .join(format!("{session}.md"));
-    assert_eq!(finished.path, want);
+    assert_eq!(finished.path, Some(want));
+    assert_eq!(finished.session.final_message, finished.session.reply);
 }
 
 #[test]
@@ -148,17 +176,24 @@ fn agent_crash_mid_turn_saves_partial_transcript() {
         None,
     );
 
-    assert!(
-        matches!(&finished.session.outcome,
-            Some(Outcome::Failed(error)) if error.contains("crashing after 3 updates")),
-        "{:?}",
-        finished.session.outcome
-    );
+    let log = sigil_acp::agent_log(&home.paths, &"fake".parse().unwrap());
+    let Some(Outcome::Failed(error)) = &finished.session.outcome else {
+        panic!("{:?}", finished.session.outcome)
+    };
+    assert!(error.contains("exit status: 3"), "{error}");
+    assert!(error.contains(&log.display().to_string()), "{error}");
     let note = saved(&finished);
     assert!(note.body.contains("0 \n1 \n2"), "{}", note.body);
     assert!(!note.body.contains("3 \n"));
     assert_eq!(extra(&note, "stop_reason"), None);
-    assert!(extra(&note, "error").is_some());
+    assert_eq!(extra(&note, "error"), Some(error.as_str()));
+    let text = std::fs::read_to_string(finished.path.as_ref().unwrap()).unwrap();
+    assert!(
+        !text.contains("crashing after"),
+        "stderr leaked into the note"
+    );
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("crashing after 3 updates"), "{logged}");
 }
 
 #[test]
@@ -268,7 +303,7 @@ fn note_is_sent_as_an_embedded_resource() {
 fn stop_cancels_the_turn_and_saves_it_cancelled() {
     let home = home();
     let launch = fake(&["--updates", "2000", "--delay-ms", "5"]);
-    let (finished, _) = run(&home, &launch, None, true);
+    let (finished, _) = run(&home, &launch, question(&home), Stop::OnFirstText);
 
     assert_eq!(
         finished.session.outcome,
@@ -285,19 +320,254 @@ fn a_missing_agent_saves_nothing() {
     let home = home();
     let mut launch = fake(&[]);
     launch.command = home.cwd.join("seed.txt");
-    let question = Ask {
-        prompt: "ping".into(),
-        cwd: home.cwd.clone(),
-        attach: None,
-    };
     let error = sigil_acp::ask(
         &home.paths,
         &launch,
-        question,
+        question(&home),
         |_| {},
         std::future::pending(),
     )
     .unwrap_err();
     assert!(matches!(error, sigil_acp::Error::Command { .. }), "{error}");
     assert!(!home.paths.notes.join("agents").exists());
+}
+
+#[test]
+fn a_cancel_the_agent_ignores_records_the_kill() {
+    let home = home();
+    let launch = fake(&["--updates", "3", "--delay-ms", "5000"]);
+    let (finished, seen) = run(&home, &launch, question(&home), Stop::OnFirstText);
+
+    assert_eq!(
+        finished.session.outcome,
+        Some(Outcome::Stopped(StopReason::Cancelled))
+    );
+    assert_eq!(
+        finished.session.activity,
+        [Activity::CancelSent, Activity::Killed]
+    );
+    assert!(seen.iter().any(|line| line == "activity Killed"));
+    assert!(saved(&finished).body.contains("- Killed:"));
+    assert!(gone(fake_pid(&finished)));
+}
+
+#[test]
+fn a_hung_agent_is_killed_when_stop_fires() {
+    let home = home();
+    let started = Instant::now();
+    let stop = Stop::After(Duration::from_millis(1500));
+    let (finished, _) = run(&home, &fake(&["--hang"]), question(&home), stop);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        finished.session.outcome,
+        Some(Outcome::Stopped(StopReason::Cancelled))
+    );
+    assert!(finished.session.activity.contains(&Activity::Killed));
+    assert!(gone(fake_pid(&finished)));
+}
+
+#[test]
+fn sigterm_and_sighup_stop_the_turn_like_ctrl_c() {
+    let home = home();
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let raise = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            // SAFETY: `interrupted` has a handler in place for this signal by now.
+            unsafe { libc::kill(libc::getpid(), signal) };
+        });
+        let finished = sigil_acp::ask(
+            &home.paths,
+            &fake(&["--hang"]),
+            question(&home),
+            |_| {},
+            sigil_acp::interrupted(),
+        )
+        .unwrap();
+        raise.join().unwrap();
+
+        assert_eq!(
+            finished.session.outcome,
+            Some(Outcome::Stopped(StopReason::Cancelled)),
+            "signal {signal}"
+        );
+        assert!(finished.session.activity.contains(&Activity::Killed));
+        assert!(gone(fake_pid(&finished)), "signal {signal}");
+        assert_eq!(extra(&saved(&finished), "stop_reason"), Some("cancelled"));
+    }
+}
+
+#[test]
+fn check_gives_up_on_a_silent_agent_and_kills_its_group() {
+    let home = home();
+    for interrupt in [false, true] {
+        let pid_file = home.cwd.join(format!("pid-{interrupt}"));
+        let script = format!("/bin/sleep 600 & echo $! > {}; wait", pid_file.display());
+        let mut launch = fake(&[]);
+        launch.command = "/bin/sh".into();
+        launch.args = vec!["-c".into(), script];
+        let started = Instant::now();
+        let (timeout, stop) = match interrupt {
+            true => (Duration::from_secs(60), Duration::from_secs(1)),
+            false => (Duration::from_secs(1), Duration::from_secs(60)),
+        };
+        let stop = async move { tokio::time::sleep(stop).await };
+        let error = sigil_acp::check(&home.paths, &launch, timeout, stop)
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let want = match interrupt {
+            true => "interrupted",
+            false => "no answer to initialize",
+        };
+        assert!(error.contains(want), "{error}");
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(
+            gone(pid.trim().parse().unwrap()),
+            "the agent's child outlived the check"
+        );
+    }
+}
+
+#[test]
+fn a_fifo_read_is_refused_without_stalling_the_turn() {
+    let home = home();
+    let fifo = home.cwd.join("pipe.md");
+    let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let launch = fake(&["--read", fifo.to_str().unwrap()]);
+    std::thread::spawn(move || {
+        let (finished, _) = ask(&home, &launch, None);
+        let _ = tx.send(finished);
+    });
+
+    let finished = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the turn ends although the agent read a FIFO");
+    assert!(matches!(
+        &finished.session.activity[..],
+        [Activity::Read { verdict: Verdict::Deny(why), .. }] if why.contains("not a regular file")
+    ));
+    assert_eq!(
+        finished.session.outcome,
+        Some(Outcome::Stopped(StopReason::EndTurn))
+    );
+}
+
+#[test]
+fn an_unknown_stop_reason_is_kept_raw() {
+    let home = home();
+    let (finished, _) = ask(&home, &fake(&["--stop-reason", "paused"]), None);
+
+    assert_eq!(
+        finished.session.outcome,
+        Some(Outcome::Stopped(StopReason::Unknown("paused".into())))
+    );
+    let note = saved(&finished);
+    assert_eq!(extra(&note, "stop_reason"), Some("unknown"));
+    assert_eq!(extra(&note, "stop_reason_raw"), Some("paused"));
+}
+
+#[test]
+fn refusals_before_the_session_starts_are_recorded() {
+    let home = home();
+    let secret = home.outside.join("secret.txt");
+    let launch = fake(&[
+        "--early",
+        "--ask-permission",
+        "--read",
+        secret.to_str().unwrap(),
+    ]);
+    let (finished, seen) = ask(&home, &launch, None);
+
+    assert!(
+        matches!(
+            &finished.session.activity[..],
+            [
+                Activity::Read {
+                    verdict: Verdict::Deny(_),
+                    ..
+                },
+                Activity::Permission {
+                    verdict: Verdict::Deny(_),
+                    ..
+                },
+            ]
+        ),
+        "{:?}",
+        finished.session.activity
+    );
+    assert_eq!(seen.iter().filter(|l| l.starts_with("activity")).count(), 2);
+    let body = saved(&finished).body;
+    assert!(body.contains(&format!("Read `{}`: denied", secret.display())));
+    assert!(body.contains("Permission for `Write made.txt`: denied"));
+}
+
+#[test]
+fn the_transcript_can_go_to_state_or_nowhere() {
+    let home = home();
+    let launch = fake(&[]);
+    let to_state = question(&home).transcript(Transcript::State);
+    let (finished, _) = run(&home, &launch, to_state, Stop::Never);
+
+    let path = finished.path.clone().unwrap();
+    assert!(
+        path.starts_with(home.paths.state.join("transcripts")),
+        "{}",
+        path.display()
+    );
+    assert_eq!(saved(&finished).kind, NoteKind::AgentSession);
+
+    let skip = question(&home).transcript(Transcript::Skip);
+    let (finished, _) = run(&home, &launch, skip, Stop::Never);
+    assert_eq!(finished.path, None);
+    assert_eq!(finished.session.final_message, "pong");
+    assert!(!home.paths.notes.join("agents").exists());
+}
+
+#[test]
+fn the_final_message_leaves_out_the_narration() {
+    let home = home();
+    let (finished, _) = ask(&home, &fake(&["--narrate"]), None);
+
+    assert_eq!(finished.session.reply, "Let me look.\npong");
+    assert_eq!(finished.session.final_message, "pong");
+}
+
+#[test]
+fn fake_agent_path_finds_a_working_fake() {
+    let home = home();
+    let mut launch = fake(&[]);
+    launch.command = sigil_acp::fake_agent_path().to_owned();
+    let (finished, _) = ask(&home, &launch, None);
+    assert_eq!(finished.session.reply, "pong");
+}
+
+#[test]
+fn ask_checks_its_cwd_and_note_before_any_agent_starts() {
+    let home = home();
+    let missing = home.cwd.join("missing");
+    assert!(matches!(
+        Ask::new("ping", &missing),
+        Err(sigil_acp::Error::Cwd { path, .. }) if path == missing
+    ));
+    let note = Attached {
+        id: None,
+        path: home.cwd.join("gone.md"),
+    };
+    assert!(matches!(
+        question(&home).attach(note),
+        Err(sigil_acp::Error::Store(_))
+    ));
 }

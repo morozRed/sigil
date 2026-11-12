@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 agent-client-protocol = "=5.2.0"
 async-process = "2.5.0"
@@ -18,4 +21,5 @@ sigil-core = { path = "../sigil-core" }
 tokio = { version = "1", features = ["rt", "time", "signal", "macros", "sync"] }
 
 [dev-dependencies]
+sigil-acp = { path = ".", features = ["test-support"] }
 tempfile = "3.27.0"

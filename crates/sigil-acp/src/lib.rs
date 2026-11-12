@@ -5,16 +5,23 @@ mod client;
 pub mod policy;
 pub mod profile;
 pub mod session;
+#[cfg(feature = "test-support")]
+mod test_support;
 
 use std::fmt;
 use std::path::PathBuf;
 
 use sigil_core::AgentId;
 
-pub use client::{Ask, Checked, Event, Finished, ask, check, ctrl_c, read_only_meta};
-pub use policy::{Policy, Verdict};
+pub use client::{
+    Ask, CHECK_TIMEOUT, Checked, Event, Finished, Transcript, agent_log, ask, check, interrupted,
+    read_only_meta,
+};
+pub use policy::{Policy, READ_CAP, Verdict};
 pub use profile::{Launch, find, launch};
 pub use session::{Activity, AgentSession, Attached, Outcome, StopReason};
+#[cfg(feature = "test-support")]
+pub use test_support::fake_agent_path;
 
 #[derive(Debug)]
 pub enum Error {
@@ -56,7 +63,9 @@ impl fmt::Display for Error {
             }
         };
         match self {
-            Error::UnknownAgent { id, known } => write!(f, "no agent {id:?}; {}", list(known)),
+            Error::UnknownAgent { id, known } => {
+                write!(f, "no agent {id}; {}, and claude is built in", list(known))
+            }
             Error::NoAgentChosen { known } => {
                 write!(f, "name an agent with --agent; {}", list(known))
             }

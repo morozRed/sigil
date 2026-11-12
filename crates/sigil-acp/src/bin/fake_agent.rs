@@ -12,12 +12,13 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ContentChunk, Implementation, InitializeResponse,
     NewSessionResponse, PermissionOption, PermissionOptionKind, PromptCapabilities, PromptResponse,
     ReadTextFileRequest, RequestPermissionRequest, SessionNotification, SessionUpdate, StopReason,
-    TextContent, ToolCallUpdate, ToolCallUpdateFields,
+    TextContent, ToolCall, ToolCallUpdate, ToolCallUpdateFields,
 };
 use serde_json::{Value, json};
 
 const USAGE: &str = "fake_agent [--updates N] [--size BYTES] [--delay-ms MS] [--crash-after N] \
-                     [--read PATH] [--ask-permission] [--record FILE] [--emit-only]";
+                     [--read PATH] [--ask-permission] [--early] [--narrate] [--stop-reason RAW] \
+                     [--hang] [--record FILE] [--emit-only]";
 
 #[derive(Default)]
 struct Script {
@@ -27,6 +28,14 @@ struct Script {
     crash_after: Option<usize>,
     read: Option<PathBuf>,
     ask_permission: bool,
+    /// Sends `--read` and `--ask-permission` while answering `session/new`, not the prompt.
+    early: bool,
+    /// Says a line, starts a tool call, then sends the scripted chunks.
+    narrate: bool,
+    /// Ends the turn with this raw `stopReason` in place of `end_turn`.
+    stop_reason: Option<String>,
+    /// Takes the prompt, then never answers or exits until it is killed.
+    hang: bool,
     record: Option<PathBuf>,
     emit_only: bool,
 }
@@ -56,6 +65,10 @@ fn parse() -> Script {
             "--read" => script.read = Some(value().into()),
             "--record" => script.record = Some(value().into()),
             "--ask-permission" => script.ask_permission = true,
+            "--early" => script.early = true,
+            "--narrate" => script.narrate = true,
+            "--stop-reason" => script.stop_reason = Some(value()),
+            "--hang" => script.hang = true,
             "--emit-only" => script.emit_only = true,
             other => fail(format!("unknown flag {other}")),
         }
@@ -88,6 +101,7 @@ struct Agent {
     incoming: Receiver<Value>,
     session: String,
     next_id: u64,
+    preface: String,
 }
 
 fn main() {
@@ -132,6 +146,7 @@ fn main() {
         incoming,
         session,
         next_id: 0,
+        preface: String::new(),
     };
     while let Ok(message) = agent.incoming.recv() {
         agent.handle(message);
@@ -155,7 +170,12 @@ impl Agent {
                         .agent_info(Implementation::new("fake_agent", "1.0.0")),
                 )
             }
-            "session/new" => respond(&id, NewSessionResponse::new(self.session.clone())),
+            "session/new" => {
+                if self.script.early {
+                    self.preface = self.ask_client();
+                }
+                respond(&id, NewSessionResponse::new(self.session.clone()))
+            }
             "session/prompt" => self.prompt(&id),
             _ if !id.is_null() => send(&json!({
                 "jsonrpc": "2.0", "id": id,
@@ -166,6 +186,40 @@ impl Agent {
     }
 
     fn prompt(&mut self, id: &Value) {
+        if self.script.hang {
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        }
+        let preface = match self.script.early {
+            true => std::mem::take(&mut self.preface),
+            false => self.ask_client(),
+        };
+        if self.script.narrate {
+            send(&notification(&self.session, "Let me look.\n".into()));
+            let call = ToolCall::new("fake-read", "Read seed.txt");
+            send(&update(&self.session, SessionUpdate::ToolCall(call)));
+        }
+        let chunks = std::iter::once(preface)
+            .filter(|p| !p.is_empty())
+            .chain(self.script.chunks());
+        for (sent, chunk) in chunks.enumerate() {
+            if self.script.crash_after == Some(sent) {
+                crash(sent);
+            }
+            if self.cancelled() {
+                return respond(id, PromptResponse::new(StopReason::Cancelled));
+            }
+            send(&notification(&self.session, chunk));
+            std::thread::sleep(self.script.delay);
+        }
+        match &self.script.stop_reason {
+            Some(raw) => respond(id, json!({"stopReason": raw})),
+            None => respond(id, PromptResponse::new(StopReason::EndTurn)),
+        }
+    }
+
+    fn ask_client(&mut self) -> String {
         let mut preface = String::new();
         if let Some(path) = self.script.read.clone() {
             let answer = self.call(
@@ -189,20 +243,7 @@ impl Agent {
             );
             preface += &format!("permission: {answer}\n");
         }
-        let chunks = std::iter::once(preface)
-            .filter(|p| !p.is_empty())
-            .chain(self.script.chunks());
-        for (sent, chunk) in chunks.enumerate() {
-            if self.script.crash_after == Some(sent) {
-                crash(sent);
-            }
-            if self.cancelled() {
-                return respond(id, PromptResponse::new(StopReason::Cancelled));
-            }
-            send(&notification(&self.session, chunk));
-            std::thread::sleep(self.script.delay);
-        }
-        respond(id, PromptResponse::new(StopReason::EndTurn));
+        preface
     }
 
     fn call(&mut self, method: &str, params: impl serde::Serialize) -> String {
@@ -236,9 +277,15 @@ fn crash(sent: usize) -> ! {
 }
 
 fn notification(session: &str, text: String) -> Value {
-    let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-        TextContent::new(text),
-    )));
+    update(
+        session,
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+            text,
+        )))),
+    )
+}
+
+fn update(session: &str, update: SessionUpdate) -> Value {
     json!({
         "jsonrpc": "2.0",
         "method": "session/update",

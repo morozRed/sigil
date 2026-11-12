@@ -19,6 +19,7 @@ fn session(store: &Store) -> AgentSession {
         prompt: "what is in this note".into(),
         attached: None,
         reply: "It says hello.".into(),
+        final_message: "It says hello.".into(),
         activity: Vec::new(),
     }
 }
