@@ -441,8 +441,8 @@ impl AgentProcess {
             _ => String::new(),
         };
         Some(match tail.is_empty() {
-            true => format!("the agent {status}"),
-            false => format!("the agent {status}, saying:\n{tail}"),
+            true => format!("the agent ended with {status}"),
+            false => format!("the agent ended with {status}, saying:\n{tail}"),
         })
     }
 }
