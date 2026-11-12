@@ -61,11 +61,13 @@ Codex runs these hooks only after you review and trust them in `/hooks`. The tru
 
 ## What Sigil cannot see
 
-- In Claude Code, a turn you interrupt with Esc fires no hook. The session reads `running` until its next event, or until 24 h without an event, when it reads `done` with reason `stale`.
+- In Claude Code, a turn you interrupt with Esc fires no hook. The session reads `running` until its next event, or until 24 h without an event, when it reads `done` with reason `stale`. Any later event in that session brings it back.
 - In Claude Code, a permission you deny with Esc fires no hook. The session stays `waiting on you`, which matches the screen, since Claude waits for your next prompt.
 
 Codex fires `Interrupt` in both cases.
 
 ## The note
 
-Sigil writes the note once when the session starts. After that it changes only the `ended` line of the frontmatter and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your other edits, comments and formatting stay as you left them. If you delete the markers, the next finished turn adds a new block at the end.
+Sigil writes the note once when the session starts, with one plain line at the top of the body, such as `claude-code session in rune (router)`. After that it changes only the `ended` line of the frontmatter and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your other edits, comments and formatting stay as you left them, the first line included. If you delete the markers, the next finished turn adds a new block at the end. If you move the note elsewhere under `notes/`, Sigil finds it by its id and updates it there.
+
+`sigil sessions` warns on stderr about a live file it cannot read, and names the file. The session's next event replaces it, and keeps the note at the note's own path.
