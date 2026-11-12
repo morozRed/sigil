@@ -4,7 +4,7 @@ use jiff::{SignedDuration, Timestamp};
 use sigil_core::{AgentTool, Config, NoteId, Paths, SessionId};
 use tempfile::TempDir;
 
-use super::{AgentState, DoneReason, LiveSession, LiveStore, STALE_AFTER, table};
+use super::{AgentState, DoneReason, LiveSession, LiveStore, table};
 use crate::event::{AgentEvent, EventKind};
 use crate::ingest::{Outcome, ingest};
 
@@ -229,7 +229,8 @@ fn silent_24h_session_reads_done_stale() {
         states.sort_by(|a, b| a.0.cmp(&b.0));
         states
     };
-    let just_before = t(0) + STALE_AFTER - SignedDuration::from_secs(1);
+    let day = SignedDuration::from_hours(24);
+    let just_before = t(0) + day - SignedDuration::from_secs(1);
     let stopped = AgentState::Done {
         reason: DoneReason::Stopped,
     };
@@ -245,7 +246,7 @@ fn silent_24h_session_reads_done_stale() {
         ]
     );
     assert_eq!(
-        read(t(0) + STALE_AFTER),
+        read(t(0) + day),
         [
             ("running".into(), stale.clone()),
             ("stopped".into(), stopped),
