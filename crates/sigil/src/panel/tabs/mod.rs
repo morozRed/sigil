@@ -1,0 +1,223 @@
+//! The tab strip's state: which tab shows, the row picked in the Today list, and whether ⌘ has
+//! been held long enough to show the tab numbers. Nothing here touches Rune's clock, so the
+//! caller passes the time every transition happens at.
+
+pub mod agents;
+pub mod brief;
+pub mod hooks;
+pub mod today;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use rune::{Key, KeyEvent, Mods};
+
+pub use today::Today;
+
+/// The design's `modsTimer`.
+pub const REVEAL_AFTER: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Today,
+    Brief,
+    Agents,
+    Hooks,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Brief, Tab::Agents, Tab::Hooks];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Today => "Today",
+            Tab::Brief => "Brief",
+            Tab::Agents => "Agents",
+            Tab::Hooks => "Hooks",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tab::Today => "tab-today",
+            Tab::Brief => "tab-brief",
+            Tab::Agents => "tab-agents",
+            Tab::Hooks => "tab-hooks",
+        }
+    }
+
+    /// The digit after ⌘ that jumps here.
+    pub fn digit(self) -> char {
+        match self {
+            Tab::Today => '1',
+            Tab::Brief => '2',
+            Tab::Agents => '3',
+            Tab::Hooks => '4',
+        }
+    }
+
+    fn at(offset: usize) -> Tab {
+        Tab::ALL[offset % Tab::ALL.len()]
+    }
+
+    fn step(self, backwards: bool) -> Tab {
+        let at = Tab::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Tab::at(if backwards {
+            at + Tab::ALL.len() - 1
+        } else {
+            at + 1
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[allow(dead_code, reason = "SG-16 adds the Summary view and its control")]
+    Summary,
+    #[default]
+    List,
+}
+
+/// What the tabs made of a key the field heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Keyed {
+    Ignored,
+    Taken,
+    Open(PathBuf),
+}
+
+#[derive(Default)]
+pub struct TabsState {
+    pub tab: Tab,
+    pub view: View,
+    /// ⌘ has been down alone for `REVEAL_AFTER`, so the tab numbers show.
+    pub mods_held: bool,
+    pub picked: Option<usize>,
+    /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
+    hold: Option<Instant>,
+    pub today: Today,
+}
+
+impl TabsState {
+    /// A fresh summon starts on whichever tab was last open, with nothing picked and no key held.
+    pub fn on_summon(&mut self) {
+        self.picked = None;
+        self.hold = None;
+        self.mods_held = false;
+    }
+
+    pub fn select(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.picked = None;
+        }
+        self.tab = tab;
+        self.hold = None;
+    }
+
+    /// `field_empty` is whether nothing but whitespace is typed. Only then do Up, Down and Enter
+    /// belong to the list instead of the field.
+    pub fn on_key(&mut self, event: &KeyEvent, field_empty: bool) -> Keyed {
+        let Mods {
+            shift,
+            cmd,
+            alt,
+            ctrl,
+            ..
+        } = event.mods;
+        let plain = !(shift || cmd || alt || ctrl);
+        match &event.key {
+            Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
+                Some(tab) => {
+                    self.select(tab);
+                    Keyed::Taken
+                }
+                None => Keyed::Ignored,
+            },
+            Key::Tab if !(cmd || alt || ctrl) => {
+                self.select(self.tab.step(shift));
+                Keyed::Taken
+            }
+            Key::Down if field_empty && plain => self.pick(false),
+            Key::Up if field_empty && plain => self.pick(true),
+            Key::Enter if field_empty && plain => self.opened().map_or(Keyed::Ignored, Keyed::Open),
+            _ => Keyed::Ignored,
+        }
+    }
+
+    /// Moves the pick one row, wrapping at both ends. Down from nothing picks the first row and
+    /// Up from nothing the last.
+    fn pick(&mut self, backwards: bool) -> Keyed {
+        let count = self.rows();
+        if count == 0 {
+            return Keyed::Ignored;
+        }
+        self.picked = Some(match (self.picked, backwards) {
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+        });
+        Keyed::Taken
+    }
+
+    /// The Today list is the only list with rows to pick.
+    fn rows(&self) -> usize {
+        match self.tab {
+            Tab::Today => self.today.rows.len(),
+            _ => 0,
+        }
+    }
+
+    fn opened(&self) -> Option<PathBuf> {
+        let row = self.today.rows.get(self.picked?)?;
+        (self.tab == Tab::Today).then(|| row.path.clone())
+    }
+
+    /// The window's modifier keys changed. Returns how long to wait before `on_due` should run.
+    pub fn on_mods(&mut self, now: Instant, mods: Mods) -> Option<Duration> {
+        if !mods.cmd {
+            self.hold = None;
+            self.mods_held = false;
+            return None;
+        }
+        let alone = !(mods.shift || mods.alt || mods.ctrl);
+        if !alone {
+            self.hold = None;
+            return None;
+        }
+        if self.mods_held || self.hold.is_some() {
+            return None;
+        }
+        self.hold = Some(now);
+        Some(REVEAL_AFTER)
+    }
+
+    /// Shows the numbers once ⌘ has been down alone for `REVEAL_AFTER`. Returns whether the view
+    /// changed, and how long to wait if the hold is still short of it.
+    pub fn on_due(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        let Some(since) = self.hold else {
+            return (false, None);
+        };
+        let due = since + REVEAL_AFTER;
+        if now >= due {
+            self.hold = None;
+            self.mods_held = true;
+            return (true, None);
+        }
+        (false, Some(due - now))
+    }
+
+    /// Takes the newest Today list the index query produced. Whether the view changed.
+    pub fn take_today(&mut self) -> bool {
+        let landed = self.today.take();
+        if landed && self.picked.is_some_and(|at| at >= self.today.rows.len()) {
+            self.picked = None;
+        }
+        landed
+    }
+}
+
+#[cfg(test)]
+#[path = "tabs_tests.rs"]
+mod tests;

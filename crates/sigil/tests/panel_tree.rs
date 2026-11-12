@@ -77,7 +77,7 @@ fn typing_enter_and_the_toast_show_in_the_field_row() {
         Some("↵ save as todo #perf")
     );
     assert_eq!(text_of(&typed, "toast"), None);
-    assert_eq!(typed["viewport"], serde_json::json!([720.0, 48.0]));
+    assert_eq!(typed["viewport"], serde_json::json!([720.0, 258.0]));
 
     let (saved, home) = at("saved");
     assert_eq!(text_of(&saved, "field").as_deref(), Some(""));
@@ -229,4 +229,149 @@ fn a_second_panel_on_one_home_exits_and_the_first_keeps_its_note() {
         "{all:?}"
     );
     assert_eq!(all.iter().filter(|n| n.contains("from the cli")).count(), 1);
+}
+
+/// Notes dated today at fixed local times, newest last in the name, so Today lists them in
+/// the reverse order whatever the hour the test runs at.
+fn seed_today(home: &Path, count: usize) {
+    let date = |format: &str| {
+        let out = Command::new("date")
+            .arg(format!("+{format}"))
+            .output()
+            .expect("date");
+        String::from_utf8(out.stdout)
+            .expect("utf8")
+            .trim()
+            .to_owned()
+    };
+    let (day, zone) = (date("%Y-%m-%d"), date("%z"));
+    let offset = format!("{}:{}", &zone[..3], &zone[3..]);
+    let folder = home.join("notes/inbox").join(date("%Y")).join(date("%m"));
+    fs::create_dir_all(&folder).expect("folder");
+    for n in 1..=count {
+        let minutes = 9 * 60 + n * 7;
+        let created = format!("{day}T{:02}:{:02}:00{offset}", minutes / 60, minutes % 60);
+        fs::write(
+            folder.join(format!("{n:04}-note.md")),
+            format!(
+                "---\nschema: 1\nid: 01M78Y0QEGVXSKR6J0SGGD{n:04}\ncreated: {created}\nkind: scrap\nsource: cli\n---\nnote number {n} about the router race\n"
+            ),
+        )
+        .expect("note");
+    }
+}
+
+fn elements<'a>(tree: &'a Value) -> &'a Vec<Value> {
+    tree["elements"].as_array().expect("elements")
+}
+
+fn selected_tabs(node: &Value, out: &mut Vec<String>) {
+    let key = node["key"].as_str().unwrap_or_default();
+    let selected = node["states"]
+        .as_array()
+        .is_some_and(|s| s.iter().any(|s| s == "selected"));
+    if key.starts_with("tab-") && selected {
+        out.push(key.to_owned());
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        selected_tabs(child, out);
+    }
+}
+
+fn selected(tree: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    selected_tabs(&tree["accessibility"], &mut out);
+    out
+}
+
+fn list_rows(tree: &Value) -> Vec<&Value> {
+    elements(tree)
+        .iter()
+        .filter(|e| {
+            let path = e["path"].as_str().unwrap_or_default();
+            path.contains("/list/rows/") && path.matches('/').count() == 6
+        })
+        .collect()
+}
+
+fn tab_numbers(tree: &Value) -> Vec<String> {
+    elements(tree)
+        .iter()
+        .filter(|e| e["key"] == "tab-number" && e["opacity"].as_f64().unwrap_or(1.0) > 0.5)
+        .map(|e| e["text"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_tabs_and_todays_notes_show_under_the_field() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/tabs.json");
+    let dir = scratch("panel-tree-tabs");
+    let home = dir.join("home");
+    seed_today(&home, 12);
+    let at = |mark: &str| tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
+
+    let today = at("today");
+    assert_eq!(selected(&today), ["tab-today"]);
+    assert_eq!(text_of(&today, "label").as_deref(), Some("Today so far"));
+    let rows = list_rows(&today);
+    assert!(!rows.is_empty() && rows.len() <= 12, "{}", rows.len());
+    let first_time = elements(&today)
+        .iter()
+        .find(|e| {
+            e["path"].as_str().is_some_and(|p| {
+                p.starts_with(rows[0]["path"].as_str().unwrap()) && p.ends_with("/#0")
+            })
+        })
+        .expect("the first row's time");
+    assert_eq!(first_time["text"], "10:24", "the newest note is first");
+    assert_eq!(rect_of(&today, "tabs")[3], 46.0);
+    assert_eq!(rect_of(&today, "foot")[3], 44.0);
+    assert_eq!(
+        text_of(&today, "saved").as_deref(),
+        Some("Saved locally the moment you type")
+    );
+    assert_eq!(today["viewport"], serde_json::json!([720.0, 482.0]));
+    assert!(tab_numbers(&today).is_empty());
+
+    assert!(
+        tab_numbers(&at("held-early")).is_empty(),
+        "50 ms is too short"
+    );
+    assert_eq!(tab_numbers(&at("held")), ["⌘1", "⌘2", "⌘3", "⌘4"]);
+    assert!(tab_numbers(&at("released")).is_empty());
+
+    let agents = at("cmd3");
+    assert_eq!(selected(&agents), ["tab-agents"]);
+    assert_eq!(
+        text_of(&agents, "empty").as_deref(),
+        Some("No agents tracked yet.")
+    );
+
+    let cycle = |mark: &str| selected(&at(mark));
+    assert_eq!(cycle("tab1"), ["tab-brief"]);
+    assert_eq!(cycle("tab2"), ["tab-agents"]);
+    assert_eq!(cycle("tab3"), ["tab-hooks"]);
+    assert_eq!(cycle("tab4"), ["tab-today"]);
+    assert_eq!(cycle("shift-tab"), ["tab-hooks"]);
+
+    let picked = at("picked");
+    let highlighted: Vec<usize> = list_rows(&picked)
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row["fill"] != "#00000000")
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(highlighted, [1], "two Downs pick the second row");
+}
+
+#[test]
+fn an_empty_day_says_so() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/tabs.json");
+    let dir = scratch("panel-tree-tabs-empty");
+    let today = tree(&script, &dir.join("home"), "today", &dir.join("today.json"));
+    assert_eq!(
+        text_of(&today, "empty").as_deref(),
+        Some("Nothing captured today yet.")
+    );
+    assert!(list_rows(&today).is_empty());
 }

@@ -2,15 +2,17 @@
 //! effects the shell must run, so nothing here touches Rune, the store or the clock.
 
 use std::mem;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rune::TextEdit;
+use rune::{KeyEvent, Mods, TextEdit};
 use sigil_core::writer::Commit;
 use sigil_core::{CaptureContext, Draft, Written};
 
 use super::below::TabsState;
 use super::hint::{self, HintState};
 use super::opening::{self, OpeningState};
+use super::tabs::Keyed;
 use super::toast::{self, Toast};
 
 /// How long after the last keystroke the draft goes to disk. The writer needs well under 1 ms
@@ -28,6 +30,8 @@ pub enum Effect {
     Commit(Draft),
     ClearDraft(Draft),
     Wake(Duration),
+    /// Hands a note to the default editor, which takes the keys on purpose.
+    Open(PathBuf),
 }
 
 pub struct Panel {
@@ -84,6 +88,7 @@ impl Panel {
         self.context = context;
         self.opening = opening::start(now);
         self.toast = None;
+        self.tabs.on_summon();
         self.edit.set_caret(self.edit.text.len());
         self.edit.focused = true;
     }
@@ -153,6 +158,35 @@ impl Panel {
         hint::update(&mut self.hint, "");
         self.toast = Some(Toast::saved(now));
         vec![Effect::Commit(committed), Effect::Wake(toast::SHOWN_FOR)]
+    }
+
+    /// A key the field heard before its editor did. The tabs take it, or `None` leaves it to the
+    /// field. Enter on a field with nothing typed opens the picked note, so Enter either saves
+    /// or opens and never both.
+    pub fn on_field_key(&mut self, event: &KeyEvent) -> Option<Vec<Effect>> {
+        let empty = self.edit.text.trim().is_empty();
+        match self.tabs.on_key(event, empty) {
+            Keyed::Ignored => None,
+            Keyed::Taken => Some(Vec::new()),
+            Keyed::Open(path) => Some(vec![Effect::Open(path)]),
+        }
+    }
+
+    /// The window's modifier keys changed. Holding ⌘ alone starts the tab numbers' timer.
+    pub fn on_mods(&mut self, now: Instant, mods: Mods) -> Vec<Effect> {
+        let wait = self.tabs.on_mods(now, mods);
+        wait.map(Effect::Wake).into_iter().collect()
+    }
+
+    /// Lands what the tabs were waiting for, an index answer or the ⌘ hold, and says whether the
+    /// view changed.
+    pub fn on_tabs_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
+        let landed = self.tabs.take_today();
+        let (revealed, wait) = self.tabs.on_due(now);
+        (
+            landed || revealed,
+            wait.map(Effect::Wake).into_iter().collect(),
+        )
     }
 
     pub fn on_toast_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
