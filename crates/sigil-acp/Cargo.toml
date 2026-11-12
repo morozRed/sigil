@@ -4,4 +4,22 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
+agent-client-protocol = "=5.2.0"
+async-process = "2.5.0"
+futures = "0.3.34"
+jiff = "0.2.42"
+libc = "0.2.191"
+security-framework = "3.7.0"
+serde = "1.0.229"
+serde_json.workspace = true
+serde_yaml_ng = "0.10.0"
+sigil-core = { path = "../sigil-core" }
+tokio = { version = "1", features = ["rt", "time", "signal", "macros", "sync"] }
+
+[dev-dependencies]
+sigil-acp = { path = ".", features = ["test-support"] }
+tempfile = "3.27.0"

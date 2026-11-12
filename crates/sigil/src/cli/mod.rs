@@ -39,6 +39,7 @@ commands! {
     Add in add,
     Show in show,
     Hooks in hooks,
+    Ask in ask, Agents in agents,
 }
 
 /// Run the capture panel. Everything after `panel` goes to Rune (--snap, --tree, --script; --help lists them).
