@@ -72,7 +72,10 @@ fn typing_enter_and_the_toast_show_in_the_field_row() {
 
     let (typed, _) = at("typed");
     assert_eq!(text_of(&typed, "field").as_deref(), Some(LINE));
-    assert_eq!(text_of(&typed, "hint").as_deref(), Some("↵ save"));
+    assert_eq!(
+        text_of(&typed, "hint").as_deref(),
+        Some("↵ save as todo #perf")
+    );
     assert_eq!(text_of(&typed, "toast"), None);
     assert_eq!(typed["viewport"], serde_json::json!([720.0, 48.0]));
 
@@ -94,6 +97,16 @@ fn typing_enter_and_the_toast_show_in_the_field_row() {
     let saved_notes = notes(&home);
     assert_eq!(saved_notes.len(), 1, "one note was committed");
     assert!(saved_notes[0].contains(LINE));
+    assert!(
+        saved_notes[0].contains("\nintent: todo\n"),
+        "{}",
+        saved_notes[0]
+    );
+    assert!(
+        saved_notes[0].contains("\ntags:\n- perf\n"),
+        "{}",
+        saved_notes[0]
+    );
 
     let (gone, _) = at("toast-gone");
     assert_eq!(text_of(&gone, "toast"), None);

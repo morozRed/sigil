@@ -4,7 +4,7 @@ use super::*;
 
 fn panel() -> (Panel, Instant) {
     let now = Instant::now();
-    (Panel::new(now, None, HintState), now)
+    (Panel::new(now, None, HintState::default()), now)
 }
 
 fn type_text(p: &mut Panel, now: Instant, text: &str) -> Vec<Effect> {

@@ -150,6 +150,10 @@ struct DraftHead {
     note: Option<NoteId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<CaptureContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intent: Option<Intent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<Tag>,
 }
 
 /// A live draft has no `note`. A pending commit names the note id it chose.
@@ -159,6 +163,8 @@ pub(crate) fn render_draft(draft: &Draft, note: Option<NoteId>) -> String {
         revision: draft.revision,
         note,
         context: draft.context.clone(),
+        intent: draft.intent,
+        tags: draft.tags.clone(),
     };
     let Value::Mapping(map) = serde_yaml_ng::to_value(head).expect("plain data") else {
         unreachable!("a struct serializes to a mapping")
@@ -181,6 +187,8 @@ pub(crate) fn parse_draft(path: &Path, text: &str) -> Result<(Draft, Option<Note
         revision: head.revision,
         text: body.to_owned(),
         context: head.context,
+        intent: head.intent,
+        tags: head.tags,
     };
     Ok((draft, head.note))
 }

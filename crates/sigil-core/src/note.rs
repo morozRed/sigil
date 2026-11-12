@@ -295,6 +295,10 @@ pub struct Draft {
     pub revision: u64,
     pub text: String,
     pub context: Option<CaptureContext>,
+    /// What the save hint showed. They ride in the pending record, so a commit that recovers
+    /// after a crash writes the note the user saw.
+    pub intent: Option<Intent>,
+    pub tags: Vec<Tag>,
 }
 
 impl Draft {
@@ -304,12 +308,16 @@ impl Draft {
             revision: 0,
             text: text.into(),
             context: None,
+            intent: None,
+            tags: Vec::new(),
         }
     }
 
     pub(crate) fn into_note(self, id: NoteId) -> Note {
         let mut note = Note::with_id(id, self.text, Source::Panel);
         note.context = self.context;
+        note.intent = self.intent;
+        note.tags = self.tags;
         note
     }
 }

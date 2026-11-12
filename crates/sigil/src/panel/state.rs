@@ -149,6 +149,7 @@ impl Panel {
             committed.text.clone_from(&self.edit.text);
             committed.revision += 1;
         }
+        hint::stamp(&self.hint, &mut committed);
         self.edit.clear();
         hint::update(&mut self.hint, "");
         self.toast = Some(Toast::saved(now));

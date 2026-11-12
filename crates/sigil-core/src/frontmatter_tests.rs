@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_yaml_ng::Value;
 
 use super::*;
-use crate::note::{CaptureContext, Draft, Note, Source};
+use crate::note::{CaptureContext, Draft, Intent, Note, Source};
 
 const PATH: &str = "/home/notes/inbox/2026/11/20261109T094112Z-00ABCD.md";
 
@@ -139,6 +139,8 @@ fn unclosed_frontmatter_is_an_error() {
 fn a_draft_and_a_pending_commit_round_trip() {
     let mut draft = Draft::new("half a thought\n---\nstill typing");
     draft.revision = 7;
+    draft.intent = Some(Intent::Todo);
+    draft.tags = vec!["perf".parse().expect("a tag")];
     draft.context = Some(CaptureContext {
         app: "Safari".into(),
         bundle_id: "com.apple.Safari".into(),
@@ -157,4 +159,5 @@ fn a_draft_saved_before_this_format_still_loads() {
     let (draft, note) = parse_draft(Path::new("draft.md"), old).expect("parses");
     assert_eq!(note, None);
     assert_eq!(draft.text, "kept");
+    assert_eq!((draft.intent, draft.tags), (None, Vec::new()));
 }
