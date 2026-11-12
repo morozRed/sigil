@@ -28,6 +28,8 @@ use sigil_core::config::Config;
 use sigil_core::paths::home_dir;
 use sigil_core::{Paths, Store, StoreHandle, Written};
 
+use crate::app;
+use crate::app::url::{self, Url};
 use hint::HintState;
 use perf::Perf;
 use sigil::ui::tokens::{CORNER, FIELD_ROW, WIDTH};
@@ -193,7 +195,28 @@ fn attach_waker(s: &mut Host, waker: Waker) {
     s.panel.tabs.today.set_waker(waker);
 }
 
-/// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr.
+/// A link from outside: `open sigil://summon`, a notification click, `sigil quit`.
+fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
+    let at = Instant::now();
+    match url::parse(raw) {
+        Ok(Url::Summon) if !s.panel.shown => {
+            let effects = s.panel.on_hotkey();
+            s.perf.summoned(at);
+            s.run(effects, tx);
+        }
+        Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
+        Ok(Url::Open(id)) => app::open_note(id),
+        Ok(Url::Quit) => {
+            let effects = s.panel.on_dismiss();
+            s.run(effects, tx);
+            s.me.quit();
+        }
+        Err(rejected) => eprintln!("sigil panel: ignored link {raw:?}: {rejected}"),
+    }
+}
+
+/// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr and as a
+/// notification.
 fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str) {
     for error in me.take_shortcut_errors() {
         match error {
@@ -202,16 +225,21 @@ fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str)
                     .parse::<Shortcut>()
                     .ok()
                     .and_then(|chord| me.shortcut_owner(&chord));
-                eprintln!(
-                    "sigil panel: Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
+                tell(&format!(
+                    "Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
                     owner.as_deref().unwrap_or("unknown"),
-                );
+                ));
             }
-            other => eprintln!(
-                "sigil panel: {hotkey} did not register ({other}). Set `hotkey` in {config_file}."
-            ),
+            other => tell(&format!(
+                "{hotkey} did not register ({other}). Set `hotkey` in {config_file}."
+            )),
         }
     }
+}
+
+fn tell(problem: &str) {
+    eprintln!("sigil panel: {problem}");
+    app::notify::post(&app::notify::hotkey(problem));
 }
 
 /// The store assumes one writer, so a second panel on a home would write duplicate notes and
@@ -295,6 +323,7 @@ fn window(setup: Setup) -> WindowSpec<Host> {
         .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut Host, keys, _| s.panel.on_focus(keys))
         .on_modifiers(keys::on_mods)
+        .on_open_url(on_url)
         .on_ready({
             let hotkey = hotkey.clone();
             move |_| report_shortcut_errors(&ready, &hotkey, &config_file)
