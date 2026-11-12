@@ -109,13 +109,13 @@ impl Panel {
         effects
     }
 
-    /// The field's text changed. An edit that empties it ends the draft, so a draft with no
-    /// text is never saved and the next keystroke starts a new one.
+    /// The field's text changed. An edit that leaves nothing but whitespace ends the draft, so a
+    /// draft with no text is never saved and the next keystroke starts a new one.
     pub fn on_text_changed(&mut self, now: Instant) -> Vec<Effect> {
         self.draft.revision += 1;
         self.draft.text.clone_from(&self.edit.text);
         hint::update(&mut self.hint, &self.edit.text);
-        if self.edit.text.is_empty() {
+        if self.edit.text.trim().is_empty() {
             self.autosave = None;
             let fresh = self.fresh_draft();
             let ended = mem::replace(&mut self.draft, fresh);

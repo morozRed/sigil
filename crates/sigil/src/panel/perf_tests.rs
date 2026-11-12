@@ -67,3 +67,88 @@ fn a_draft_going_durable_is_reported() {
         written[0].starts_with(r#"{"metric":"draft_durable_ms","ms":3.000,"after_last_key_ms":"#)
     );
 }
+
+#[test]
+fn a_perf_file_that_cannot_be_opened_is_dropped_and_the_panel_keeps_going() {
+    let dir = std::env::temp_dir().join(format!("sigil-perf-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let perf = Perf::writing_to(dir.clone());
+    perf.summoned(Instant::now());
+    perf.key(None);
+    perf.draft_durable(Duration::from_millis(3));
+    perf.draft_durable(Duration::from_millis(3));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_only_perf_file_is_dropped_and_the_panel_keeps_going() {
+    use std::os::unix::fs::PermissionsExt;
+    let (perf, path) = perf();
+    std::fs::write(&path, "").expect("file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("mode");
+    if std::fs::OpenOptions::new().append(true).open(&path).is_ok() {
+        return;
+    }
+    perf.draft_durable(Duration::from_millis(3));
+    perf.draft_durable(Duration::from_millis(3));
+    assert_eq!(lines(&path), Vec::<String>::new());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<Vec<Vec<u8>>>>);
+
+struct Recorder {
+    calls: Calls,
+    fail_after: Option<usize>,
+}
+
+impl Write for Recorder {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut calls = self.calls.0.lock().expect("calls");
+        calls.push(buf.to_vec());
+        if self.fail_after.is_some_and(|n| calls.len() > n) {
+            return Err(std::io::Error::other("disk full"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn recording(fail_after: Option<usize>) -> (Perf, Calls) {
+    let calls = Calls::default();
+    let sink = Sink::Open(Box::new(Recorder {
+        calls: calls.clone(),
+        fail_after,
+    }));
+    (Perf::with_sink(sink), calls)
+}
+
+#[test]
+fn each_line_reaches_the_file_in_one_write_with_its_newline() {
+    let (perf, calls) = recording(None);
+    perf.draft_durable(Duration::from_millis(3));
+    perf.draft_durable(Duration::from_millis(4));
+    let calls = calls.0.lock().expect("calls");
+    assert_eq!(calls.len(), 2);
+    for call in calls.iter() {
+        let text = String::from_utf8_lossy(call);
+        assert!(
+            text.ends_with("}\n") && text.matches('\n').count() == 1,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_write_drops_perf_for_the_session() {
+    let (perf, calls) = recording(Some(1));
+    perf.draft_durable(Duration::from_millis(1));
+    perf.draft_durable(Duration::from_millis(2));
+    perf.draft_durable(Duration::from_millis(3));
+    perf.draft_durable(Duration::from_millis(4));
+    assert_eq!(calls.0.lock().expect("calls").len(), 2);
+}

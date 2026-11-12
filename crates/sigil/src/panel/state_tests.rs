@@ -238,6 +238,36 @@ fn clearing_the_field_cancels_the_timer_and_clears_through_the_handle() {
 }
 
 #[test]
+fn a_whitespace_only_field_clears_the_draft_like_an_empty_one() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "a");
+    let first = p.draft.id;
+    p.edit.replace_text("  \t ");
+    let effects = p.on_text_changed(now);
+    assert!(p.autosave.is_none());
+    match effects.as_slice() {
+        [Effect::ClearDraft(ended)] => assert_eq!(ended.id, first),
+        other => panic!("expected one clear, got {other:?}"),
+    }
+    assert_ne!(p.draft.id, first);
+    assert_eq!(p.on_autosave_due(now + AUTOSAVE_DELAY), vec![]);
+}
+
+#[test]
+fn a_leading_space_is_not_autosaved_until_text_follows() {
+    let (mut p, now) = summoned();
+    let effects = type_text(&mut p, now, " ");
+    assert!(p.autosave.is_none());
+    assert!(!effects.iter().any(|e| matches!(e, Effect::SaveDraft(_))));
+    type_text(&mut p, now, "a");
+    assert_eq!(
+        p.on_autosave_due(now + AUTOSAVE_DELAY),
+        vec![Effect::SaveDraft(p.draft.clone())]
+    );
+    assert_eq!(p.draft.text, " a");
+}
+
+#[test]
 fn autosave_hands_over_the_latest_text_after_the_delay() {
     let (mut p, now) = summoned();
     type_text(&mut p, now, "a");

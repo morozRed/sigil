@@ -1,0 +1,61 @@
+use super::*;
+
+const FILE: &str = "/home/x/config.yaml";
+
+fn chord_from(yaml: &str) -> (String, Option<String>) {
+    let config = Config::parse(yaml).expect("config parses");
+    chord(&config.hotkey, FILE)
+}
+
+#[test]
+fn a_chord_rune_parses_is_kept() {
+    assert_eq!(
+        chord_from("hotkey: ctrl+alt+cmd+space\n"),
+        ("ctrl+alt+cmd+space".to_owned(), None)
+    );
+}
+
+#[test]
+fn a_hotkey_rune_cannot_parse_falls_back_and_names_the_value_and_the_file() {
+    for bad in ["cmd+shift+", "banana", "cmd+shift+space+x", "cmd+cmd+space"] {
+        let (used, warning) = chord_from(&format!("hotkey: {bad}\n"));
+        assert_eq!(used, "cmd+shift+space", "{bad}");
+        let warning = warning.unwrap_or_else(|| panic!("no warning for {bad}"));
+        assert!(warning.contains(bad) && warning.contains(FILE), "{warning}");
+    }
+}
+
+#[test]
+fn an_empty_or_null_hotkey_falls_back() {
+    for yaml in [
+        "hotkey:\n",
+        "hotkey: \"\"\n",
+        "hotkey: null\n",
+        "hotkey: '  '\n",
+    ] {
+        let (used, warning) = chord_from(yaml);
+        assert_eq!(used, "cmd+shift+space", "{yaml:?}");
+        assert!(warning.is_some(), "{yaml:?}");
+    }
+}
+
+#[test]
+fn a_missing_hotkey_is_the_default_without_a_warning() {
+    assert_eq!(
+        chord_from("agents: []\n"),
+        ("cmd+shift+space".to_owned(), None)
+    );
+}
+
+#[test]
+fn a_second_lock_on_one_home_is_refused_until_the_first_is_released() {
+    let home = std::env::temp_dir().join(format!("sigil-lock-{}", std::process::id()));
+    let paths = Paths::new(home.clone(), &Config::default());
+    paths.ensure().expect("home");
+    let first = lock_home(&paths).expect("first lock");
+    let refused = lock_home(&paths).expect_err("second lock");
+    assert!(refused.contains("another panel") && refused.contains(&home.display().to_string()));
+    drop(first);
+    lock_home(&paths).expect("lock after release");
+    let _ = std::fs::remove_dir_all(&home);
+}

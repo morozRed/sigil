@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -121,4 +122,67 @@ fn the_first_summon_shows_the_saved_draft() {
     .expect("script");
     let tree = tree(&script, &home, "summoned", &dir.join("tree.json"));
     assert_eq!(text_of(&tree, "field").as_deref(), Some("half a thought"));
+}
+
+#[test]
+fn a_second_panel_on_one_home_exits_and_the_first_keeps_its_note() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/capture.json");
+    let dir = scratch("panel-tree-lock");
+    let home = dir.join("home");
+    let sigil = |home: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sigil"));
+        command.env("SIGIL_HOME", home).env_remove("SIGIL_PERF");
+        command
+    };
+
+    let mut first = sigil(&home)
+        .args(["panel", "--script"])
+        .arg(&script)
+        .arg("--tree")
+        .arg(dir.join("first.json"))
+        .arg("--realtime")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("first panel starts");
+    let mut out = BufReader::new(first.stdout.take().expect("stdout"));
+    let mut line = String::new();
+    while !line.starts_with("rune-mark typed") {
+        line.clear();
+        assert_ne!(
+            out.read_line(&mut line).expect("stdout"),
+            0,
+            "first panel ended early"
+        );
+    }
+
+    let second = sigil(&home)
+        .args(["panel", "--script"])
+        .arg(&script)
+        .arg("--tree")
+        .arg(dir.join("second.json"))
+        .output()
+        .expect("second panel starts");
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(!second.status.success(), "the second panel ran");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains(&home.display().to_string()), "{stderr}");
+
+    let add = sigil(&home)
+        .args(["add", "from the cli"])
+        .output()
+        .expect("add");
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    assert!(first.wait().expect("first panel ends").success());
+    let all = notes(&home);
+    assert_eq!(
+        all.iter().filter(|n| n.contains(LINE)).count(),
+        1,
+        "{all:?}"
+    );
+    assert_eq!(all.iter().filter(|n| n.contains("from the cli")).count(), 1);
 }

@@ -1,7 +1,7 @@
 //! With `SIGIL_PERF=1`, one JSON line per measurement in `state/perf.jsonl`. Without it every
 //! call returns at once.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -14,9 +14,16 @@ pub struct Perf {
     inner: Option<Arc<Mutex<Inner>>>,
 }
 
+/// Perf is a side channel, so a file that cannot be opened or written turns it off for the
+/// session instead of stopping the panel.
+enum Sink {
+    Unopened(PathBuf),
+    Open(Box<dyn Write + Send>),
+    Off,
+}
+
 struct Inner {
-    path: PathBuf,
-    file: Option<File>,
+    sink: Sink,
     summoned: Option<Instant>,
     awaiting_frame: bool,
     awaiting_key: bool,
@@ -37,10 +44,13 @@ impl Perf {
     }
 
     fn writing_to(path: PathBuf) -> Perf {
+        Perf::with_sink(Sink::Unopened(path))
+    }
+
+    fn with_sink(sink: Sink) -> Perf {
         Perf {
             inner: Some(Arc::new(Mutex::new(Inner {
-                path,
-                file: None,
+                sink,
                 summoned: None,
                 awaiting_frame: false,
                 awaiting_key: false,
@@ -126,16 +136,26 @@ impl Perf {
 }
 
 impl Inner {
+    /// One `write_all`, so an append from another process cannot land between a line and its
+    /// newline.
     fn line(&mut self, line: &str) {
-        let path = &self.path;
-        let file = self.file.get_or_insert_with(|| {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .expect("SIGIL_PERF=1 needs a writable state/perf.jsonl")
-        });
-        let _ = writeln!(file, "{line}");
+        if let Sink::Unopened(path) = &self.sink {
+            let opened = OpenOptions::new().create(true).append(true).open(path);
+            self.sink = match opened {
+                Ok(file) => Sink::Open(Box::new(file)),
+                Err(error) => {
+                    eprintln!("sigil panel: perf off, {}: {error}", path.display());
+                    Sink::Off
+                }
+            };
+        }
+        let Sink::Open(out) = &mut self.sink else {
+            return;
+        };
+        if let Err(error) = out.write_all(format!("{line}\n").as_bytes()) {
+            eprintln!("sigil panel: perf off, write failed: {error}");
+            self.sink = Sink::Off;
+        }
     }
 }
 

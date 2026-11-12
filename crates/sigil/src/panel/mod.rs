@@ -5,6 +5,8 @@ mod context;
 mod hint;
 mod keys;
 #[cfg(test)]
+mod mod_tests;
+#[cfg(test)]
 mod motion_tests;
 mod opening;
 mod perf;
@@ -12,6 +14,7 @@ mod state;
 mod toast;
 mod view;
 
+use std::fs::{File, TryLockError};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -169,9 +172,48 @@ fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str)
     }
 }
 
+/// The store assumes one writer, so a second panel on a home would write duplicate notes and
+/// could commit the other's unfinished draft. The lock lives as long as the returned file.
+fn lock_home(paths: &Paths) -> Result<File, String> {
+    let home = paths.home.display();
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(paths.state.join("panel.lock"))
+        .map_err(|error| format!("{home}: {error}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!("another panel already runs on {home}")),
+        Err(TryLockError::Error(error)) => Err(format!("{home}: {error}")),
+    }
+}
+
+/// A chord Rune cannot parse registers nothing, and a dead hotkey in an app with no Dock icon
+/// is invisible, so it falls back to the default and says why.
+fn chord(hotkey: &str, config_file: &str) -> (String, Option<String>) {
+    if hotkey.parse::<Shortcut>().is_ok() {
+        return (hotkey.to_owned(), None);
+    }
+    let default = Config::default().hotkey;
+    let warning =
+        format!("sigil panel: hotkey {hotkey:?} in {config_file} is not a chord, using {default}");
+    (default, Some(warning))
+}
+
 pub fn run(rune_args: Vec<String>) -> ExitCode {
     let setup = match Setup::load() {
         Ok(setup) => setup,
+        Err(error) => {
+            eprintln!("sigil panel: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(error) = setup.paths.ensure() {
+        eprintln!("sigil panel: {error}");
+        return ExitCode::FAILURE;
+    }
+    let _lock = match lock_home(&setup.paths) {
+        Ok(lock) => lock,
         Err(error) => {
             eprintln!("sigil panel: {error}");
             return ExitCode::FAILURE;
@@ -196,8 +238,11 @@ fn window(setup: Setup) -> WindowSpec<Host> {
         ..AppSpec::new("Sigil", (WIDTH, FIELD_ROW), || unreachable!(), view::view)
     };
     let perf = Perf::from_env(setup.paths.state.clone());
-    let hotkey = setup.config.hotkey.clone();
     let config_file = setup.paths.config_file().display().to_string();
+    let (hotkey, warning) = chord(&setup.config.hotkey, &config_file);
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
     let app = App::new(spec).windowless();
     let me = app.handle();
     let ready = me.clone();
