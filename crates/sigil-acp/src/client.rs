@@ -28,16 +28,14 @@ use crate::policy::{Policy, Verdict};
 use crate::profile::Launch;
 use crate::session::{Activity, AgentSession, Attached, Outcome, StopReason};
 
-/// How long an agent gets to answer `session/cancel` before Sigil kills it. The Claude adapter
-/// answered in 44 ms in spike A3. With the two shutdown waits below, a stuck agent is gone 2 s
-/// after the cancel, as SG-06 asks.
+/// With `EXIT_GRACE` and `TERM_GRACE`, a stuck agent is gone 2 s after `session/cancel`, as SG-06
+/// requires. The Claude adapter answered a cancel in 44 ms in spike A3.
 const CANCEL_GRACE: Duration = Duration::from_millis(1000);
-/// How long an agent gets to exit by itself once its stdin closes, and then after `SIGTERM`.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 const TERM_GRACE: Duration = Duration::from_millis(500);
 const STDERR_LINES: usize = 20;
 
-/// The read-only switch from spike A3. `tools` leaves Claude Code without Write and Bash, and
+/// Claude Code's read-only switch. `tools` leaves Claude Code without Write and Bash, and
 /// `settingSources: []` keeps the user's own hooks, MCP servers and CLAUDE.md out of the run.
 pub fn read_only_meta() -> Map<String, Value> {
     let Value::Object(meta) = json!({
@@ -55,7 +53,6 @@ pub struct Ask {
     pub attach: Option<Attached>,
 }
 
-/// What a caller sees while the turn streams.
 #[derive(Debug)]
 pub enum Event<'a> {
     Text(&'a str),
@@ -68,7 +65,7 @@ pub struct Finished {
     pub path: PathBuf,
 }
 
-/// What `initialize` told Sigil about an agent, kept as JSON so the wire types stay inside.
+/// Kept as JSON so the protocol crate's wire types stay out of Sigil's public API.
 #[derive(Debug)]
 pub struct Checked {
     pub name: Option<String>,
@@ -310,11 +307,8 @@ impl Turn {
         }
     }
 
-    /// The first ending wins. A late prompt response after a forced cancel does not rewrite it.
     fn end(&mut self, outcome: Outcome) {
-        if let Some(session) = &mut self.session
-            && session.outcome.is_none()
-        {
+        if let Some(session) = &mut self.session {
             session.outcome = Some(outcome);
             session.ended = Some(Timestamp::now());
         }
@@ -415,8 +409,6 @@ impl AgentProcess {
         Ok((ByteStreams::new(stdin, stdout), agent))
     }
 
-    /// Stops the agent once the connection is over, and describes its exit when it failed on
-    /// its own, before Sigil signalled it.
     async fn finish(&mut self) -> Option<String> {
         let group = self.child.id() as libc::pid_t;
         let signal = |sig| {

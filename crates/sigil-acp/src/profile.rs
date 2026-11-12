@@ -9,8 +9,7 @@ use sigil_core::{AgentId, Config};
 
 use crate::Error;
 
-/// A profile ready to spawn: the command found, and every Keychain secret read. It lives only
-/// in memory, so a secret never reaches disk.
+/// `env` holds secrets read from the Keychain, so `Debug` prints only its keys.
 #[derive(Clone)]
 pub struct Launch {
     pub agent: AgentId,
@@ -32,8 +31,7 @@ impl std::fmt::Debug for Launch {
     }
 }
 
-/// Used for `--agent claude` when config.yaml has no `claude` entry. The pin is the adapter
-/// version spike A3 checked.
+/// The pin is the adapter version spike A3 checked.
 static CLAUDE: LazyLock<AgentProfile> = LazyLock::new(|| AgentProfile {
     id: "claude".parse().expect("claude is a valid agent id"),
     command: "npx".into(),

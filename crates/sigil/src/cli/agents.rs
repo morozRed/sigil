@@ -18,7 +18,7 @@ enum AgentsCommand {
     List,
     /// Start the agent and send ACP `initialize` only, then stop it.
     Check {
-        /// The agent's id in config.yaml.
+        /// The agent's id in config.yaml, or `claude` for the built-in Claude Code adapter.
         id: AgentId,
     },
 }

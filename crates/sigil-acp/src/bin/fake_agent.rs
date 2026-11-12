@@ -64,7 +64,7 @@ fn parse() -> Script {
 }
 
 impl Script {
-    /// `pong` alone by default. Numbered chunks let a test check order and loss.
+    /// Numbered so a test can check order and loss.
     fn chunks(&self) -> Vec<String> {
         if self.updates == 0 {
             return vec!["pong".into()];
@@ -205,7 +205,6 @@ impl Agent {
         respond(id, PromptResponse::new(StopReason::EndTurn));
     }
 
-    /// Sends a request to the client and waits for its answer, as a compact JSON string.
     fn call(&mut self, method: &str, params: impl serde::Serialize) -> String {
         self.next_id += 1;
         let id = json!(format!("fake-{}", self.next_id));

@@ -39,7 +39,6 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// What happened in a turn besides the reply text, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Activity {
     Tool {
@@ -67,8 +66,6 @@ pub struct Attached {
     pub path: PathBuf,
 }
 
-/// One prompt turn with one agent. It is saved as an `agent_session` note when the turn ends,
-/// however it ends, so a crash still leaves the reply streamed so far.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentSession {
     pub session: SessionId,

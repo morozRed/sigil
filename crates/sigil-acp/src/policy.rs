@@ -17,8 +17,6 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// The roots are resolved once here, so a read is judged by where its path really lands
-    /// after symlinks and `..`, never by how it is spelled.
     pub fn new(rule: PermissionPolicy, notes: &Path, cwd: &Path) -> Policy {
         let roots = match rule {
             PermissionPolicy::NotesAndCwd => vec![notes, cwd],
