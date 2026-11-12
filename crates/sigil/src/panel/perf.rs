@@ -1,0 +1,134 @@
+//! With `SIGIL_PERF=1`, one JSON line per measurement in `state/perf.jsonl`. Without it every
+//! call returns at once.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rune::{FrameEncoded, FrameOutcome};
+
+#[derive(Clone, Default)]
+pub struct Perf {
+    inner: Option<Arc<Mutex<Inner>>>,
+}
+
+struct Inner {
+    path: PathBuf,
+    file: Option<File>,
+    summoned: Option<Instant>,
+    awaiting_frame: bool,
+    awaiting_key: bool,
+    keys: Vec<(Instant, Duration)>,
+    last_key: Option<Instant>,
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+impl Perf {
+    pub fn from_env(state: PathBuf) -> Perf {
+        if std::env::var_os("SIGIL_PERF").is_none_or(|v| v != "1") {
+            return Perf::default();
+        }
+        Perf {
+            inner: Some(Arc::new(Mutex::new(Inner {
+                path: state.join("perf.jsonl"),
+                file: None,
+                summoned: None,
+                awaiting_frame: false,
+                awaiting_key: false,
+                keys: Vec::new(),
+                last_key: None,
+            }))),
+        }
+    }
+
+    fn with(&self, f: impl FnOnce(&mut Inner)) {
+        if let Some(inner) = &self.inner {
+            f(&mut inner.lock().unwrap_or_else(|p| p.into_inner()));
+        }
+    }
+
+    pub fn summoned(&self, at: Instant) {
+        self.with(|p| {
+            p.summoned = Some(at);
+            p.awaiting_frame = true;
+            p.awaiting_key = true;
+        });
+    }
+
+    /// A typed key reached the field. `input_time` is when the system delivered it.
+    pub fn key(&self, input_time: Option<Instant>) {
+        self.with(|p| {
+            let now = Instant::now();
+            p.last_key = Some(now);
+            let Some(summoned) = p.summoned else {
+                return;
+            };
+            if std::mem::take(&mut p.awaiting_key) {
+                let late = now.saturating_duration_since(summoned);
+                p.line(&format!(
+                    r#"{{"metric":"first_key_arrival_ms","ms":{:.3}}}"#,
+                    ms(late)
+                ));
+            }
+            if let Some(sent) = input_time {
+                p.keys
+                    .push((sent, sent.saturating_duration_since(summoned)));
+            }
+        });
+    }
+
+    pub fn frame(&self, frame: &FrameEncoded) {
+        if frame.outcome() != FrameOutcome::Drawn {
+            return;
+        }
+        self.with(|p| {
+            let drawn = frame.at();
+            if let (true, Some(summoned)) = (std::mem::take(&mut p.awaiting_frame), p.summoned) {
+                let took = drawn.saturating_duration_since(summoned);
+                p.line(&format!(
+                    r#"{{"metric":"summon_to_drawn_ms","ms":{:.3}}}"#,
+                    ms(took)
+                ));
+            }
+            for (sent, since_summon) in std::mem::take(&mut p.keys) {
+                let took = drawn.saturating_duration_since(sent);
+                p.line(&format!(
+                    r#"{{"metric":"key_to_encode_ms","ms":{:.3},"since_summon_ms":{:.3}}}"#,
+                    ms(took),
+                    ms(since_summon)
+                ));
+            }
+        });
+    }
+
+    /// `durable` is the writer's time from the handover to the file landing. `after_last_key_ms`
+    /// runs from the last typed key to this report, so it also holds the debounce wait.
+    pub fn draft_durable(&self, durable: Duration) {
+        self.with(|p| {
+            let since_key = p.last_key.map_or(0.0, |k| ms(k.elapsed()));
+            p.line(&format!(
+                r#"{{"metric":"draft_durable_ms","ms":{:.3},"after_last_key_ms":{since_key:.3}}}"#,
+                ms(durable),
+            ));
+        });
+    }
+}
+
+impl Inner {
+    fn line(&mut self, line: &str) {
+        let path = &self.path;
+        let file = self.file.get_or_insert_with(|| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("SIGIL_PERF=1 needs a writable state/perf.jsonl")
+        });
+        let _ = writeln!(file, "{line}");
+    }
+}

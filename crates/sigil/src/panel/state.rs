@@ -1,0 +1,192 @@
+//! The panel as a state machine. Every transition takes the time it happens at and returns the
+//! effects the shell must run, so nothing here touches Rune, the store or the clock.
+
+use std::mem;
+use std::time::{Duration, Instant};
+
+use rune::TextEdit;
+use sigil_core::writer::Commit;
+use sigil_core::{CaptureContext, Draft, Written};
+
+use super::below::TabsState;
+use super::hint::{self, HintState};
+use super::opening::{self, OpeningState};
+use super::toast::{self, Toast};
+
+/// How long after the last keystroke the draft goes to disk. The writer needs well under 1 ms
+/// for it, so a draft is durable about 100 ms after the last key, inside the 150 ms budget.
+pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Capture,
+    Place,
+    Show,
+    Hide,
+    Focus,
+    SaveDraft(Draft),
+    Commit(Draft),
+    ClearDraft(Draft),
+    Wake(Duration),
+}
+
+pub struct Panel {
+    pub edit: TextEdit,
+    pub draft: Draft,
+    pub autosave: Option<Instant>,
+    pub shown: bool,
+    pub keys: bool,
+    pub opening: OpeningState,
+    pub context: Option<CaptureContext>,
+    pub hint: HintState,
+    pub tabs: TabsState,
+    pub toast: Option<Toast>,
+}
+
+impl Panel {
+    pub fn new(now: Instant, restored: Option<Draft>, hint: HintState) -> Panel {
+        let draft = restored.unwrap_or_else(|| Draft::new(""));
+        let mut edit = TextEdit::new(draft.text.clone());
+        edit.set_caret(edit.text.len());
+        let mut panel = Panel {
+            edit,
+            context: draft.context.clone(),
+            draft,
+            autosave: None,
+            shown: false,
+            keys: false,
+            opening: opening::start(now),
+            hint,
+            tabs: Default::default(),
+            toast: None,
+        };
+        hint::update(&mut panel.hint, &panel.edit.text);
+        panel
+    }
+
+    /// A hidden panel is summoned. A shown panel that holds keys is hidden, and one that does
+    /// not takes them back, so a hotkey press never hides a panel the user was about to type in.
+    pub fn on_hotkey(&mut self) -> Vec<Effect> {
+        match (self.shown, self.keys) {
+            (false, _) => {
+                self.shown = true;
+                vec![Effect::Capture, Effect::Place, Effect::Show]
+            }
+            (true, false) => vec![Effect::Focus],
+            (true, true) => self.on_dismiss(),
+        }
+    }
+
+    /// The context was captured before the panel shows, so it names the app the user came from.
+    pub fn on_summon(&mut self, now: Instant, context: Option<CaptureContext>) {
+        if self.draft.text.is_empty() {
+            self.draft.context.clone_from(&context);
+        }
+        self.context = context;
+        self.opening = opening::start(now);
+        self.toast = None;
+        self.edit.set_caret(self.edit.text.len());
+        self.edit.focused = true;
+    }
+
+    pub fn on_focus(&mut self, keys: bool) {
+        self.keys = keys;
+    }
+
+    pub fn on_dismiss(&mut self) -> Vec<Effect> {
+        if !mem::replace(&mut self.shown, false) {
+            return Vec::new();
+        }
+        self.keys = false;
+        self.toast = None;
+        vec![Effect::Hide]
+    }
+
+    /// The field's text changed. An edit that empties it ends the draft, so a draft with no
+    /// text is never saved and the next keystroke starts a new one.
+    pub fn on_text_changed(&mut self, now: Instant) -> Vec<Effect> {
+        self.draft.revision += 1;
+        self.draft.text.clone_from(&self.edit.text);
+        hint::update(&mut self.hint, &self.edit.text);
+        if self.edit.text.is_empty() {
+            self.autosave = None;
+            let fresh = self.fresh_draft();
+            let ended = mem::replace(&mut self.draft, fresh);
+            return vec![Effect::ClearDraft(ended)];
+        }
+        self.autosave = Some(now + AUTOSAVE_DELAY);
+        vec![Effect::Wake(AUTOSAVE_DELAY)]
+    }
+
+    pub fn on_autosave_due(&mut self, now: Instant) -> Vec<Effect> {
+        match self.autosave {
+            Some(due) if due <= now => {
+                self.autosave = None;
+                vec![Effect::SaveDraft(self.draft.clone())]
+            }
+            Some(due) => vec![Effect::Wake(due - now)],
+            None => Vec::new(),
+        }
+    }
+
+    /// Enter commits the line, clears the field and leaves the panel shown with keys, so the
+    /// next line can follow at once.
+    pub fn on_submit(&mut self, now: Instant) -> Vec<Effect> {
+        if self.edit.text.trim().is_empty() {
+            return Vec::new();
+        }
+        self.autosave = None;
+        let fresh = self.fresh_draft();
+        let mut committed = mem::replace(&mut self.draft, fresh);
+        if committed.text != self.edit.text {
+            committed.text.clone_from(&self.edit.text);
+            committed.revision += 1;
+        }
+        self.edit.clear();
+        hint::update(&mut self.hint, "");
+        self.toast = Some(Toast::saved(now));
+        vec![Effect::Commit(committed), Effect::Wake(toast::SHOWN_FOR)]
+    }
+
+    pub fn on_toast_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
+        match self.toast {
+            Some(toast) if toast.until <= now => {
+                self.toast = None;
+                (true, Vec::new())
+            }
+            Some(toast) => (false, vec![Effect::Wake(toast.until - now)]),
+            None => (false, Vec::new()),
+        }
+    }
+
+    /// A commit that failed puts its text back, but only into an empty field, so it never
+    /// replaces the next line. The draft keeps its id, so a retry reuses the note id its pending
+    /// record chose.
+    pub fn on_written(&mut self, written: Written) {
+        let Written::CommitFailed { commit, .. } = written else {
+            return;
+        };
+        self.toast = None;
+        let Commit::Draft(failed) = *commit else {
+            return;
+        };
+        if !self.edit.text.is_empty() {
+            return;
+        }
+        self.edit.replace_text(failed.text.clone());
+        self.edit.set_caret(self.edit.text.len());
+        hint::update(&mut self.hint, &self.edit.text);
+        self.draft = failed;
+    }
+
+    fn fresh_draft(&self) -> Draft {
+        Draft {
+            context: self.context.clone(),
+            ..Draft::new("")
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;
