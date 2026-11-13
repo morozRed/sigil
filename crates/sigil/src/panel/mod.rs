@@ -161,6 +161,10 @@ impl Setup {
             arrival,
         };
         host.panel.tabs.attach(paths);
+        host.panel
+            .tabs
+            .enable_brief_on_summon(self.config.brief.open_on_summon);
+        host.panel.tabs.brief.request();
         Ok(host)
     }
 }
@@ -229,6 +233,15 @@ fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
     match url::parse(raw) {
         Ok(Url::Summon) if !s.panel.shown => on_hotkey(s, tx),
         Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
+        Ok(Url::Brief) => {
+            if !s.panel.shown {
+                on_hotkey(s, tx);
+            } else {
+                s.run([Effect::Focus], tx);
+            }
+            s.panel.tabs.show_brief();
+            s.panel.tabs.brief.request();
+        }
         Ok(Url::Open(id)) => app::open_note(id),
         Ok(Url::Quit) => {
             let effects = s.panel.on_quit();

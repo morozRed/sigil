@@ -3591,6 +3591,7 @@ dependencies = [
 name = "sigil-hooks"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "jiff",
  "libc",
  "plist",
@@ -3598,6 +3599,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sigil-core",
+ "sigil-index",
  "tempfile",
  "ulid",
 ]

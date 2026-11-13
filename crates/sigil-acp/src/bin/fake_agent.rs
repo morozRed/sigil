@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 const USAGE: &str = "fake_agent [--updates N] [--size BYTES] [--delay-ms MS] [--crash-after N] \
                      [--read PATH] [--read-burst N] [--ask-permission] [--early] [--narrate] [--stop-reason RAW] \
-                     [--hang] [--record FILE] [--emit-only]";
+                     [--hang] [--record FILE] [--reply TEXT] [--emit-only]";
 
 #[derive(Default)]
 struct Script {
@@ -39,6 +39,7 @@ struct Script {
     /// Takes the prompt, then never answers or exits until it is killed.
     hang: bool,
     record: Option<PathBuf>,
+    reply: Option<String>,
     emit_only: bool,
 }
 
@@ -67,6 +68,7 @@ fn parse() -> Script {
             "--read" => script.read = Some(value().into()),
             "--read-burst" => script.read_burst = number(),
             "--record" => script.record = Some(value().into()),
+            "--reply" => script.reply = Some(value()),
             "--ask-permission" => script.ask_permission = true,
             "--early" => script.early = true,
             "--narrate" => script.narrate = true,
@@ -82,6 +84,9 @@ fn parse() -> Script {
 impl Script {
     /// Numbered so a test can check order and loss.
     fn chunks(&self) -> Vec<String> {
+        if let Some(reply) = &self.reply {
+            return vec![reply.clone()];
+        }
         if self.updates == 0 {
             return vec!["pong".into()];
         }
