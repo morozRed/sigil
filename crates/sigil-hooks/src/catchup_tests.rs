@@ -438,6 +438,60 @@ fn a_live_run_is_left_alone_and_a_recycled_pid_is_reported() {
     assert_eq!(posts.count(), 1);
 }
 
+fn agent_brief(timeout: &str) -> Hook {
+    let yaml = format!(
+        "title: Morning brief\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - run_agent: {{agent: claude, prompt: brief.md, timeout: {timeout}}}\n"
+    );
+    parse("brief".parse().unwrap(), &yaml).expect("hook parses")
+}
+
+fn claim_for(paths: &Paths, hook: &Hook) {
+    let key = SlotKey {
+        hook: hook.id.clone(),
+        slot: Slot(zoned("2026-11-10T08:30").timestamp()),
+    };
+    RunLog::new(paths)
+        .claim(
+            &key,
+            FiredBy::Launchd,
+            zoned("2026-11-10T08:30:00").timestamp(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_live_pid_without_an_agent_step_is_stuck_after_an_hour() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let hook = brief();
+    claim_for(&paths, &hook);
+
+    let inside = tick(&paths, &hook, &zoned("2026-11-10T09:20:00"), &Silent).unwrap();
+    assert!(matches!(inside, Ticked::Idle), "{inside:?}");
+    let past = tick(&paths, &hook, &zoned("2026-11-10T09:40:00"), &Silent).unwrap();
+
+    assert!(matches!(past, Ticked::Reported(_)), "{past:?}");
+    assert_eq!(stuck_after(&hook), MIN_STUCK);
+}
+
+#[test]
+fn a_live_pid_is_stuck_after_twice_the_longest_agent_timeout() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let hook = agent_brief("2h");
+    claim_for(&paths, &hook);
+
+    let within = tick(&paths, &hook, &zoned("2026-11-10T12:00:00"), &Silent).unwrap();
+    assert!(
+        matches!(within, Ticked::Idle),
+        "3.5 h into a 4 h limit: {within:?}"
+    );
+    let past = tick(&paths, &hook, &zoned("2026-11-10T13:00:00"), &Silent).unwrap();
+
+    assert!(matches!(past, Ticked::Reported(_)), "{past:?}");
+    assert_eq!(stuck_after(&hook), Duration::from_secs(4 * 60 * 60));
+}
+
 #[test]
 fn a_failed_slot_posts_once_and_retries_never_post_again() {
     let home = tempfile::tempdir().unwrap();

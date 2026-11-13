@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
 use sigil_core::{HookId, Paths, Result};
 
-use crate::hook::{Hook, MissedPolicy, Trigger};
+use crate::hook::{Action, Hook, MissedPolicy, Trigger};
 use crate::runlog::{Claim, FiredBy, RunId, RunLog, RunOutcome, RunRecord, SlotKey};
 use crate::runner::{self, Ran};
 use crate::schedule::{Schedule, Slot};
@@ -22,9 +22,9 @@ use crate::schedule::{Schedule, Slot};
 /// A slot reached this soon after its time is launchd firing on time. Later is a catch-up.
 pub const ON_TIME: Duration = Duration::from_secs(60);
 
-/// A `running` record this old whose process is still alive is not a run, it is a recycled pid.
-/// The longest legitimate run is an agent step, whose timeout defaults to 10 minutes.
-pub const STUCK_AFTER: Duration = Duration::from_secs(3 * 60 * 60);
+/// A `running` record whose process is still alive is not a run once it is older than this, or
+/// than twice the hook's longest agent timeout, whichever is longer. It is a recycled pid or a hang.
+pub const MIN_STUCK: Duration = Duration::from_secs(60 * 60);
 
 /// At most this many unrecorded slots before the latest are closed as superseded in one tick.
 const SUPERSEDED_LIMIT: usize = 14;
@@ -132,7 +132,7 @@ pub fn due(paths: &Paths, hook: &Hook, now: &Zoned) -> Result<Due> {
         hook: hook.id.clone(),
         slot: latest,
     };
-    match inspect(&log, &key, now)? {
+    match inspect(&log, hook, &key, now)? {
         Slotted::Handled => return Ok(Due::Nothing),
         Slotted::Stuck(record) => return Ok(Due::Stuck(*record)),
         Slotted::Free => {}
@@ -172,7 +172,7 @@ pub fn fire(
         hook: hook.id.clone(),
         slot,
     };
-    match inspect(&RunLog::new(paths), &key, now)? {
+    match inspect(&RunLog::new(paths), hook, &key, now)? {
         Slotted::Handled => Ok(Ticked::Idle),
         Slotted::Stuck(record) => close_stuck(paths, hook, *record, now, notifier),
         Slotted::Free => {
@@ -193,19 +193,32 @@ enum Slotted {
 }
 
 /// A slot is free when no record holds it or its record is a `running` one whose process died.
-fn inspect(log: &RunLog, key: &SlotKey, now: &Zoned) -> Result<Slotted> {
+fn inspect(log: &RunLog, hook: &Hook, key: &SlotKey, now: &Zoned) -> Result<Slotted> {
     let Some(held) = log.for_slot(key)? else {
         return Ok(Slotted::Free);
     };
     Ok(match held.outcome {
         RunOutcome::Running { .. } if held.is_abandoned() => Slotted::Free,
-        RunOutcome::Running { .. } if outlived(&held, now) => Slotted::Stuck(Box::new(held)),
+        RunOutcome::Running { .. } if outlived(hook, &held, now) => Slotted::Stuck(Box::new(held)),
         _ => Slotted::Handled,
     })
 }
 
-fn outlived(held: &RunRecord, now: &Zoned) -> bool {
-    lateness_since(now.timestamp(), held.started) > STUCK_AFTER
+pub fn stuck_after(hook: &Hook) -> Duration {
+    let longest_agent = hook
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Action::RunAgent { timeout, .. } => Some(*timeout),
+            _ => None,
+        })
+        .max()
+        .unwrap_or_default();
+    MIN_STUCK.max(longest_agent.saturating_mul(2))
+}
+
+fn outlived(hook: &Hook, held: &RunRecord, now: &Zoned) -> bool {
+    lateness_since(now.timestamp(), held.started) > stuck_after(hook)
 }
 
 fn verdict(policy: MissedPolicy, missed_by: Duration, slot: Slot, tz: &TimeZone) -> Verdict {
