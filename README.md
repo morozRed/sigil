@@ -2,7 +2,7 @@
 
 Sigil is a capture panel and CLI for macOS. Press ⌘⇧Space, type a line, and press Enter to save it as Markdown. The panel stays open for the next note. Press Esc to return to the previous app and keep any draft.
 
-![A draft in Sigil's capture field above four sample notes in the Today tab](docs/assets/panel.png)
+![Sigil’s orange star beside a draft in the capture field, above four sample notes in Today](docs/assets/panel.png)
 
 <sub>The built app rendered offscreen with Rune and sample notes.</sub>
 
