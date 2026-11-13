@@ -49,7 +49,8 @@ impl Default for HintRules {
     }
 }
 
-/// A word ends at a character that is not a letter, a digit or `_`, as the design's `\b` does.
+/// A word ends at a character that is not a Unicode letter, digit or `_`. The design's JS `\b` counts
+/// only ASCII, so `fixedé` has no hint here and does in the design.
 pub fn infer(text: &str, rules: &HintRules) -> Hint {
     let text = text.trim().to_lowercase();
     Hint {
