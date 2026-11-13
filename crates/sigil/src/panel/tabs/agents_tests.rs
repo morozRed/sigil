@@ -360,25 +360,25 @@ fn the_open_tab_rereads_once_a_second_and_a_hidden_one_never() {
     let t0 = Instant::now();
     let ms = Duration::from_millis;
     assert_eq!(
-        agents.on_due(t0, false),
+        agents.refresh_due(t0, false),
         None,
         "a hidden panel schedules nothing"
     );
     assert_eq!(
-        agents.on_due(t0, true),
+        agents.refresh_due(t0, true),
         Some(REFRESH),
         "showing the tab reads at once"
     );
     assert_eq!(
-        agents.on_due(t0 + ms(400), true),
+        agents.refresh_due(t0 + ms(400), true),
         None,
         "a frame between ticks asks for nothing"
     );
-    assert_eq!(agents.on_due(t0 + ms(999), true), None);
-    assert_eq!(agents.on_due(t0 + ms(1000), true), Some(REFRESH));
-    assert_eq!(agents.on_due(t0 + ms(1500), false), None);
+    assert_eq!(agents.refresh_due(t0 + ms(999), true), None);
+    assert_eq!(agents.refresh_due(t0 + ms(1000), true), Some(REFRESH));
+    assert_eq!(agents.refresh_due(t0 + ms(1500), false), None);
     assert_eq!(
-        agents.on_due(t0 + ms(1600), true),
+        agents.refresh_due(t0 + ms(1600), true),
         Some(REFRESH),
         "coming back reads at once, not at the old tick"
     );
@@ -398,7 +398,7 @@ fn only_a_shown_panel_on_the_agents_tab_wakes_for_a_refresh() {
     assert!(hidden.is_empty());
 
     let (_, shown) = panel_on_agents(true).on_tabs_due(now);
-    assert_eq!(shown, vec![Effect::Wake(REFRESH)]);
+    assert_eq!(shown, vec![Effect::RefreshAgents, Effect::Wake(REFRESH)]);
 
     let mut elsewhere = panel_on_agents(true);
     elsewhere.tabs.select(Tab::Hooks);
@@ -417,31 +417,21 @@ fn with_sessions(sessions: Vec<LiveSession>) -> Panel {
     panel
 }
 
-fn path_of(panel: &Panel, at: usize) -> PathBuf {
-    panel.tabs.agents.rows[at].path.clone()
-}
-
 #[test]
 fn enter_on_a_picked_row_opens_the_session_note() {
-    let mut panel = with_sessions(vec![waiting("asking", 5), running("working", 60)]);
+    let home = Home::new("selected-note");
+    let session = running("working", 60);
+    let note = session_note(&home, &session);
+    home.store().put(&session).expect("put");
+    let mut panel = panel_reading(&home);
     assert_eq!(
         panel.on_field_key(&plain(Key::Enter)),
         None,
         "nothing is picked yet"
     );
-    assert_eq!(panel.on_field_key(&plain(Key::Down)), Some(vec![]));
-    assert_eq!(panel.on_field_key(&plain(Key::Down)), Some(vec![]));
-    let want = path_of(&panel, 1);
-    assert!(
-        want.ends_with(
-            Path::new("agents")
-                .join(at(660).strftime("%Y/%m").to_string())
-                .join("working.md")
-        )
-    );
     assert_eq!(
-        panel.on_field_key(&plain(Key::Enter)),
-        Some(vec![Effect::Open(want)])
+        enter_on_first_row(&mut panel),
+        Some(vec![Effect::Open(note)])
     );
 }
 
@@ -465,7 +455,10 @@ fn the_pick_follows_its_session_through_a_reorder_and_dies_with_it() {
     assert!(picked.ends_with("c.md"));
     assert_eq!(panel.tabs.picked_row(), Some(2));
 
-    let sessions = vec![waiting("c", 5), running("a", 100), running("b", 200)];
+    let mut c = running("c", 300);
+    c.state = AgentState::WaitingOnYou;
+    c.since = at(5);
+    let sessions = vec![c, running("a", 100), running("b", 200)];
     panel.tabs.agents.show(snap(sessions));
     assert_eq!(
         panel.tabs.picked_row(),
@@ -571,7 +564,7 @@ fn a_note_moved_while_the_tab_is_open_is_found_on_the_next_read() {
     let home = Home::new("moved-late");
     let session = running("late1", 60);
     home.store().put(&session).expect("put");
-    let at_home = note_path(&home.paths, &session);
+    let at_home = session_note_path(&home.paths, &session);
     std::fs::create_dir_all(at_home.parent().expect("parent")).expect("dir");
     std::fs::rename(session_note(&home, &session), &at_home).expect("place");
     let mut panel = panel_reading(&home);
@@ -581,12 +574,19 @@ fn a_note_moved_while_the_tab_is_open_is_found_on_the_next_read() {
     );
 
     let first = move_to(&home, &at_home, "one.md");
+    let unrelated = |name| {
+        Store::new(home.paths.clone())
+            .commit(&Note::new(name, Source::Cli))
+            .expect("ordinary note")
+    };
+    std::fs::rename(unrelated("old path reused"), at_home).expect("reuse original path");
     reread(&mut panel);
     assert_eq!(
         enter_on_first_row(&mut panel),
         Some(vec![Effect::Open(first.clone())])
     );
     let second = move_to(&home, &first, "two.md");
+    std::fs::rename(unrelated("cached path reused"), first).expect("reuse cached path");
     reread(&mut panel);
     assert_eq!(
         enter_on_first_row(&mut panel),
@@ -600,13 +600,12 @@ fn a_session_with_no_note_does_not_walk_notes_on_every_read() {
     let session = running("nonote1", 60);
     home.store().put(&session).expect("put");
     let mut panel = panel_reading(&home);
-    let own = panel.tabs.agents.rows[0].path.clone();
 
     session_note(&home, &session);
     reread(&mut panel);
     assert_eq!(
         enter_on_first_row(&mut panel),
-        Some(vec![Effect::Open(own)]),
+        None,
         "the miss is remembered, so the second read did not walk"
     );
 }

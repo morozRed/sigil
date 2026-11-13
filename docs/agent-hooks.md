@@ -1,6 +1,10 @@
 # Agent hooks
 
-Sigil tracks your Claude Code and Codex sessions through their hooks. Each hook pipes its event to `sigil ingest`, which keeps one live state file per session under `~/.sigil/state/agents/` and one `agent_session` note per session under `~/.sigil/notes/agents/YYYY/MM/<session>.md`. `sigil sessions` lists them:
+Sigil tracks your Claude Code and Codex sessions through their hooks. Each hook pipes its event to `sigil ingest`, which keeps one live state file per session under `~/.sigil/state/agents/`.
+
+Sigil saves the session note at `notes/agents/YYYY/MM/<session>.md` under the configured Sigil home by default. If another note already uses that path, Sigil saves the session note in a `claude-code/` or `codex/` subfolder for that month. You can move the note within your notes directory, and Sigil can find it again by note ID.
+
+`sigil sessions` lists the tracked sessions:
 
 ```text
 claude-code  running         rune   4m

@@ -4,14 +4,17 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::{Color, El, GrowthSpec, Latest, ScrollSpec, col, row, text};
 use sigil::ui::tokens::{INK, INK_3, ORANGE, SEG};
-use sigil_agents::{AgentState, LiveSession, LiveStore, Loaded, Timestamp};
-use sigil_core::{AgentTool, NoteId, Paths, Store};
+use sigil_agents::{
+    AgentState, LiveSession, LiveStore, Loaded, Timestamp, find_session_note, session_note_matches,
+    session_note_path,
+};
+use sigil_core::{AgentTool, NoteId, Paths};
 
 use super::TabsState;
 use super::today::{COLUMN_GAP, MAX_ROWS, PICK_PAD, ROW_HEIGHT, ROW_TYPE, TIME_TYPE, TIME_WIDTH};
@@ -36,12 +39,9 @@ pub enum Status {
 /// One session, cut to what the row draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    /// Where the hooks contract keeps the session's note. It is the row's identity for the pick,
-    /// so a note the user moves does not drop the highlight.
+    /// A stable row identity, even if the session note is missing or moved.
     pub path: PathBuf,
-    /// What Enter opens. It is `path` unless the user moved the note, and then it is where the
-    /// store found it.
-    pub target: PathBuf,
+    pub target: Option<PathBuf>,
     /// The session's identity with slashes swapped out, because a `/` in an element key reads as
     /// a key path.
     pub key: String,
@@ -135,7 +135,7 @@ impl Agents {
     /// Runs on every poll. Rereads once a `REFRESH` while the tab shows on a shown panel, and
     /// returns how long the caller must wake the panel for the next one. Nothing is scheduled
     /// for a hidden panel or another tab.
-    pub fn on_due(&mut self, now: Instant, watching: bool) -> Option<Duration> {
+    pub fn refresh_due(&mut self, now: Instant, watching: bool) -> Option<Duration> {
         if !watching {
             self.tick = None;
             return None;
@@ -144,7 +144,6 @@ impl Agents {
             return None;
         }
         self.tick = Some(now + REFRESH);
-        self.request();
         Some(REFRESH)
     }
 
@@ -175,6 +174,7 @@ struct Reader {
     log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
+#[derive(Clone)]
 enum Found {
     At(PathBuf),
     Missing(Instant),
@@ -210,24 +210,21 @@ impl Reader {
         *self.logged.lock().unwrap() = None;
     }
 
-    /// The note Enter opens: the hooks contract's path when it is a file, or else where the
-    /// store finds the session's note by id, because users move notes. The walk reads every
-    /// note, so what it finds, or fails to find, is remembered.
-    fn target(&self, paths: &Paths, live: &LiveSession, own: &Path) -> PathBuf {
-        if own.is_file() {
-            return own.to_path_buf();
+    fn target(&self, paths: &Paths, live: &LiveSession) -> Option<PathBuf> {
+        let cached = self.found.lock().unwrap().get(&live.note).cloned();
+        if let Some(Found::At(path)) = &cached
+            && session_note_matches(path, live)
+        {
+            return Some(path.clone());
         }
-        match self.found.lock().unwrap().get(&live.note) {
-            Some(Found::At(moved)) if moved.is_file() => return moved.clone(),
-            Some(Found::Missing(since)) if since.elapsed() < MISS_RETRY => {
-                return own.to_path_buf();
-            }
-            _ => {}
+        let walk = !matches!(cached, Some(Found::Missing(since)) if since.elapsed() < MISS_RETRY);
+        let target = find_session_note(paths, live, walk).ok().flatten();
+        if target.is_none() && !walk {
+            return None;
         }
-        let looked = Store::new(paths.clone()).find(live.note);
-        let (found, target) = match looked {
-            Ok(moved) => (Found::At(moved.clone()), moved),
-            Err(_) => (Found::Missing(Instant::now()), own.to_path_buf()),
+        let found = match &target {
+            Some(path) => Found::At(path.clone()),
+            None => Found::Missing(Instant::now()),
         };
         self.found.lock().unwrap().insert(live.note, found);
         target
@@ -260,10 +257,9 @@ impl Row {
             ),
             AgentState::Done { .. } => (Status::Done, format!("done · {}", ago(span))),
         };
-        let path = note_path(paths, live);
         Row {
-            target: reader.target(paths, live, &path),
-            path,
+            target: reader.target(paths, live),
+            path: session_note_path(paths, live),
             key: format!("{}-{}", live.tool.as_str(), live.session).replace('/', "\u{2215}"),
             tool: tool_name(live.tool),
             status,
@@ -285,15 +281,6 @@ fn tool_name(tool: AgentTool) -> &'static str {
         AgentTool::ClaudeCode => "claude",
         AgentTool::Codex => "codex",
     }
-}
-
-/// Where `sigil ingest` keeps the session's note, per the agent hooks contract.
-fn note_path(paths: &Paths, live: &LiveSession) -> PathBuf {
-    paths
-        .notes
-        .join("agents")
-        .join(live.started.strftime("%Y/%m").to_string())
-        .join(format!("{}.md", live.session))
 }
 
 fn label_for(rows: &[Row]) -> String {
