@@ -3593,6 +3593,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "libc",
+ "plist",
  "serde",
  "serde_json",
  "serde_yaml_ng",

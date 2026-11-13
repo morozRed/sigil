@@ -6,7 +6,9 @@ use std::path::{Component, Path, PathBuf};
 use plist::Value;
 use tempfile::tempdir;
 
-use super::{Installed, Launchctl, install, owns, plist, uninstall};
+use std::time::{Duration, Instant};
+
+use super::{Installed, Launchctl, System, install, owns, plist, uninstall};
 use crate::app::{BUNDLE_ID, Bundle};
 
 #[derive(Default)]
@@ -191,6 +193,7 @@ fn uninstall_takes_the_app_and_its_hook_jobs_and_leaves_lane_bundles_and_others(
     let mine = [
         BUNDLE_ID.to_owned(),
         format!("{BUNDLE_ID}.hook.morning-brief"),
+        format!("{BUNDLE_ID}.hook.0f1e2d3c.morning-brief"),
     ];
     let theirs = [format!("{BUNDLE_ID}.swarm1"), "com.example.other".to_owned()];
     for label in mine.iter().chain(&theirs) {
@@ -200,7 +203,9 @@ fn uninstall_takes_the_app_and_its_hook_jobs_and_leaves_lane_bundles_and_others(
 
     let removed = uninstall(agents.path(), BUNDLE_ID, Some(&launchd)).expect("uninstall");
 
-    assert_eq!(removed, [mine[0].clone(), mine[1].clone()]);
+    let mut sorted = mine.to_vec();
+    sorted.sort();
+    assert_eq!(removed, sorted);
     let left: BTreeSet<_> = launchd.loaded.borrow().iter().cloned().collect();
     assert_eq!(left, theirs.iter().cloned().collect());
     for label in &theirs {
@@ -232,7 +237,52 @@ fn a_job_loaded_without_a_plist_is_still_booted_out() {
 fn owns_means_the_id_or_its_hook_labels() {
     assert!(owns("a.b", "a.b"));
     assert!(owns("a.b", "a.b.hook.x"));
+    assert!(owns("a.b", "a.b.hook.0f1e2d3c.x"));
     assert!(!owns("a.b", "a.b.swarm1"));
     assert!(!owns("a.b", "a.bc"));
     assert!(!owns("a.b", "a.b.hook"));
+}
+
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+#[test]
+fn a_launchctl_that_hangs_is_killed_and_reported() {
+    let dir = tempdir().expect("temp dir");
+    let hung = System::with(
+        script(dir.path(), "hangs", "exec sleep 30"),
+        "gui/501".into(),
+        Duration::from_millis(300),
+    );
+    let began = Instant::now();
+
+    let bootstrap = hung.bootstrap(Path::new("/x/a.plist"));
+    let loaded = hung.loaded("a");
+
+    let error = bootstrap.unwrap_err();
+    assert!(error.contains("did not finish") && error.contains("stopped"), "{error}");
+    assert!(!loaded, "a launchctl that never answers has not loaded the job");
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_launchctl_that_answers_keeps_its_exit_status_and_stderr() {
+    let dir = tempdir().expect("temp dir");
+    let failing = System::with(
+        script(dir.path(), "fails", "echo boom >&2; exit 5"),
+        "gui/501".into(),
+        Duration::from_secs(5),
+    );
+    let working = System::with(script(dir.path(), "works", "exit 0"), "gui/501".into(), Duration::from_secs(5));
+
+    let error = failing.bootout("a").unwrap_err();
+
+    assert!(error.contains("boom"), "{error}");
+    assert!(!failing.loaded("a"));
+    assert!(working.loaded("a") && working.bootout("a").is_ok());
 }

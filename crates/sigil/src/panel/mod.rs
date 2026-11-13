@@ -17,7 +17,7 @@ mod view;
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use rune::{
@@ -263,6 +263,24 @@ fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str)
     }
 }
 
+/// Makes launchd's jobs match `hooks/*.yaml` on every launch. It runs `sigil hooks sync` as a child,
+/// so a slow `launchctl` never holds the UI thread and a failure stays out of the panel.
+fn sync_schedules() {
+    let spawned = std::env::current_exe().and_then(|exe| {
+        Command::new(exe)
+            .args(["hooks", "sync"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+    });
+    match spawned {
+        Ok(mut child) => {
+            std::thread::spawn(move || drop(child.wait()));
+        }
+        Err(error) => eprintln!("sigil panel: hooks sync did not start: {error}"),
+    }
+}
+
 fn tell(problem: &str) {
     eprintln!("sigil panel: {problem}");
     app::notify::post(&app::notify::hotkey(problem));
@@ -354,7 +372,10 @@ fn window(setup: Setup) -> WindowSpec<Host> {
         .on_open_url(on_url)
         .on_ready({
             let hotkey = hotkey.clone();
-            move |_| report_shortcut_errors(&ready, &hotkey, &config_file)
+            move |_| {
+                report_shortcut_errors(&ready, &hotkey, &config_file);
+                sync_schedules();
+            }
         })
         .on_frame_encoded(move |frame| {
             frames.frame(frame);

@@ -4,8 +4,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use clap::Args;
 use plist::{Dictionary, Value};
@@ -121,36 +123,65 @@ pub trait Launchctl {
     fn bootout(&self, label: &str) -> Result<(), String>;
 }
 
-struct System {
+/// How long one `launchctl` call may take before it is killed.
+const LAUNCHCTL_WAIT: Duration = Duration::from_secs(10);
+
+pub(crate) struct System {
     domain: String,
+    program: PathBuf,
+    wait: Duration,
 }
 
 impl System {
-    fn new() -> System {
+    pub(crate) fn new() -> System {
         // SAFETY: getuid has no preconditions and cannot fail.
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        System::with("/bin/launchctl".into(), domain, LAUNCHCTL_WAIT)
+    }
+
+    fn with(program: PathBuf, domain: String, wait: Duration) -> System {
         System {
-            domain: format!("gui/{}", unsafe { libc::getuid() }),
+            domain,
+            program,
+            wait,
         }
     }
 
     fn run(&self, args: &[&str]) -> Result<bool, String> {
-        Command::new("/bin/launchctl")
+        let mut child = Command::new(&self.program)
             .args(args)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .output()
-            .map_err(|error| format!("launchctl did not start: {error}"))
-            .and_then(|out| {
-                if out.status.success() || args[0] == "print" {
-                    Ok(out.status.success())
-                } else {
-                    Err(format!(
-                        "launchctl {}: {}",
-                        args.join(" "),
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ))
+            .spawn()
+            .map_err(|error| format!("launchctl did not start: {error}"))?;
+        let deadline = Instant::now() + self.wait;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
-            })
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "launchctl {} did not finish in {} s and was stopped",
+                        args.join(" "),
+                        self.wait.as_secs_f32()
+                    ));
+                }
+                Err(error) => return Err(format!("launchctl {}: {error}", args.join(" "))),
+            }
+        };
+        if status.success() || args[0] == "print" {
+            return Ok(status.success());
+        }
+        let mut stderr = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        Err(format!("launchctl {}: {}", args.join(" "), stderr.trim()))
     }
 }
 
