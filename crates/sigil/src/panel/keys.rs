@@ -19,7 +19,7 @@ pub fn on_field_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let now = s.now(tx);
     opening::on_key(&mut s.panel.opening, now);
-    escape(s, event, tx)
+    escape(s, event, tx) || tabs(s, event, tx)
 }
 
 /// The window hears a key first when nothing has focus, and again after the field passed it on.
@@ -34,8 +34,20 @@ pub fn on_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
     below::on_key(&mut s.panel.tabs, event)
 }
 
-pub fn on_mods(s: &mut Host, mods: Mods, _: &mut Tx) {
-    below::on_mods(&mut s.panel.tabs, mods);
+pub fn on_mods(s: &mut Host, mods: Mods, tx: &mut Tx) {
+    let effects = s.panel.on_mods(s.now(tx), mods);
+    s.run(effects, tx);
+}
+
+/// Tab, ⌘1 to ⌘4 and, with nothing typed, Up, Down and Enter belong to the tabs. The field's
+/// editor would take Up, Down and Enter, and focus traversal would take Tab, before the window
+/// heard them, so the tabs hear them here.
+fn tabs(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(effects) = s.panel.on_field_key(event) else {
+        return false;
+    };
+    s.run(effects, tx);
+    true
 }
 
 fn escape(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {

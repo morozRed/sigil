@@ -1,0 +1,342 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use rune::{Key, KeyEvent, Mods};
+
+use super::super::hint::HintState;
+use super::super::state::{Effect, Panel};
+use super::today::Row;
+use super::*;
+
+fn key(key: Key, mods: Mods) -> KeyEvent {
+    KeyEvent { key, mods }
+}
+
+fn plain(k: Key) -> KeyEvent {
+    key(k, Mods::default())
+}
+
+fn cmd(digit: char) -> KeyEvent {
+    key(
+        Key::Command(digit),
+        Mods {
+            cmd: true,
+            logo: true,
+            ..Mods::default()
+        },
+    )
+}
+
+fn held(mods: Mods) -> Mods {
+    Mods {
+        cmd: true,
+        logo: true,
+        ..mods
+    }
+}
+
+fn row(name: &str) -> Row {
+    Row {
+        path: PathBuf::from(format!("/notes/{name}.md")),
+        key: name.to_owned(),
+        time: "09:00".to_owned(),
+        text: name.to_owned(),
+    }
+}
+
+fn panel_with(names: &[&str]) -> Panel {
+    let mut panel = Panel::new(Instant::now(), None, HintState::default());
+    panel
+        .tabs
+        .today
+        .show(names.iter().map(|n| row(n)).collect());
+    panel
+}
+
+fn field_key(panel: &mut Panel, event: &KeyEvent) -> Option<Vec<Effect>> {
+    panel.on_field_key(event)
+}
+
+#[test]
+fn cmd_digit_selects_tab() {
+    let mut tabs = TabsState::default();
+    for (digit, tab) in ['1', '2', '3', '4'].into_iter().zip(Tab::ALL) {
+        assert_eq!(tabs.on_key(&cmd(digit), false), Keyed::Taken);
+        assert_eq!(tabs.tab, tab, "cmd+{digit}");
+    }
+    assert_eq!(tabs.on_key(&cmd('5'), false), Keyed::Ignored);
+    assert_eq!(tabs.tab, Tab::Hooks);
+    assert_eq!(
+        tabs.on_key(&plain(Key::Text("2".into())), false),
+        Keyed::Ignored
+    );
+}
+
+#[test]
+fn tab_and_shift_tab_cycle() {
+    let mut tabs = TabsState::default();
+    let forward = plain(Key::Tab);
+    let back = key(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        assert_eq!(tabs.on_key(&forward, false), Keyed::Taken);
+        seen.push(tabs.tab);
+    }
+    assert_eq!(seen, [Tab::Brief, Tab::Agents, Tab::Hooks, Tab::Today]);
+    assert_eq!(tabs.on_key(&back, false), Keyed::Taken);
+    assert_eq!(tabs.tab, Tab::Hooks);
+}
+
+#[test]
+fn mods_reveal_after_250ms_only() {
+    let mut tabs = TabsState::default();
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(tabs.on_mods(t0, held(Mods::default())), Some(REVEAL_AFTER));
+    assert_eq!(tabs.on_due(t0 + ms(249)), (false, Some(ms(1))));
+    assert!(!tabs.mods_held);
+    assert_eq!(tabs.on_due(t0 + ms(250)), (true, None));
+    assert!(tabs.mods_held);
+
+    tabs.on_mods(t0 + ms(400), Mods::default());
+    assert!(!tabs.mods_held, "letting go hides the numbers");
+
+    tabs.on_mods(t0 + ms(500), held(Mods::default()));
+    tabs.on_mods(t0 + ms(600), Mods::default());
+    assert_eq!(tabs.on_due(t0 + ms(900)), (false, None));
+    assert!(
+        !tabs.mods_held,
+        "a tap shorter than 250 ms never shows them"
+    );
+}
+
+#[test]
+fn another_modifier_or_a_tab_jump_cancels_the_pending_reveal() {
+    let t0 = Instant::now();
+    let mut tabs = TabsState::default();
+    tabs.on_mods(t0, held(Mods::default()));
+    tabs.on_mods(
+        t0,
+        held(Mods {
+            shift: true,
+            ..Mods::default()
+        }),
+    );
+    assert_eq!(tabs.on_due(t0 + REVEAL_AFTER), (false, None));
+
+    tabs.on_mods(t0, held(Mods::default()));
+    tabs.on_key(&cmd('2'), false);
+    assert_eq!(tabs.on_due(t0 + REVEAL_AFTER), (false, None));
+    assert!(!tabs.mods_held);
+}
+
+#[test]
+fn a_hold_wakes_the_panel_for_the_reveal() {
+    let mut panel = panel_with(&[]);
+    let t0 = Instant::now();
+    assert_eq!(
+        panel.on_mods(t0, held(Mods::default())),
+        [Effect::Wake(REVEAL_AFTER)]
+    );
+    assert!(!panel.on_tabs_due(t0 + Duration::from_millis(100)).0);
+    assert!(panel.on_tabs_due(t0 + REVEAL_AFTER).0);
+    assert!(panel.tabs.mods_held);
+}
+
+#[test]
+fn enter_with_text_saves_not_opens() {
+    let mut panel = panel_with(&["first", "second"]);
+    panel.tabs.on_key(&plain(Key::Down), true);
+    panel.edit.insert("a thought");
+    panel.on_text_changed(Instant::now());
+
+    assert_eq!(field_key(&mut panel, &plain(Key::Enter)), None);
+    let effects = panel.on_submit(Instant::now());
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Commit(d) if d.text == "a thought"))
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Open(_))));
+}
+
+#[test]
+fn enter_with_empty_field_opens_pick() {
+    let mut panel = panel_with(&["first", "second", "third"]);
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Enter)),
+        None,
+        "nothing is picked yet"
+    );
+    assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
+    assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
+    let opened = field_key(&mut panel, &plain(Key::Enter));
+    assert_eq!(
+        opened,
+        Some(vec![Effect::Open(PathBuf::from("/notes/second.md"))])
+    );
+    assert!(
+        panel.on_submit(Instant::now()).is_empty(),
+        "an empty field saves nothing"
+    );
+}
+
+#[test]
+fn a_field_with_only_spaces_still_belongs_to_the_list() {
+    let mut panel = panel_with(&["first"]);
+    panel.edit.insert("  ");
+    assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
+    assert_eq!(panel.tabs.picked_row(), Some(0));
+}
+
+#[test]
+fn up_and_down_leave_the_field_alone_while_it_has_text() {
+    let mut panel = panel_with(&["first"]);
+    panel.edit.insert("x");
+    assert_eq!(field_key(&mut panel, &plain(Key::Down)), None);
+    assert_eq!(panel.tabs.picked, None);
+}
+
+#[test]
+fn pick_wraps() {
+    let mut tabs = TabsState::default();
+    tabs.today.show(vec![row("a"), row("b"), row("c")]);
+    let (up, down) = (plain(Key::Up), plain(Key::Down));
+    let mut picks = Vec::new();
+    for _ in 0..4 {
+        tabs.on_key(&down, true);
+        picks.push(tabs.picked_row());
+    }
+    assert_eq!(picks, [Some(0), Some(1), Some(2), Some(0)]);
+    tabs.on_key(&up, true);
+    assert_eq!(
+        tabs.picked_row(),
+        Some(2),
+        "Up from the first row wraps to the last"
+    );
+
+    let mut fresh = TabsState::default();
+    fresh.today.show(vec![row("a"), row("b"), row("c")]);
+    fresh.on_key(&up, true);
+    assert_eq!(
+        fresh.picked_row(),
+        Some(2),
+        "Up from nothing picks the last row"
+    );
+}
+
+#[test]
+fn an_empty_list_or_another_tab_has_nothing_to_pick() {
+    let mut tabs = TabsState::default();
+    assert_eq!(tabs.on_key(&plain(Key::Down), true), Keyed::Ignored);
+    tabs.today.show(vec![row("a")]);
+    tabs.select(Tab::Agents);
+    assert_eq!(tabs.on_key(&plain(Key::Down), true), Keyed::Ignored);
+    assert_eq!(tabs.on_key(&plain(Key::Enter), true), Keyed::Ignored);
+}
+
+#[test]
+fn a_refresh_that_shifts_the_rows_keeps_the_pick_on_its_note() {
+    let mut panel = panel_with(&["a", "b", "c"]);
+    field_key(&mut panel, &plain(Key::Down));
+    field_key(&mut panel, &plain(Key::Down));
+    assert_eq!(panel.tabs.picked_row(), Some(1));
+
+    panel
+        .tabs
+        .today
+        .show(vec![row("new"), row("a"), row("b"), row("c")]);
+    panel.tabs.drop_gone_pick();
+
+    assert_eq!(panel.tabs.picked_row(), Some(2), "the highlight follows b");
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Enter)),
+        Some(vec![Effect::Open(PathBuf::from("/notes/b.md"))])
+    );
+}
+
+#[test]
+fn a_refresh_that_lost_the_picked_note_drops_the_pick() {
+    let mut tabs = TabsState::default();
+    tabs.today.show(vec![row("a"), row("b")]);
+    tabs.on_key(&plain(Key::Up), true);
+    assert_eq!(tabs.picked_row(), Some(1));
+
+    tabs.today.show(vec![row("a"), row("c")]);
+    tabs.drop_gone_pick();
+
+    assert_eq!(tabs.picked, None);
+    assert_eq!(tabs.on_key(&plain(Key::Enter), true), Keyed::Ignored);
+}
+
+fn landed(tabs: &mut TabsState) {
+    let before = tabs.today.generation;
+    tabs.today.request();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while tabs.today.generation == before {
+        assert!(Instant::now() < deadline, "the Today list never landed");
+        tabs.take_today();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_list_that_lands_without_the_picked_note_drops_the_pick() {
+    let home = std::env::temp_dir().join(format!("sigil-take-today-{}", std::process::id()));
+    let paths = sigil_core::Paths::new(home.clone(), &sigil_core::Config::default());
+    paths.ensure().expect("home");
+    let store = sigil_core::Store::new(paths.clone());
+    let kept = store
+        .commit_draft(&sigil_core::Draft::new("kept"))
+        .expect("commit")
+        .1;
+    let gone = store
+        .commit_draft(&sigil_core::Draft::new("gone"))
+        .expect("commit")
+        .1;
+
+    let mut tabs = TabsState::default();
+    tabs.today.attach(paths);
+    landed(&mut tabs);
+    assert_eq!(tabs.today.rows.len(), 2);
+    let at = tabs.today.rows.iter().position(|r| r.path == gone).unwrap();
+    tabs.picked = Some(gone.clone());
+    assert_eq!(tabs.picked_row(), Some(at));
+
+    std::fs::remove_file(&gone).expect("delete the note");
+    landed(&mut tabs);
+
+    assert_eq!(tabs.today.rows.len(), 1);
+    assert_eq!(tabs.today.rows[0].path, kept);
+    assert_eq!(
+        tabs.picked, None,
+        "a landed list drops a pick it no longer holds"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn forgetting_a_gone_note_drops_only_its_own_pick() {
+    let mut tabs = TabsState::default();
+    tabs.today.show(vec![row("a"), row("b")]);
+    tabs.on_key(&plain(Key::Down), true);
+    tabs.forget(&PathBuf::from("/notes/b.md"));
+    assert_eq!(tabs.picked_row(), Some(0));
+    tabs.forget(&PathBuf::from("/notes/a.md"));
+    assert_eq!(tabs.picked, None);
+}
+
+#[test]
+fn a_summon_clears_the_pick() {
+    let mut tabs = TabsState::default();
+    tabs.today.show(vec![row("a"), row("b"), row("c")]);
+    tabs.on_key(&plain(Key::Up), true);
+    tabs.on_summon();
+    assert_eq!(tabs.picked, None);
+}

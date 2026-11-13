@@ -11,16 +11,18 @@ mod motion_tests;
 mod opening;
 mod perf;
 mod state;
+mod tabs;
 mod toast;
 mod view;
 
 use std::fs::{File, TryLockError};
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use rune::{
     Align, App, AppHandle, AppSpec, DisplayTarget, OverlayPlacement, RunOptions, ScreenEdge,
-    Shortcut, ShortcutError, Tx, WindowOptions, WindowSpec,
+    Shortcut, ShortcutError, Tx, Waker, WindowOptions, WindowSpec,
 };
 use sigil_core::config::Config;
 use sigil_core::paths::home_dir;
@@ -59,6 +61,7 @@ impl Host {
                 Effect::Capture => {
                     let (now, context) = (self.now(tx), context::capture());
                     self.panel.on_summon(now, context);
+                    self.panel.tabs.today.request();
                 }
                 Effect::Place => self.me.place(
                     DisplayTarget::UnderPointer,
@@ -76,6 +79,12 @@ impl Host {
                 Effect::Commit(draft) => self.store.commit(draft),
                 Effect::ClearDraft(draft) => self.store.clear_draft(draft),
                 Effect::Wake(after) => tx.wake_after(after),
+                Effect::Open(path) => {
+                    if !open_if_present(&path, open) {
+                        self.panel.tabs.forget(&path);
+                        self.panel.tabs.today.request();
+                    }
+                }
             }
         }
     }
@@ -87,7 +96,7 @@ impl Host {
             Written::CommitFailed { error, .. } => {
                 eprintln!("sigil panel: note not saved: {error}")
             }
-            Written::Committed { .. } => {}
+            Written::Committed { .. } => self.panel.tabs.today.request(),
         }
         self.panel.on_written(written);
     }
@@ -112,6 +121,7 @@ impl Setup {
     /// before the writer takes a job.
     fn open(self, me: AppHandle<Host>, perf: Perf) -> Result<Host, Box<dyn std::error::Error>> {
         self.paths.ensure()?;
+        let paths = self.paths.clone();
         let store = Store::new(self.paths);
         let restored = store.load_draft().unwrap_or_else(|error| {
             eprintln!("sigil panel: the saved draft was not restored: {error}");
@@ -122,14 +132,16 @@ impl Setup {
             writer.update(move |host: &mut Host, _| host.on_written(written));
         })?;
         let origin = Instant::now();
-        Ok(Host {
+        let mut host = Host {
             panel: Panel::new(origin, restored, HintState::new(&self.config)),
             me,
             store,
             perf,
             origin,
             frame_now: origin,
-        })
+        };
+        host.panel.tabs.today.attach(paths);
+        Ok(host)
     }
 }
 
@@ -147,8 +159,38 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     s.frame_now = now;
     let (toast_gone, mut effects) = s.panel.on_toast_due(now);
     effects.extend(s.panel.on_autosave_due(now));
+    let (tabs_changed, wake) = s.panel.on_tabs_due(now);
+    effects.extend(wake);
     s.run(effects, tx);
-    toast_gone
+    toast_gone || tabs_changed
+}
+
+/// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the
+/// default editor would answer with an error dialog. Returns whether it was handed over.
+fn open_if_present(path: &Path, opener: impl FnOnce(PathBuf)) -> bool {
+    if path.is_file() {
+        opener(path.to_path_buf());
+        return true;
+    }
+    eprintln!("sigil panel: open {}: the note is gone", path.display());
+    false
+}
+
+/// `open` hands the note to its default editor and returns, but a child nobody waits for stays
+/// a zombie until the panel exits, so a thread waits for it.
+fn open(path: PathBuf) {
+    std::thread::spawn(move || {
+        let opened = Command::new("/usr/bin/open").arg(&path).status();
+        match opened {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("sigil panel: open {}: {status}", path.display()),
+            Err(error) => eprintln!("sigil panel: open {}: {error}", path.display()),
+        }
+    });
+}
+
+fn attach_waker(s: &mut Host, waker: Waker) {
+    s.panel.tabs.today.set_waker(waker);
 }
 
 /// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr.
@@ -234,6 +276,7 @@ pub fn run(rune_args: Vec<String>) -> ExitCode {
 fn window(setup: Setup) -> WindowSpec<Host> {
     let spec = AppSpec {
         poll: Some(poll),
+        setup: Some(attach_waker),
         on_key: Some(keys::on_key),
         ..AppSpec::new("Sigil", (WIDTH, FIELD_ROW), || unreachable!(), view::view)
     };
