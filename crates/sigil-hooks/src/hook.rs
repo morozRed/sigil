@@ -226,11 +226,29 @@ pub(crate) mod duration {
     }
 }
 
-/// A hook file that did not load. It names the file, and the YAML error names the line.
+/// A hook file that did not load or was discarded as a duplicate.
 #[derive(Debug)]
 pub struct LoadError {
     pub path: PathBuf,
     pub reason: String,
+    duplicate: bool,
+}
+
+impl LoadError {
+    pub(crate) fn duplicate(path: PathBuf, chosen: &Path) -> Self {
+        Self {
+            path,
+            reason: format!(
+                "duplicate hook. Using {}. Remove this file or rename it to a different hook ID",
+                chosen.display()
+            ),
+            duplicate: true,
+        }
+    }
+
+    pub(crate) fn is_duplicate(&self) -> bool {
+        self.duplicate
+    }
 }
 
 impl fmt::Display for LoadError {
@@ -264,36 +282,45 @@ impl Hooks {
 
     /// The load error of `hooks/<id>.yaml`, when that file is the one that failed.
     pub fn error_for(&self, id: &str) -> Option<&LoadError> {
-        self.errors
-            .iter()
-            .find(|error| error.path.file_stem().is_some_and(|stem| stem == id))
+        self.errors.iter().find(|error| {
+            !error.is_duplicate() && error.path.file_stem().is_some_and(|stem| stem == id)
+        })
     }
 }
 
 pub(crate) fn load_files(dir: &Path) -> (Vec<(PathBuf, Hook)>, Vec<LoadError>) {
-    let mut files = Vec::new();
-    let mut errors = Vec::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return (files, errors),
+        Err(e) if e.kind() == ErrorKind::NotFound => return (Vec::new(), Vec::new()),
         Err(e) => {
-            errors.push(LoadError {
-                path: dir.to_owned(),
-                reason: e.to_string(),
-            });
-            return (files, errors);
+            return (
+                Vec::new(),
+                vec![LoadError {
+                    path: dir.to_owned(),
+                    reason: e.to_string(),
+                    duplicate: false,
+                }],
+            );
         }
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') {
+    load_files_from(entries.flatten().map(|entry| entry.path()))
+}
+
+fn load_files_from(
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> (Vec<(PathBuf, Hook)>, Vec<LoadError>) {
+    let mut candidates = Vec::new();
+    let mut errors = Vec::new();
+    for path in paths {
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        {
             continue;
         }
         let extension = path.extension().and_then(|e| e.to_str());
         match extension.map(str::to_ascii_lowercase).as_deref() {
-            Some("yaml") => {}
+            Some("yaml") => candidates.push(path),
             Some("yml") => {
                 let stem = path.file_stem().unwrap_or_default().to_string_lossy();
                 errors.push(LoadError {
@@ -301,25 +328,42 @@ pub(crate) fn load_files(dir: &Path) -> (Vec<(PathBuf, Hook)>, Vec<LoadError>) {
                         "not loaded, because hooks end in .yaml; rename it to {stem}.yaml"
                     ),
                     path,
+                    duplicate: false,
                 });
-                continue;
             }
-            _ => continue,
+            _ => {}
         }
-        match load(&path) {
-            Ok(hook) => files.push((path, hook)),
+    }
+    candidates.sort_by(|a, b| {
+        a.file_stem()
+            .cmp(&b.file_stem())
+            .then_with(|| file_order(a).cmp(&file_order(b)))
+    });
+    let mut files = Vec::new();
+    for group in candidates.chunk_by(|a, b| a.file_stem() == b.file_stem()) {
+        let (chosen, duplicates) = group.split_first().expect("each file group is nonempty");
+        for path in duplicates {
+            errors.push(LoadError::duplicate(path.clone(), chosen));
+        }
+        match load(chosen) {
+            Ok(hook) => files.push((chosen.clone(), hook)),
             Err(error) => errors.push(error),
         }
     }
-    files.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
     errors.sort_by(|a, b| a.path.cmp(&b.path));
     (files, errors)
 }
 
+fn file_order(path: &Path) -> (bool, Option<&std::ffi::OsStr>) {
+    (path.extension() != Some("yaml".as_ref()), path.file_name())
+}
+
 pub fn file_for_id(dir: &Path, id: &HookId) -> std::io::Result<PathBuf> {
     let canonical = dir.join(format!("{id}.yaml"));
-    if canonical.try_exists()? {
-        return Ok(canonical);
+    match std::fs::symlink_metadata(&canonical) {
+        Ok(_) => return Ok(canonical),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -334,7 +378,7 @@ pub fn file_for_id(dir: &Path, id: &HookId) -> std::io::Result<PathBuf> {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml"))
         })
-        .min()
+        .min_by(|a, b| file_order(a).cmp(&file_order(b)))
         .unwrap_or(canonical))
 }
 
@@ -342,6 +386,7 @@ pub fn load(path: &Path) -> Result<Hook, LoadError> {
     let error = |reason: String| LoadError {
         path: path.to_owned(),
         reason,
+        duplicate: false,
     };
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let id: HookId = stem

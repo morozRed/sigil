@@ -131,6 +131,51 @@ fn extension_matches_in_any_case() {
     assert!(error.contains("rename it to short.yaml"), "{error}");
 }
 
+#[test]
+fn a_broken_canonical_file_wins_over_mixed_case_duplicates() {
+    let canonical = hooks_dir(&[("brief.yaml", "title: [broken")]);
+    let mixed = hooks_dir(&[("brief.YAML", FIXTURE)]);
+    let lower_path = canonical.path().join("brief.yaml");
+    let upper_path = mixed.path().join("brief.YAML");
+    let (files, errors) = load_files_from([upper_path.clone(), lower_path.clone()]);
+
+    assert!(files.is_empty());
+    assert_eq!(errors.len(), 2);
+    let loaded = Hooks {
+        hooks: Vec::new(),
+        errors,
+    };
+    let primary = loaded.error_for("brief").unwrap();
+    assert_eq!(primary.path, lower_path);
+    let duplicate = loaded
+        .errors
+        .iter()
+        .find(|error| error.is_duplicate())
+        .unwrap();
+    assert_eq!(duplicate.path, upper_path);
+    assert!(duplicate.reason.contains("brief.yaml"));
+    assert!(
+        duplicate
+            .reason
+            .contains("rename it to a different hook ID")
+    );
+}
+
+#[test]
+fn mixed_case_duplicates_use_lexical_filename_order() {
+    let first = hooks_dir(&[("brief.YAML", FIXTURE)]);
+    let second = hooks_dir(&[("brief.Yaml", "title: [broken")]);
+    let first_path = first.path().join("brief.YAML");
+    let second_path = second.path().join("brief.Yaml");
+    let (files, errors) = load_files_from([second_path.clone(), first_path.clone()]);
+
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, first_path);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].path, second_path);
+    assert!(errors[0].is_duplicate());
+}
+
 fn load_within(dir: &std::path::Path) -> Hooks {
     let (sent, received) = std::sync::mpsc::channel();
     let dir = dir.to_owned();

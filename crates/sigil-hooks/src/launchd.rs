@@ -252,6 +252,7 @@ fn sync_within(
     let kept: BTreeSet<String> = hooks
         .errors
         .iter()
+        .filter(|error| !error.is_duplicate())
         .filter_map(|error| error.path.file_stem()?.to_str()?.parse().ok())
         .map(|id| label(agents.bundle_id, agents.sigil_home, &id))
         .collect();
