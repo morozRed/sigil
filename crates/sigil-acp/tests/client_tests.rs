@@ -279,7 +279,16 @@ fn a_burst_of_agent_reads_runs_one_at_a_time_and_all_get_answers() {
     ]);
     let question = question(&home).read_gauge(gauge.clone());
 
-    let (finished, _) = run(&home, &launch, question, Stop::Never);
+    let (done, result) = std::sync::mpsc::channel();
+    let paths = home.paths.clone();
+    std::thread::spawn(move || {
+        let stop = std::future::pending();
+        let _ = done.send(sigil_acp::ask(&paths, &launch, question, |_| {}, stop));
+    });
+    let finished = result
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the burst was never fully answered")
+        .unwrap();
 
     assert!(
         finished
@@ -518,14 +527,23 @@ fn a_hung_agent_is_killed_when_stop_fires() {
 fn sigterm_sighup_and_sigquit_stop_the_turn_like_ctrl_c() {
     let home = home();
     for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+        let record = home.cwd.join(format!("record-{signal}.log"));
+        let launch = fake(&["--hang", "--record", record.to_str().unwrap()]);
         let raise = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(800));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline
+                && !std::fs::read_to_string(&record)
+                    .unwrap_or_default()
+                    .contains("\"session/prompt\"")
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             // SAFETY: `interrupted` has a handler in place for this signal by now.
             unsafe { libc::kill(libc::getpid(), signal) };
         });
         let finished = sigil_acp::ask(
             &home.paths,
-            &fake(&["--hang"]),
+            &launch,
             question(&home),
             |_| {},
             sigil_acp::interrupted(),
