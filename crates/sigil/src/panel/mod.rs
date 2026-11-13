@@ -223,8 +223,7 @@ fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
             } else {
                 s.run([Effect::Focus], tx);
             }
-            let refresh = s.panel.select_tab(tabs::Tab::Brief);
-            s.run(refresh, tx);
+            s.panel.tabs.show_brief();
             s.panel.tabs.brief.request();
         }
         Ok(Url::Open(id)) => app::open_note(id),

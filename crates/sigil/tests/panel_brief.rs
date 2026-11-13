@@ -69,10 +69,21 @@ fn a_new_brief_opens_once_and_the_link_opens_it_again() {
     assert!(contains(&second, "Today so far"));
     let linked = at(
         home,
-        &[json!({"t":0.3,"open_url":"sigil://brief"}), mark],
+        &[json!({"t":0.3,"open_url":"sigil://brief"}), mark.clone()],
         "visible",
     );
     assert!(contains(&linked, "Fixed the router race."));
+    let after_link = at(
+        home,
+        &[
+            json!({"t":0.3,"open_url":"sigil://brief"}),
+            json!({"t":0.8,"type":"key","name":"Escape"}),
+            json!({"t":1.2,"type":"shortcut","chord":"cmd+shift+space"}),
+            mark,
+        ],
+        "visible",
+    );
+    assert!(contains(&after_link, "Today so far"));
 }
 
 fn contains(tree: &Value, text: &str) -> bool {
