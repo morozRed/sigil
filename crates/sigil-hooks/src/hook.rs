@@ -316,6 +316,28 @@ pub(crate) fn load_files(dir: &Path) -> (Vec<(PathBuf, Hook)>, Vec<LoadError>) {
     (files, errors)
 }
 
+pub fn file_for_id(dir: &Path, id: &HookId) -> std::io::Result<PathBuf> {
+    let canonical = dir.join(format!("{id}.yaml"));
+    if canonical.try_exists()? {
+        return Ok(canonical);
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(canonical),
+        Err(error) => return Err(error),
+    };
+    Ok(entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_stem().is_some_and(|stem| stem == id.as_str())
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml"))
+        })
+        .min()
+        .unwrap_or(canonical))
+}
+
 pub fn load(path: &Path) -> Result<Hook, LoadError> {
     let error = |reason: String| LoadError {
         path: path.to_owned(),

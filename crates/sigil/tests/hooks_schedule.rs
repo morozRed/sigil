@@ -256,6 +256,22 @@ fn fire_runs_a_named_slot_once_and_tick_leaves_it_alone() {
 }
 
 #[test]
+fn a_scheduled_hook_with_an_uppercase_extension_can_tick() {
+    let home = Home::new(FIXTURE);
+    let hooks = home.path().join("sigil/hooks");
+    std::fs::rename(hooks.join("daily-note.yaml"), hooks.join("daily-note.YAML")).unwrap();
+
+    let out = home.run(
+        "2026-11-10T08:30:03+01:00",
+        MADRID,
+        &["hooks", "tick", "daily-note"],
+    );
+
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(home.notes(), ["2026-11-10.md"]);
+}
+
+#[test]
 fn a_bad_clock_a_bad_slot_and_an_unknown_hook_run_nothing() {
     let home = Home::new(FIXTURE);
 

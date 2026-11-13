@@ -117,7 +117,7 @@ fn dead_pid_claim_is_not_taken_over_and_close_running_ends_it_once() {
     crashed.outcome = RunOutcome::Running { pid: dead };
     log.finish(&crashed).unwrap();
     assert!(log.records(&key().hook).records[0].is_abandoned());
-    assert_eq!(log.running(&key().hook).len(), 1);
+    assert_eq!(log.running(&key().hook).unwrap().len(), 1);
 
     let Claim::SkippedDuplicate(held) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
         panic!("a dead run's slot is never claimed again: it may have done its work");
@@ -131,7 +131,7 @@ fn dead_pid_claim_is_not_taken_over_and_close_running_ends_it_once() {
         .expect("the record was still running");
     assert_eq!(closed.outcome, RunOutcome::Failed("died".to_owned()));
     assert_eq!(closed.finished, Some(at));
-    assert!(log.running(&key().hook).is_empty());
+    assert!(log.running(&key().hook).unwrap().is_empty());
     assert!(
         log.close_running(&crashed, "again".to_owned(), now())
             .unwrap()
@@ -140,6 +140,46 @@ fn dead_pid_claim_is_not_taken_over_and_close_running_ends_it_once() {
     );
     let on_disk = log.for_slot(&key()).unwrap().unwrap();
     assert_eq!(on_disk.outcome, RunOutcome::Failed("died".to_owned()));
+}
+
+#[test]
+fn old_run_history_is_indexed_once_and_completed_slots_drop_out() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let old = key();
+    let dir = home.path().join("state/runs/brief");
+    std::fs::create_dir_all(&dir).unwrap();
+    let legacy = RunRecord::running(old.hook.clone(), Some(old.slot), FiredBy::Launchd, now());
+    std::fs::write(dir.join(format!("{}.json", legacy.key())), legacy.json()).unwrap();
+
+    assert_eq!(
+        log.running(&old.hook).unwrap(),
+        std::slice::from_ref(&legacy)
+    );
+    assert!(dir.join(".running/.ready").is_file());
+
+    let current = SlotKey {
+        hook: old.hook.clone(),
+        slot: Slot(now()),
+    };
+    let Claim::Claimed(next) = log.claim(&current, FiredBy::Launchd, now()).unwrap() else {
+        panic!("the next slot is unclaimed");
+    };
+    std::fs::write(dir.join(".running/dangling.json"), "").unwrap();
+    assert_eq!(
+        log.running(&old.hook).unwrap(),
+        [legacy.clone(), next.clone()]
+    );
+
+    log.close_running(&legacy, "died".to_owned(), now())
+        .unwrap();
+    assert!(
+        !dir.join(".running")
+            .join(format!("{}.json", legacy.key()))
+            .exists()
+    );
+    assert_eq!(log.running(&old.hook).unwrap(), [next]);
+    assert_eq!(log.records(&old.hook).records.len(), 2);
 }
 
 #[test]

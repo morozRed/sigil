@@ -15,6 +15,7 @@ use sigil_core::{Error, HookId, Paths, Result};
 use crate::agent_step::{Local, Runtime};
 use crate::hook::{Action, Hook, MissedPolicy, Trigger};
 use crate::launchd::{Place, write_small};
+use crate::regular_file;
 use crate::runlog::{Claim, FiredBy, RunId, RunLog, RunOutcome, RunRecord, SlotKey};
 use crate::runner::{self, Ran};
 use crate::schedule::{Schedule, Slot};
@@ -157,7 +158,7 @@ pub fn tick_with(
     runtime: &dyn Runtime,
 ) -> Result<Ticked> {
     let mut closed = Vec::new();
-    for record in RunLog::new(paths).running(&hook.id) {
+    for record in RunLog::new(paths).running(&hook.id)? {
         if stranded(hook, &record, now) {
             closed.extend(close(paths, hook, record, now, notifier)?);
         }
@@ -509,11 +510,8 @@ fn armed_file(paths: &Paths, hook: &HookId) -> std::path::PathBuf {
 /// 10:00 does not run, or report as missed, its 08:30 slot. A hook that was never synced has no
 /// such time, and every due slot is owed.
 pub fn armed(paths: &Paths, hook: &HookId) -> Option<Timestamp> {
-    std::fs::read_to_string(armed_file(paths, hook))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    let bytes = regular_file::read(&armed_file(paths, hook)).ok()?;
+    std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
 }
 
 /// Records the arming time once. Later calls keep the first.

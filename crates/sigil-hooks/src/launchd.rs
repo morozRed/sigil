@@ -18,6 +18,7 @@ use sigil_core::{HookId, Paths};
 
 use crate::catchup::{arm, disarm};
 use crate::hook::{Hooks, Trigger};
+use crate::regular_file;
 use crate::runlog::alive;
 use crate::schedule::{Schedule, WeekdaySet};
 
@@ -106,7 +107,7 @@ fn is_ours(agents: &Agents, label: &str, path: &Path) -> bool {
             .to_string_lossy()
             .into_owned()
     });
-    match std::fs::read(path).ok().as_deref().and_then(home_of) {
+    match regular_file::read(path).ok().as_deref().and_then(home_of) {
         Some(carried) => carried == wanted,
         None => true,
     }
@@ -306,12 +307,11 @@ fn take_lock(path: &Path, wait: Duration) -> Result<File, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .map_err(|error| error.to_string())?;
+    let (file, _) = regular_file::open(
+        path,
+        File::options().create(true).truncate(false).write(true),
+    )
+    .map_err(|error| error.to_string())?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
@@ -461,7 +461,7 @@ fn install(
         ));
     }
     let path = agents.dir.join(file);
-    let changed = std::fs::read(&path).ok().as_deref() != Some(bytes);
+    let changed = regular_file::read(&path).ok().as_deref() != Some(bytes);
     if changed {
         std::fs::create_dir_all(agents.dir)
             .map_err(|error| format!("{}: {error}", agents.dir.display()))?;
