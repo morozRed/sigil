@@ -12,6 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use sigil_core::writer::create_dir_durable;
 use sigil_core::{Error, HookId, Paths, Result};
 
+use crate::agent_step::{Local, Runtime};
 use crate::hook::{Action, Hook, MissedPolicy, Trigger};
 use crate::launchd::{Place, write_small};
 use crate::runlog::{Claim, FiredBy, RunId, RunLog, RunOutcome, RunRecord, SlotKey};
@@ -145,6 +146,16 @@ pub fn due(paths: &Paths, hook: &Hook, now: &Zoned) -> Result<Due> {
 /// slot that is owed at `now`. It returns what it did with the owed slot, or [`Ticked::Reported`]
 /// when closing a stranded record was all it did.
 pub fn tick(paths: &Paths, hook: &Hook, now: &Zoned, notifier: &dyn Notifier) -> Result<Ticked> {
+    tick_with(paths, hook, now, notifier, &Local)
+}
+
+pub fn tick_with(
+    paths: &Paths,
+    hook: &Hook,
+    now: &Zoned,
+    notifier: &dyn Notifier,
+    runtime: &dyn Runtime,
+) -> Result<Ticked> {
     let mut closed = Vec::new();
     for record in RunLog::new(paths).running(&hook.id) {
         if stranded(hook, &record, now) {
@@ -153,7 +164,7 @@ pub fn tick(paths: &Paths, hook: &Hook, now: &Zoned, notifier: &dyn Notifier) ->
     }
     let done = match due(paths, hook, now)? {
         Due::Nothing => Ticked::Idle,
-        Due::Owed(owed) => attempt(paths, hook, &owed, now, notifier)?,
+        Due::Owed(owed) => attempt(paths, hook, &owed, now, notifier, runtime)?,
     };
     let mut closed = closed.into_iter();
     match (done, closed.next()) {
@@ -176,6 +187,17 @@ pub fn fire(
     now: &Zoned,
     notifier: &dyn Notifier,
 ) -> Result<Ticked> {
+    fire_with(paths, hook, slot, now, notifier, &Local)
+}
+
+pub fn fire_with(
+    paths: &Paths,
+    hook: &Hook,
+    slot: Slot,
+    now: &Zoned,
+    notifier: &dyn Notifier,
+    runtime: &dyn Runtime,
+) -> Result<Ticked> {
     let key = SlotKey {
         hook: hook.id.clone(),
         slot,
@@ -191,7 +213,7 @@ pub fn fire(
                 verdict: Verdict::Run,
                 earlier: Vec::new(),
             };
-            attempt(paths, hook, &owed, now, notifier)
+            attempt(paths, hook, &owed, now, notifier, runtime)
         }
     }
 }
@@ -259,6 +281,7 @@ fn attempt(
     owed: &Owed,
     now: &Zoned,
     notifier: &dyn Notifier,
+    runtime: &dyn Runtime,
 ) -> Result<Ticked> {
     let log = RunLog::new(paths);
     let tz = now.time_zone();
@@ -302,7 +325,7 @@ fn attempt(
         }
         Verdict::Run => {
             let slot_time = owed.key.slot.0.to_zoned(tz.clone());
-            let ran = runner::execute(paths, &log, hook, record, &slot_time)?;
+            let ran = runner::execute_with(paths, &log, hook, record, &slot_time, runtime)?;
             if let RunOutcome::Failed(_) | RunOutcome::TimedOut = ran.record.outcome {
                 let body = match &ran.record.outcome {
                     RunOutcome::Failed(why) => why.clone(),

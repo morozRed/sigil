@@ -19,5 +19,6 @@ sigil-agents = { path = "../sigil-agents" }
 sigil-mac = { path = "../sigil-mac" }
 
 [dev-dependencies]
+sigil-acp = { path = "../sigil-acp", features = ["test-support"] }
 serde_json.workspace = true
 tempfile = "3.27.0"

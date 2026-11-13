@@ -1,0 +1,27 @@
+use sigil_core::{Config, Paths};
+use sigil_hooks::agent_step::{AgentFailure, AgentRequest, Notice, Runtime};
+
+pub(super) struct HookRuntime<'a>(pub &'a Paths);
+
+impl Runtime for HookRuntime<'_> {
+    fn ask(&self, request: AgentRequest<'_>) -> Result<String, AgentFailure> {
+        let config =
+            Config::load(&self.0.config_file()).map_err(|e| AgentFailure::Failed(e.to_string()))?;
+        sigil_acp::ask_unattended(
+            self.0,
+            &config,
+            request.agent,
+            request.prompt,
+            request.cwd,
+            request.timeout,
+        )
+        .map_err(|error| match error {
+            sigil_acp::UnattendedError::TimedOut => AgentFailure::TimedOut,
+            sigil_acp::UnattendedError::Failed(reason) => AgentFailure::Failed(reason),
+        })
+    }
+
+    fn notify(&self, notice: Notice<'_>) -> Result<(), String> {
+        crate::app::notify::post_hook(notice)
+    }
+}

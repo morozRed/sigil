@@ -119,7 +119,7 @@ impl Template {
     }
 
     /// Fails with the first variable that `lookup` does not know, or with an unclosed `{{`.
-    pub fn expand(&self, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    pub fn expand(&self, mut lookup: impl FnMut(&str) -> Option<String>) -> Result<String, String> {
         let mut out = String::with_capacity(self.0.len());
         let mut rest = self.0.as_str();
         while let Some(open) = rest.find("{{") {

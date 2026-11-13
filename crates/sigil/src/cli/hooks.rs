@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use rune_mac::notify::Notification;
-use sigil_core::{HookId, Paths};
+use sigil_core::{AgentId, Config, HookId, Paths};
 use sigil_hooks::catchup::{self, Notifier, Ticked};
 use sigil_hooks::launchd::{self, Agents, Launchctl};
 use sigil_hooks::{Hooks as Loaded, RunLog, RunOutcome, Slot, Trigger, hook, runner};
+
+#[path = "hook_runtime.rs"]
+mod hook_runtime;
+use hook_runtime::HookRuntime;
 
 use super::install::{self, System};
 use crate::app::{Bundle, notify};
@@ -46,6 +50,19 @@ enum HooksCommand {
         /// Such as 2026-11-10T08:30 in local time, or 2026-11-10T08:30:00+01:00.
         #[arg(long)]
         slot: String,
+        /// Use this ACP profile for the hook's agent step.
+        #[arg(long)]
+        agent: Option<AgentId>,
+        /// Print expanded prompts without calling an agent or claiming the slot.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Enable the built-in morning brief and install its prompt.
+    Enable {
+        id: String,
+        /// Profile to receive your notes. Defaults to brief.agent in config.yaml.
+        #[arg(long)]
+        agent: Option<AgentId>,
     },
     /// Print past runs, oldest first, for one hook or for all.
     Log {
@@ -71,7 +88,13 @@ impl Hooks {
                 no_load,
             } => sync(&paths, app.as_deref(), agents_dir, no_load),
             HooksCommand::Tick { id } => tick(&paths, &id),
-            HooksCommand::Fire { id, slot } => fire(&paths, &id, &slot),
+            HooksCommand::Fire {
+                id,
+                slot,
+                agent,
+                dry_run,
+            } => fire(&paths, &id, &slot, agent, dry_run),
+            HooksCommand::Enable { id, agent } => enable(&paths, &id, agent),
             HooksCommand::Log { id, json } => log(&paths, id.as_deref(), json),
         }
     }
@@ -85,7 +108,11 @@ fn list(paths: &Paths) -> ExitCode {
             Trigger::Manual => "manual".to_owned(),
         };
         let state = if hook.enabled { "enabled" } else { "disabled" };
-        println!("{:<20}  {trigger:<24}  {state:<8}  {}", hook.id.as_str(), hook.title);
+        println!(
+            "{:<20}  {trigger:<24}  {state:<8}  {}",
+            hook.id.as_str(),
+            hook.title
+        );
     }
     if loaded.errors.is_empty() {
         ExitCode::SUCCESS
@@ -102,15 +129,22 @@ fn run(paths: &Paths, id: &str) -> ExitCode {
         }
         let known: Vec<&str> = loaded.hooks.iter().map(|hook| hook.id.as_str()).collect();
         match known.is_empty() {
-            true => eprintln!("sigil hooks: no hook {id:?}, and {} holds none", paths.hooks().display()),
-            false => eprintln!("sigil hooks: no hook {id:?}; known hooks: {}", known.join(", ")),
+            true => eprintln!(
+                "sigil hooks: no hook {id:?}, and {} holds none",
+                paths.hooks().display()
+            ),
+            false => eprintln!(
+                "sigil hooks: no hook {id:?}; known hooks: {}",
+                known.join(", ")
+            ),
         }
         return ExitCode::from(2);
     };
-    let ran = match runner::run_manual(paths, hook) {
-        Ok(ran) => ran,
-        Err(error) => return fail(error),
-    };
+    let ran =
+        match runner::run_manual_with(paths, hook, &catchup::Zoned::now(), &HookRuntime(paths)) {
+            Ok(ran) => ran,
+            Err(error) => return fail(error),
+        };
     for note in &ran.notes {
         println!("{}", relative(note, &paths.home).display());
     }
@@ -170,11 +204,17 @@ fn tick(paths: &Paths, id: &str) -> ExitCode {
         Ok(found) => found,
         Err(code) => return code,
     };
-    finish(catchup::tick(paths, &hook, &now, &Poster))
+    finish(catchup::tick_with(
+        paths,
+        &hook,
+        &now,
+        &Poster,
+        &HookRuntime(paths),
+    ))
 }
 
-fn fire(paths: &Paths, id: &str, slot: &str) -> ExitCode {
-    let (hook, now) = match scheduled(paths, id) {
+fn fire(paths: &Paths, id: &str, slot: &str, agent: Option<AgentId>, dry_run: bool) -> ExitCode {
+    let (mut hook, now) = match scheduled(paths, id) {
         Ok(found) => found,
         Err(code) => return code,
     };
@@ -185,7 +225,85 @@ fn fire(paths: &Paths, id: &str, slot: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    finish(catchup::fire(paths, &hook, slot, &now, &Poster))
+    if let Some(agent) = agent {
+        for step in &mut hook.steps {
+            if let sigil_hooks::Action::RunAgent { agent: current, .. } = step {
+                *current = agent.clone();
+            }
+        }
+    }
+    if dry_run {
+        return match runner::dry_run(paths, &hook, &slot.0.to_zoned(now.time_zone().clone())) {
+            Ok(prompts) => {
+                for prompt in prompts {
+                    println!("{prompt}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error),
+        };
+    }
+    finish(catchup::fire_with(
+        paths,
+        &hook,
+        slot,
+        &now,
+        &Poster,
+        &HookRuntime(paths),
+    ))
+}
+
+fn enable(paths: &Paths, id: &str, agent: Option<AgentId>) -> ExitCode {
+    use sigil_core::writer::{Mode, write_atomic};
+
+    if id != "brief" {
+        return fail(format!("there is no built-in hook {id:?}"));
+    }
+    let config = match Config::load(&paths.config_file()) {
+        Ok(config) => config,
+        Err(error) => return fail(error),
+    };
+    let agent = match agent.or_else(|| config.brief.agent.clone()) {
+        Some(agent) => agent,
+        None => return fail("name an agent with --agent or set brief.agent in config.yaml"),
+    };
+    if let Err(error) = sigil_acp::find(&config, Some(&agent)) {
+        return fail(error);
+    }
+    let prompt = paths.prompts().join("brief.md");
+    let yaml = include_str!("../../../../defaults/hooks/brief.yaml")
+        .replace("enabled: false", "enabled: true")
+        .replace("agent: claude", &format!("agent: {agent}"));
+    let hook = paths.hooks().join("brief.yaml");
+    let existing = match std::fs::symlink_metadata(&hook) {
+        Ok(meta) if !meta.is_file() => return fail("hooks/brief.yaml is not a regular file"),
+        Ok(_) => match hook::load(&hook) {
+            Ok(existing) if existing.enabled && existing.steps.iter().any(|step| {
+                matches!(step, sigil_hooks::Action::RunAgent { agent: current, .. } if *current == agent)
+            }) => true,
+            Ok(_) => return fail("hooks/brief.yaml already exists; edit it to change its settings"),
+            Err(error) => return fail(error),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return fail(error),
+    };
+    if let Err(error) = write_atomic(
+        &prompt,
+        include_bytes!("../../../../defaults/prompts/brief.md"),
+        Mode::CreateNew,
+    ) && !matches!(&error, sigil_core::Error::Io { source, .. } if source.kind() == std::io::ErrorKind::AlreadyExists)
+    {
+        return fail(error);
+    }
+    if !existing && let Err(error) = write_atomic(&hook, yaml.as_bytes(), Mode::CreateNew) {
+        return fail(error);
+    }
+    println!("Morning brief sends recent note and session text to {agent}'s provider.");
+    if Bundle::current().is_ok() {
+        return sync(paths, None, None, false);
+    }
+    println!("Enabled brief. Run sigil hooks sync from the app bundle to load the schedule.");
+    ExitCode::SUCCESS
 }
 
 /// The one hook's file, read alone so a tick costs the same with 50 hooks, and the clock.
@@ -196,7 +314,11 @@ fn scheduled(paths: &Paths, id: &str) -> Result<(hook::Hook, catchup::Zoned), Ex
     })?;
     let path = paths.hooks().join(format!("{id}.yaml"));
     if !path.exists() {
-        eprintln!("sigil hooks: no hook {:?}, and {} does not exist", id.as_str(), path.display());
+        eprintln!(
+            "sigil hooks: no hook {:?}, and {} does not exist",
+            id.as_str(),
+            path.display()
+        );
         return Err(ExitCode::from(2));
     }
     let hook = hook::load(&path).map_err(|error| {
