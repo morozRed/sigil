@@ -82,12 +82,13 @@ impl Ask {
 }
 
 /// The agent may read anything under its cwd over ACP, and the home folder holds keys and
-/// tokens.
+/// tokens. A cwd that is the home folder or any folder above it covers them.
 fn home_warning(cwd: &Path, home: Option<&Path>) -> Option<String> {
     let home = home?.canonicalize().ok()?;
-    (cwd == home).then(|| {
-        "warning: the cwd is your home folder, so the agent may read any file in it; pass --cwd \
-         to narrow it"
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+    home.starts_with(&cwd).then(|| {
+        "warning: the cwd is your home folder or holds it, so the agent may read any file in \
+         your home folder; pass --cwd to narrow it"
             .to_owned()
     })
 }
@@ -177,12 +178,28 @@ mod tests {
     }
 
     #[test]
-    fn asking_from_the_home_folder_warns() {
-        let home = Path::new("/tmp").canonicalize().unwrap();
+    fn asking_from_the_home_folder_or_above_it_warns() {
+        let dir = temp("ask-home");
+        let home = dir.join("Users/me");
+        let sibling = dir.join("Users/other");
+        let project = home.join("project");
+        for folder in [&project, &sibling] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let link = dir.join("link-to-users");
+        std::os::unix::fs::symlink(dir.join("Users"), &link).unwrap();
+        let root = Path::new("/");
 
-        assert!(home_warning(&home, Some(&home)).is_some());
-        assert!(home_warning(&home, Some(Path::new("/tmp"))).is_some());
-        assert_eq!(home_warning(Path::new("/"), Some(&home)), None);
+        for cwd in [&home, &dir.join("Users"), &dir, root, &link] {
+            assert!(home_warning(cwd, Some(&home)).is_some(), "{}", cwd.display());
+        }
+        let linked_home = link.join("me");
+        assert!(home_warning(&home, Some(&linked_home)).is_some());
+        assert!(home_warning(&dir.join("Users"), Some(&linked_home)).is_some());
+        for cwd in [&project, &sibling] {
+            assert_eq!(home_warning(cwd, Some(&home)), None, "{}", cwd.display());
+        }
         assert_eq!(home_warning(&home, None), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

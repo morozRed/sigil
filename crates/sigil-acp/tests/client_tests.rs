@@ -231,6 +231,24 @@ fn agent_crash_mid_turn_saves_partial_transcript() {
 }
 
 #[test]
+fn an_existing_loose_log_is_tightened_and_appended_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    let log = sigil_acp::agent_log(&home.paths, &"fake".parse().unwrap());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "an older run\n").unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    ask(&home, &fake(&["--crash-after", "0"]), None);
+
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.starts_with("an older run\n== "), "{logged}");
+    assert!(logged.contains("crashing after 0 updates"), "{logged}");
+}
+
+#[test]
 fn out_of_root_read_is_denied() {
     let home = home();
     let secret = home.outside.join("secret.txt");
@@ -451,9 +469,9 @@ fn a_hung_agent_is_killed_when_stop_fires() {
 }
 
 #[test]
-fn sigterm_and_sighup_stop_the_turn_like_ctrl_c() {
+fn sigterm_sighup_and_sigquit_stop_the_turn_like_ctrl_c() {
     let home = home();
-    for signal in [libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         let raise = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(800));
             // SAFETY: `interrupted` has a handler in place for this signal by now.

@@ -6,10 +6,18 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use sigil_core::config::PermissionPolicy;
+use tokio::sync::Semaphore;
 
 /// The most an agent may read in one `fs/read_text_file`.
 pub const READ_CAP: u64 = 4 * 1024 * 1024;
+
+/// How many reads run at once. Each holds up to `READ_CAP` bytes, so an agent that fires reads
+/// in a burst costs at most `MAX_CONCURRENT_READS` x 4 MB = 16 MB of file text at a time. The
+/// rest wait for a slot with nothing allocated.
+pub const MAX_CONCURRENT_READS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -23,6 +31,7 @@ pub enum Verdict {
 pub struct Policy {
     rule: PermissionPolicy,
     roots: Vec<PathBuf>,
+    slots: Arc<Semaphore>,
 }
 
 impl Policy {
@@ -37,7 +46,22 @@ impl Policy {
                 .into_iter()
                 .filter_map(|root| root.canonicalize().ok())
                 .collect(),
+            slots: Arc::new(Semaphore::new(MAX_CONCURRENT_READS)),
         }
+    }
+
+    /// `read` off the runtime, with at most `MAX_CONCURRENT_READS` running across every clone of
+    /// this policy.
+    pub async fn read_bounded(&self, path: PathBuf) -> Result<String, String> {
+        let _slot = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|e| format!("the read failed: {e}"))?;
+        let policy = self.clone();
+        tokio::task::spawn_blocking(move || policy.read(&path))
+            .await
+            .unwrap_or_else(|e| Err(format!("the read failed: {e}")))
     }
 
     /// The text of a regular file inside the roots, or why it is refused. It blocks on disk

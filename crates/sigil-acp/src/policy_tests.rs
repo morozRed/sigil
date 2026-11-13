@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use sigil_core::config::PermissionPolicy;
 
-use super::{Policy, READ_CAP, Verdict};
+use super::{MAX_CONCURRENT_READS, Policy, READ_CAP, Verdict};
 
 struct Tree {
     _dir: tempfile::TempDir,
@@ -145,4 +145,52 @@ fn refused_resolved(policy: &Policy, path: &Path) -> String {
     policy
         .read_resolved(path)
         .expect_err("a file outside the roots is refused")
+}
+
+#[test]
+fn a_read_waits_while_every_slot_is_taken() {
+    let t = tree();
+    let policy = Policy::new(PermissionPolicy::NotesAndCwd, &t.notes, &t.cwd);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let busy = policy
+            .slots
+            .clone()
+            .acquire_many_owned(MAX_CONCURRENT_READS as u32)
+            .await
+            .unwrap();
+        let mut read = Box::pin(policy.read_bounded(t.cwd.join("seed.txt")));
+        let waited = tokio::time::timeout(Duration::from_millis(200), &mut read).await;
+        assert!(waited.is_err(), "the read ran with no slot free");
+
+        drop(busy);
+        assert_eq!(read.await.unwrap(), "seed");
+        assert_eq!(policy.slots.available_permits(), MAX_CONCURRENT_READS);
+    });
+}
+
+#[test]
+fn a_burst_of_reads_all_get_answers_and_free_their_slots() {
+    let t = tree();
+    let policy = Policy::new(PermissionPolicy::NotesAndCwd, &t.notes, &t.cwd);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let answers = runtime.block_on(futures::future::join_all((0..32).map(|i| {
+        let path = match i % 2 {
+            0 => t.cwd.join("seed.txt"),
+            _ => t.outside.join("secret"),
+        };
+        policy.read_bounded(path)
+    })));
+
+    assert_eq!(answers.iter().filter(|a| a.is_ok()).count(), 16);
+    assert_eq!(answers.iter().filter(|a| a.is_err()).count(), 16);
+    assert_eq!(policy.slots.available_permits(), MAX_CONCURRENT_READS);
 }

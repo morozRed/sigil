@@ -1,9 +1,9 @@
 use std::fmt::Write as _;
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::future::Future;
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -249,10 +249,7 @@ pub fn ask(
         )
         .on_receive_request(
             async move |req: ReadTextFileRequest, responder, _cx| {
-                let (policy, path) = (read_policy.clone(), req.path.clone());
-                let read = tokio::task::spawn_blocking(move || policy.read(&path))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("the read failed: {e}")));
+                let read = read_policy.read_bounded(req.path.clone()).await;
                 lock(&on_read).record(Activity::Read {
                     path: req.path,
                     verdict: match &read {
@@ -567,6 +564,9 @@ fn open_log(log: &Path, launch: &Launch) -> std::io::Result<File> {
         .append(true)
         .mode(0o600)
         .open(log)?;
+    // `mode` applies only to a file this call creates, and an older run or a person may have
+    // left the log looser.
+    file.set_permissions(Permissions::from_mode(0o600))?;
     writeln!(file, "== {} {}", Timestamp::now(), launch.command.display())?;
     Ok(file)
 }
@@ -650,7 +650,7 @@ fn lock(turn: &Mutex<Turn>) -> MutexGuard<'_, Turn> {
     turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Resolves on the first SIGINT, SIGTERM or SIGHUP, as the `stop` of `ask` and `check`. Once it
+/// Resolves on the first SIGINT, SIGTERM, SIGHUP or SIGQUIT, as the `stop` of `ask` and `check`. Once it
 /// is first polled those signals no longer kill Sigil outright, so the agent's process group is
 /// always stopped and the transcript saved, even when the terminal closes. A signal whose
 /// handler cannot be installed keeps its default action.
@@ -660,6 +660,7 @@ pub async fn interrupted() {
         SignalKind::interrupt(),
         SignalKind::terminate(),
         SignalKind::hangup(),
+        SignalKind::quit(),
     ];
     let mut streams: Vec<_> = kinds.into_iter().filter_map(|k| signal(k).ok()).collect();
     if streams.is_empty() {
