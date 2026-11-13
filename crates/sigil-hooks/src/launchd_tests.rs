@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -14,6 +14,7 @@ const BUNDLE: &str = "io.github.morozred.sigil-notes";
 struct Fake {
     loaded: RefCell<BTreeSet<String>>,
     calls: RefCell<Vec<String>>,
+    reject_bootout: Cell<bool>,
 }
 
 impl Launchctl for Fake {
@@ -30,6 +31,9 @@ impl Launchctl for Fake {
 
     fn bootout(&self, label: &str) -> Result<(), String> {
         self.calls.borrow_mut().push(format!("bootout {label}"));
+        if self.reject_bootout.get() {
+            return Err("bootout rejected".to_owned());
+        }
         self.loaded.borrow_mut().remove(label);
         Ok(())
     }
@@ -61,6 +65,10 @@ impl Setup {
     }
 
     fn sync(&self, exe: &str, launchd: &Fake) -> SyncReport {
+        self.sync_with(exe, Some(launchd))
+    }
+
+    fn sync_with(&self, exe: &str, launchd: Option<&dyn Launchctl>) -> SyncReport {
         let agents = Agents {
             dir: &self.agents,
             bundle_id: BUNDLE,
@@ -72,7 +80,7 @@ impl Setup {
             &self.paths,
             &hooks,
             &agents,
-            Some(launchd),
+            launchd,
             "2026-11-10T10:00:00Z".parse().unwrap(),
         )
     }
@@ -292,6 +300,106 @@ fn a_moved_bundle_rewrites_the_plist_and_reloads_the_job() {
             format!("bootout {}", setup.job("brief")),
             format!("bootstrap {}", setup.job("brief"))
         ]
+    );
+}
+
+#[test]
+fn a_failed_bootout_leaves_the_change_for_the_next_sync() {
+    let setup = setup();
+    setup.hook("brief", DAILY);
+    let launchd = Fake::default();
+    let label = setup.job("brief");
+    let plist = setup.agents.join(format!("{label}.plist"));
+    assert!(setup.sync("/old/sigil", &launchd).is_clean());
+
+    launchd.reject_bootout.set(true);
+    assert!(!setup.sync("/new/sigil", &launchd).is_clean());
+    assert_eq!(json_of(&plist)["ProgramArguments"][0], "/old/sigil");
+
+    launchd.reject_bootout.set(false);
+    let retry = setup.sync("/new/sigil", &launchd);
+    assert!(retry.is_clean());
+    assert_eq!(retry.written, std::slice::from_ref(&label));
+    assert_eq!(json_of(&plist)["ProgramArguments"][0], "/new/sigil");
+    assert_eq!(
+        launchd.calls.borrow()[1..],
+        [
+            format!("bootout {label}"),
+            format!("bootout {label}"),
+            format!("bootstrap {label}")
+        ]
+    );
+}
+
+#[test]
+fn live_sync_applies_changes_left_by_no_load() {
+    let setup = setup();
+    setup.hook("brief", DAILY);
+    setup.hook("night", DAILY);
+    let launchd = Fake::default();
+    assert!(setup.sync("/old/sigil", &launchd).is_clean());
+    launchd.calls.borrow_mut().clear();
+
+    std::fs::remove_file(setup.paths.hooks().join("night.yaml")).unwrap();
+    let dry = setup.sync_with("/new/sigil", None);
+    assert!(dry.is_clean());
+    assert_eq!(dry.removed, [setup.job("night")]);
+    assert_eq!(dry.written, [setup.job("brief")]);
+    assert!(launchd.calls.borrow().is_empty());
+
+    launchd.reject_bootout.set(true);
+    assert!(!setup.sync("/new/sigil", &launchd).is_clean());
+    launchd.calls.borrow_mut().clear();
+    launchd.reject_bootout.set(false);
+    assert!(setup.sync("/new/sigil", &launchd).is_clean());
+    assert_eq!(
+        *launchd.calls.borrow(),
+        [
+            format!("bootout {}", setup.job("night")),
+            format!("bootout {}", setup.job("brief")),
+            format!("bootstrap {}", setup.job("brief"))
+        ]
+    );
+    launchd.calls.borrow_mut().clear();
+    assert!(setup.sync("/new/sigil", &launchd).is_clean());
+    assert!(launchd.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_no_load_sync_in_another_agents_folder_does_not_reload_the_real_job() {
+    let mut setup = setup();
+    setup.hook("brief", DAILY);
+    let launchd = Fake::default();
+    assert!(setup.sync("/old/sigil", &launchd).is_clean());
+    launchd.calls.borrow_mut().clear();
+
+    let real = std::mem::replace(&mut setup.agents, setup.home.path().join("preview"));
+    assert!(setup.sync_with("/preview/sigil", None).is_clean());
+    setup.agents = real;
+
+    assert!(setup.sync("/old/sigil", &launchd).is_clean());
+    assert!(launchd.calls.borrow().is_empty());
+}
+
+#[test]
+fn no_load_and_live_sync_share_pending_changes_through_an_agents_folder_alias() {
+    let mut setup = setup();
+    setup.hook("brief", DAILY);
+    let launchd = Fake::default();
+    assert!(setup.sync("/old/sigil", &launchd).is_clean());
+    launchd.calls.borrow_mut().clear();
+
+    let alias = setup.home.path().join("alias");
+    std::os::unix::fs::symlink(&setup.agents, &alias).unwrap();
+    let real = std::mem::replace(&mut setup.agents, alias);
+    assert!(setup.sync_with("/new/sigil", None).is_clean());
+    setup.agents = real;
+
+    assert!(setup.sync("/new/sigil", &launchd).is_clean());
+    let label = setup.job("brief");
+    assert_eq!(
+        *launchd.calls.borrow(),
+        [format!("bootout {label}"), format!("bootstrap {label}")]
     );
 }
 
