@@ -65,11 +65,11 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 
 - **SG-12 Agents tab.** Merged on 13 Nov 2026 as PR #15. Running agents and who is waiting on you, from SG-07.
 - **SG-13 Hooks tab.** Merged on 13 Nov 2026 as PR #16. Next runs and last results.
-- **SG-14 schedules.** Hooks run on time through launchd, even with the app closed. A slot missed while the Mac slept runs once on wake.
+- **SG-14 schedules.** Hooks run on time through launchd, even with the app closed. Sigil records missed slots and applies each hook’s catch-up policy. Calendar firing and catch-up on launch were verified on macOS. The real sleep and wake check is deferred.
 
 ## Batch 6
 
-**SG-15 morning brief.** Off until you run `sigil hooks enable brief`, because it sends note text to the agent's provider. Weekdays at 08:30 an agent turns yesterday's notes and sessions into `briefs/<date>.md` and sends a notification. The first summon after a new brief opens on the Brief tab, and later summons open on Today. The panel never pops up while you type elsewhere.
+**SG-15 morning brief.** Off until you run `sigil hooks enable brief`, because it sends note text to the agent's provider. Weekdays at 08:30 an agent turns yesterday's notes and sessions into `briefs/<date>.md`. The brief waits in the panel until you summon it. The first summon after a new brief opens on the Brief tab, and later summons open on Today. Scheduled hooks and Morning Brief keep their results in Sigil and the run log.
 
 ## Batch 7
 
@@ -100,7 +100,7 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 | ACP | Does the Claude Code ACP adapter work from a Rust client, which auth does it use, and can it start with its own write and execute tools off? | SG-06, SG-15 | Passed 11 Nov 2026 |
 | Live agents | Which Claude Code and Codex hooks report start, waiting, and end? | SG-07 | Passed 11 Nov 2026 |
 | launchd | Do calendar jobs fire once after sleep and after a reboot, and can a launchd job find `node` and the Claude login? | SG-14, SG-15 | Open |
-| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 | Open |
+| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 | macOS accepted delivery in the isolated test. Scheduled hooks and Morning Brief now use the panel and run log. |
 | Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 | Passed 11 Nov 2026, with the plate morphing inside a fixed window |
 
 ## Later, not v1
