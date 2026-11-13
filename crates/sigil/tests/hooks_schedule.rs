@@ -369,3 +369,37 @@ fn sync_writes_one_plist_per_scheduled_hook_and_converges() {
     assert!(text(&third.stdout).contains("removed io.github.morozred.sigil-lane.hook.daily-note"));
     assert_eq!(std::fs::read_dir(&agents).unwrap().flatten().count(), 0);
 }
+
+#[test]
+fn the_panel_runs_hooks_sync_when_it_is_ready() {
+    let home = Home::new(FIXTURE);
+    let script = home.path().join("idle.json");
+    std::fs::write(
+        &script,
+        r#"{"events": [{"t": 0.5, "type": "mark", "name": "end"}]}"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_HOME", home.path().join("sigil"))
+        .env("HOME", home.path())
+        .env_remove("SIGIL_PERF")
+        .args(["panel", "--script"])
+        .arg(&script)
+        .arg("--realtime")
+        .stdin(Stdio::null())
+        .output()
+        .expect("sigil starts");
+
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("hooks: ")
+            && text(&out.stderr).contains("not inside an app bundle"),
+        "the child `hooks sync` says it cannot sync outside a bundle: {}",
+        text(&out.stderr)
+    );
+    assert!(
+        !home.path().join("Library").exists(),
+        "nothing reached LaunchAgents"
+    );
+}
