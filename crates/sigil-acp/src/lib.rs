@@ -17,7 +17,7 @@ pub use client::{
     Ask, CHECK_TIMEOUT, Checked, Event, Finished, Transcript, agent_log, ask, check, interrupted,
     read_only_meta,
 };
-pub use policy::{Policy, READ_CAP, Verdict};
+pub use policy::{Policy, READ_CAP, ReadGauge, Verdict};
 pub use profile::{Launch, find, launch};
 pub use session::{Activity, AgentSession, Attached, Outcome, StopReason};
 #[cfg(feature = "test-support")]

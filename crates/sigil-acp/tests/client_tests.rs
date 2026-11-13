@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 use sigil_acp::{
-    Activity, Ask, Attached, Event, Finished, Launch, Outcome, StopReason, Transcript, Verdict,
+    Activity, Ask, Attached, Event, Finished, Launch, Outcome, ReadGauge, StopReason, Transcript,
+    Verdict,
 };
 use sigil_core::config::PermissionPolicy;
 use sigil_core::{Config, Note, NoteKind, Parsed, Paths, Source, Store};
@@ -231,6 +232,78 @@ fn agent_crash_mid_turn_saves_partial_transcript() {
 }
 
 #[test]
+fn an_existing_loose_log_is_tightened_and_appended_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    let log = sigil_acp::agent_log(&home.paths, &"fake".parse().unwrap());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "an older run\n").unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    ask(&home, &fake(&["--crash-after", "0"]), None);
+
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.starts_with("an older run\n== "), "{logged}");
+    assert!(logged.contains("crashing after 0 updates"), "{logged}");
+}
+
+#[test]
+fn a_log_the_user_cannot_chmod_does_not_stop_the_agent() {
+    // Root may chmod anything, so this log would not fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = home();
+    let log = sigil_acp::agent_log(&home.paths, &"fake".parse().unwrap());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &log).unwrap();
+
+    let (finished, _) = ask(&home, &fake(&[]), None);
+
+    assert_eq!(finished.session.reply, "pong");
+}
+
+#[test]
+fn a_burst_of_agent_reads_runs_one_at_a_time_and_all_get_answers() {
+    const BURST: usize = 24;
+    let home = home();
+    let seed = home.cwd.join("seed.txt");
+    let gauge = Arc::new(ReadGauge::holding(Duration::from_millis(60)));
+    let launch = fake(&[
+        "--read",
+        seed.to_str().unwrap(),
+        "--read-burst",
+        &BURST.to_string(),
+    ]);
+    let question = question(&home).read_gauge(gauge.clone());
+
+    let (done, result) = std::sync::mpsc::channel();
+    let paths = home.paths.clone();
+    std::thread::spawn(move || {
+        let stop = std::future::pending();
+        let _ = done.send(sigil_acp::ask(&paths, &launch, question, |_| {}, stop));
+    });
+    let finished = result
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the burst was never fully answered")
+        .unwrap();
+
+    assert!(
+        finished
+            .session
+            .reply
+            .contains(&format!("burst of {BURST}: {BURST} read, 0 denied")),
+        "{}",
+        finished.session.reply
+    );
+    assert_eq!(finished.session.activity.len(), BURST);
+    assert_eq!(gauge.peak(), 1, "reads must run one at a time");
+    assert_eq!(gauge.running(), 0);
+}
+
+#[test]
 fn out_of_root_read_is_denied() {
     let home = home();
     let secret = home.outside.join("secret.txt");
@@ -451,17 +524,26 @@ fn a_hung_agent_is_killed_when_stop_fires() {
 }
 
 #[test]
-fn sigterm_and_sighup_stop_the_turn_like_ctrl_c() {
+fn sigterm_sighup_and_sigquit_stop_the_turn_like_ctrl_c() {
     let home = home();
-    for signal in [libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+        let record = home.cwd.join(format!("record-{signal}.log"));
+        let launch = fake(&["--hang", "--record", record.to_str().unwrap()]);
         let raise = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(800));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline
+                && !std::fs::read_to_string(&record)
+                    .unwrap_or_default()
+                    .contains("\"session/prompt\"")
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             // SAFETY: `interrupted` has a handler in place for this signal by now.
             unsafe { libc::kill(libc::getpid(), signal) };
         });
         let finished = sigil_acp::ask(
             &home.paths,
-            &fake(&["--hang"]),
+            &launch,
             question(&home),
             |_| {},
             sigil_acp::interrupted(),

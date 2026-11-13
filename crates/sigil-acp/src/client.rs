@@ -1,9 +1,9 @@
 use std::fmt::Write as _;
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::future::Future;
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use sigil_core::{AgentId, NoteId, Paths};
 
 use crate::Error;
-use crate::policy::{Policy, Verdict};
+use crate::policy::{Policy, ReadGauge, Verdict};
 use crate::profile::Launch;
 use crate::session::{Activity, AgentSession, Attached, Outcome, StopReason};
 
@@ -69,6 +69,7 @@ pub struct Ask {
     cwd: PathBuf,
     attach: Option<(Attached, String)>,
     transcript: Transcript,
+    gauge: Option<Arc<ReadGauge>>,
 }
 
 impl Ask {
@@ -87,6 +88,7 @@ impl Ask {
             cwd,
             attach: None,
             transcript: Transcript::default(),
+            gauge: None,
         })
     }
 
@@ -104,6 +106,13 @@ impl Ask {
 
     pub fn transcript(mut self, transcript: Transcript) -> Ask {
         self.transcript = transcript;
+        self
+    }
+
+    /// Counts this turn's reads as they run. For tests of the read cap.
+    #[doc(hidden)]
+    pub fn read_gauge(mut self, gauge: Arc<ReadGauge>) -> Ask {
+        self.gauge = Some(gauge);
         self
     }
 
@@ -205,8 +214,13 @@ pub fn ask(
         cwd,
         attach,
         transcript,
+        gauge,
     } = ask;
-    let policy = Arc::new(Policy::new(launch.policy, &paths.notes, &cwd));
+    let mut policy = Policy::new(launch.policy, &paths.notes, &cwd);
+    if let Some(gauge) = gauge {
+        policy = policy.gauged(gauge);
+    }
+    let policy = Arc::new(policy);
     let turn = Arc::new(Mutex::new(Turn {
         session: None,
         early: Vec::new(),
@@ -249,6 +263,9 @@ pub fn ask(
         )
         .on_receive_request(
             async move |req: ReadTextFileRequest, responder, _cx| {
+                // Awaited here, because the connection runs handlers one at a time: reads stay
+                // serial, so at most one read of up to `READ_CAP` is in memory, and activity is
+                // recorded in request order. Spawning each read would lift both guarantees.
                 let (policy, path) = (read_policy.clone(), req.path.clone());
                 let read = tokio::task::spawn_blocking(move || policy.read(&path))
                     .await
@@ -503,10 +520,13 @@ impl AgentProcess {
         launch: &Launch,
     ) -> Result<(ByteStreams<ChildStdin, ChildStdout>, Self), Error> {
         let log = agent_log(paths, &launch.agent);
-        let stderr = open_log(&log, launch).map_err(|e| Error::Agent {
+        let (stderr, warning) = open_log(&log, launch).map_err(|e| Error::Agent {
             agent: launch.agent.clone(),
             reason: format!("cannot open its log {}: {e}", log.display()),
         })?;
+        if let Some(warning) = warning {
+            eprintln!("sigil: {warning}");
+        }
         let mut command = std::process::Command::new(&launch.command);
         command.args(&launch.args).envs(&launch.env);
         // Its own process group, so `finish` also reaches what a launcher such as npx started.
@@ -557,8 +577,9 @@ impl AgentProcess {
     }
 }
 
-/// Owner-only, because an agent can print a token on its way down.
-fn open_log(log: &Path, launch: &Launch) -> std::io::Result<File> {
+/// Owner-only, because an agent can print a token on its way down. The warning says why a log
+/// that cannot be tightened is still used: a log must never stop the agent from starting.
+fn open_log(log: &Path, launch: &Launch) -> std::io::Result<(File, Option<String>)> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -567,9 +588,24 @@ fn open_log(log: &Path, launch: &Launch) -> std::io::Result<File> {
         .append(true)
         .mode(0o600)
         .open(log)?;
+    // `mode` applies only to a file this call creates, and an older run or a person may have
+    // left the log looser. The file may also be one this user may write but not chmod.
+    let warning = file
+        .set_permissions(Permissions::from_mode(0o600))
+        .err()
+        .map(|e| {
+            format!(
+                "cannot restrict the agent log {} to its owner ({e}); appending to it anyway",
+                log.display()
+            )
+        });
     writeln!(file, "== {} {}", Timestamp::now(), launch.command.display())?;
-    Ok(file)
+    Ok((file, warning))
 }
+
+#[cfg(test)]
+#[path = "log_tests.rs"]
+mod log_tests;
 
 /// Runs `work` on a fresh single-threaded runtime. The runtime is shut down without waiting
 /// for blocking reads still in flight, so a stuck read can never hold Sigil open.
@@ -650,7 +686,7 @@ fn lock(turn: &Mutex<Turn>) -> MutexGuard<'_, Turn> {
     turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Resolves on the first SIGINT, SIGTERM or SIGHUP, as the `stop` of `ask` and `check`. Once it
+/// Resolves on the first SIGINT, SIGTERM, SIGHUP or SIGQUIT, as the `stop` of `ask` and `check`. Once it
 /// is first polled those signals no longer kill Sigil outright, so the agent's process group is
 /// always stopped and the transcript saved, even when the terminal closes. A signal whose
 /// handler cannot be installed keeps its default action.
@@ -660,6 +696,7 @@ pub async fn interrupted() {
         SignalKind::interrupt(),
         SignalKind::terminate(),
         SignalKind::hangup(),
+        SignalKind::quit(),
     ];
     let mut streams: Vec<_> = kinds.into_iter().filter_map(|k| signal(k).ok()).collect();
     if streams.is_empty() {

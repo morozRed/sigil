@@ -6,10 +6,56 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
 use sigil_core::config::PermissionPolicy;
 
 /// The most an agent may read in one `fs/read_text_file`.
 pub const READ_CAP: u64 = 4 * 1024 * 1024;
+
+/// Counts the reads running at once, so a test can see that they never overlap. `hold` keeps
+/// each read counted a little longer, so reads a handler ran together would overlap.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ReadGauge {
+    hold: Duration,
+    running: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl ReadGauge {
+    pub fn holding(hold: Duration) -> ReadGauge {
+        ReadGauge {
+            hold,
+            ..ReadGauge::default()
+        }
+    }
+
+    pub fn running(&self) -> usize {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::SeqCst)
+    }
+
+    fn enter(&self) -> Counted<'_> {
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(self.hold);
+        Counted(self)
+    }
+}
+
+struct Counted<'a>(&'a ReadGauge);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -23,6 +69,7 @@ pub enum Verdict {
 pub struct Policy {
     rule: PermissionPolicy,
     roots: Vec<PathBuf>,
+    gauge: Option<Arc<ReadGauge>>,
 }
 
 impl Policy {
@@ -37,12 +84,20 @@ impl Policy {
                 .into_iter()
                 .filter_map(|root| root.canonicalize().ok())
                 .collect(),
+            gauge: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn gauged(mut self, gauge: Arc<ReadGauge>) -> Policy {
+        self.gauge = Some(gauge);
+        self
     }
 
     /// The text of a regular file inside the roots, or why it is refused. It blocks on disk
     /// I/O, so async callers run it off the runtime.
     pub fn read(&self, path: &Path) -> Result<String, String> {
+        let _counted = self.gauge.as_deref().map(ReadGauge::enter);
         if !path.is_absolute() {
             return Err("the path is not absolute".into());
         }

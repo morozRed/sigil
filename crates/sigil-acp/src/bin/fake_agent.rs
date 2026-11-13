@@ -17,7 +17,7 @@ use agent_client_protocol::v1::schema::{
 use serde_json::{Value, json};
 
 const USAGE: &str = "fake_agent [--updates N] [--size BYTES] [--delay-ms MS] [--crash-after N] \
-                     [--read PATH] [--ask-permission] [--early] [--narrate] [--stop-reason RAW] \
+                     [--read PATH] [--read-burst N] [--ask-permission] [--early] [--narrate] [--stop-reason RAW] \
                      [--hang] [--record FILE] [--emit-only]";
 
 #[derive(Default)]
@@ -27,6 +27,8 @@ struct Script {
     delay: Duration,
     crash_after: Option<usize>,
     read: Option<PathBuf>,
+    /// Sends this many `--read` requests before waiting for any reply.
+    read_burst: usize,
     ask_permission: bool,
     /// Sends `--read` and `--ask-permission` while answering `session/new`, not the prompt.
     early: bool,
@@ -63,6 +65,7 @@ fn parse() -> Script {
             "--delay-ms" => script.delay = Duration::from_millis(number() as u64),
             "--crash-after" => script.crash_after = Some(number()),
             "--read" => script.read = Some(value().into()),
+            "--read-burst" => script.read_burst = number(),
             "--record" => script.record = Some(value().into()),
             "--ask-permission" => script.ask_permission = true,
             "--early" => script.early = true,
@@ -221,7 +224,9 @@ impl Agent {
 
     fn ask_client(&mut self) -> String {
         let mut preface = String::new();
-        if let Some(path) = self.script.read.clone() {
+        if let (Some(path), burst @ 1..) = (self.script.read.clone(), self.script.read_burst) {
+            preface += &self.read_burst(&path, burst);
+        } else if let Some(path) = self.script.read.clone() {
             let answer = self.call(
                 "fs/read_text_file",
                 ReadTextFileRequest::new(self.session.clone(), path.clone()),
@@ -244,6 +249,36 @@ impl Agent {
             preface += &format!("permission: {answer}\n");
         }
         preface
+    }
+
+    /// Sends every request first, then collects the replies, so the client sees them all at once.
+    fn read_burst(&mut self, path: &std::path::Path, burst: usize) -> String {
+        let first = self.next_id + 1;
+        for _ in 0..burst {
+            self.next_id += 1;
+            send(&json!({
+                "jsonrpc": "2.0", "id": format!("fake-{}", self.next_id),
+                "method": "fs/read_text_file",
+                "params": ReadTextFileRequest::new(self.session.clone(), path),
+            }));
+        }
+        let wanted: Vec<Value> = (first..=self.next_id)
+            .map(|n| json!(format!("fake-{n}")))
+            .collect();
+        let (mut ok, mut denied) = (0, 0);
+        while ok + denied < burst {
+            let Ok(message) = self.incoming.recv() else {
+                std::process::exit(0)
+            };
+            if message.get("method").is_some() || !wanted.contains(&message["id"]) {
+                continue;
+            }
+            match message.get("result") {
+                Some(_) => ok += 1,
+                None => denied += 1,
+            }
+        }
+        format!("burst of {burst}: {ok} read, {denied} denied\n")
     }
 
     fn call(&mut self, method: &str, params: impl serde::Serialize) -> String {
