@@ -375,3 +375,97 @@ fn an_empty_day_says_so() {
     );
     assert!(list_rows(&today).is_empty());
 }
+
+fn seed_agent(home: &Path, tool: &str, session: &str, state: Value, minutes_ago: i64) {
+    let now = sigil_agents::Timestamp::now().as_second();
+    let at = |secs: i64| sigil_agents::Timestamp::from_second(now - secs).expect("a time");
+    let mut live = serde_json::json!({
+        "tool": tool,
+        "session": session,
+        "cwd": "/Users/you/sources/rune",
+        "branch": "router",
+        "since": at(minutes_ago * 60),
+        "started": at(minutes_ago * 60 + 600),
+        "last_event": at(minutes_ago * 60),
+        "note": "01M78Y0QEGVXSKR6J0SGGD0001",
+    });
+    live.as_object_mut()
+        .expect("object")
+        .extend(state.as_object().expect("state").clone());
+    let dir = home.join("state/agents");
+    fs::create_dir_all(&dir).expect("folder");
+    fs::write(dir.join(format!("{tool}-{session}.json")), live.to_string()).expect("live file");
+}
+
+fn agent_lines(tree: &Value) -> Vec<(String, String, String)> {
+    list_rows(tree)
+        .iter()
+        .map(|row| {
+            let path = row["path"].as_str().expect("path");
+            let part = |n: usize| {
+                elements(tree)
+                    .iter()
+                    .find(|e| e["path"].as_str() == Some(&format!("{path}/#{n}")))
+                    .map(|e| {
+                        (
+                            e["text"].as_str().unwrap_or_default().to_owned(),
+                            e["color"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .expect("row part")
+            };
+            let (tool, _) = part(0);
+            let (text, color) = part(1);
+            (tool, text, color)
+        })
+        .collect()
+}
+
+#[test]
+fn the_agents_tab_lists_the_live_sessions_in_state_order() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/tabs.json");
+    let dir = scratch("panel-tree-agents");
+    let home = dir.join("home");
+    seed_agent(
+        &home,
+        "claude-code",
+        "docs",
+        serde_json::json!({"state": "running"}),
+        12,
+    );
+    seed_agent(
+        &home,
+        "codex",
+        "router",
+        serde_json::json!({"state": "waiting_on_you"}),
+        2,
+    );
+    seed_agent(
+        &home,
+        "claude-code",
+        "old",
+        serde_json::json!({"state": "done", "reason": "stopped"}),
+        3,
+    );
+    let shown = tree(&script, &home, "cmd3", &dir.join("cmd3.json"));
+    assert_eq!(selected(&shown), ["tab-agents"]);
+    assert_eq!(
+        text_of(&shown, "label").as_deref(),
+        Some("1 waiting on you · 1 agent running")
+    );
+    let lines = agent_lines(&shown);
+    let texts: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|(a, b, _)| (a.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("codex", "waiting on you · rune/router"),
+            ("claude", "running · rune/router · 12m"),
+            ("claude", "done · 3m ago"),
+        ]
+    );
+    let colors: Vec<&str> = lines.iter().map(|(_, _, color)| color.as_str()).collect();
+    assert_eq!(colors, ["#ff6a1fff", "#f2f2f2ff", "#5f5f5fff"]);
+}

@@ -12,7 +12,7 @@ use sigil_core::{CaptureContext, Draft, Written};
 use super::below::TabsState;
 use super::hint::{self, HintState};
 use super::opening::{self, OpeningState};
-use super::tabs::Keyed;
+use super::tabs::{Keyed, Tab};
 use super::toast::{self, Toast};
 
 /// How long after the last keystroke the draft goes to disk. The writer needs well under 1 ms
@@ -187,14 +187,18 @@ impl Panel {
         wait.map(Effect::Wake).into_iter().collect()
     }
 
-    /// Lands what the tabs were waiting for, an index answer or the ⌘ hold, and says whether the
-    /// view changed.
+    /// Lands what the tabs were waiting for, an index answer, the live sessions or the ⌘ hold,
+    /// and says whether the view changed. While the Agents tab shows it also asks for the next
+    /// reread.
     pub fn on_tabs_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
-        let landed = self.tabs.take_today();
+        let today = self.tabs.take_today();
+        let agents = self.tabs.take_agents();
         let (revealed, wait) = self.tabs.on_due(now);
+        let watching = self.shown && self.tabs.tab == Tab::Agents;
+        let refresh = self.tabs.agents.on_due(now, watching);
         (
-            landed || revealed,
-            wait.map(Effect::Wake).into_iter().collect(),
+            today || agents || revealed,
+            wait.into_iter().chain(refresh).map(Effect::Wake).collect(),
         )
     }
 
