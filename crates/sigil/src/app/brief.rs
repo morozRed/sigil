@@ -1,3 +1,6 @@
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use sigil_core::{NoteId, NoteKind, Parsed, Paths, Store};
@@ -41,9 +44,7 @@ pub fn load(paths: &Paths) -> Snapshot {
     let date = clock().date().to_string();
     let dir = paths.notes.join("briefs");
     let store = Store::new(paths.clone());
-    let read = std::fs::read_to_string(read_file(paths))
-        .ok()
-        .and_then(|id| id.trim().parse().ok());
+    let read = read_marker(paths);
     let today = read_brief(&store, &dir.join(format!("{date}.md")));
     let last = if today.is_none() {
         latest_date(&dir, &date, &store)
@@ -85,6 +86,21 @@ fn read_brief(store: &Store, path: &Path) -> Option<Brief> {
 
 fn read_file(paths: &Paths) -> PathBuf {
     paths.state.join("brief-read.yaml")
+}
+
+fn read_marker(paths: &Paths) -> Option<NoteId> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(read_file(paths))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut id = String::new();
+    file.take(64).read_to_string(&mut id).ok()?;
+    (id.len() < 64).then_some(())?;
+    id.trim().parse().ok()
 }
 
 pub fn mark_read(paths: &Paths, id: NoteId) -> sigil_core::Result<()> {
