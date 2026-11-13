@@ -33,14 +33,11 @@ impl BriefTab {
         }
     }
 
-    pub fn take(&mut self) -> bool {
-        if let Some(snapshot) = self.latest.take() {
-            let changed = self.snapshot != snapshot;
-            self.snapshot = snapshot;
-            changed
-        } else {
-            false
-        }
+    pub fn take(&mut self) -> Option<bool> {
+        let snapshot = self.latest.take()?;
+        let changed = self.snapshot != snapshot;
+        self.snapshot = snapshot;
+        Some(changed)
     }
 
     pub fn unread(&self) -> bool {
