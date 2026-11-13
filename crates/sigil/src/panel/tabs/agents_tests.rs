@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
 use sigil_agents::{AgentState, DoneReason, LiveSession, LiveStore, Timestamp};
-use sigil_core::{AgentTool, Config, NoteId, Paths};
+use sigil_core::{AgentTool, Config, Note, NoteId, Paths, Source, Store};
 
 use super::super::super::hint::HintState;
 use super::super::super::state::{Effect, Panel};
@@ -104,7 +105,7 @@ fn snap(sessions: Vec<LiveSession>) -> Snapshot {
         sessions,
         damaged: Vec::new(),
     };
-    snapshot(loaded, &paths, at(0))
+    snapshot(loaded, &paths, at(0), &Reader::default())
 }
 
 fn texts(snap: &Snapshot) -> Vec<(&'static str, &str)> {
@@ -506,4 +507,173 @@ fn an_empty_tab_has_nothing_to_pick() {
     tabs.select(Tab::Agents);
     tabs.agents.show(Snapshot::default());
     assert_eq!(tabs.on_key(&plain(Key::Down), true), Keyed::Ignored);
+}
+
+fn session_note(home: &Home, live: &LiveSession) -> PathBuf {
+    let source = Source::Ingest {
+        tool: live.tool,
+        session: live.session.clone(),
+    };
+    let note = Note::with_id(live.note, "the session", source);
+    Store::new(home.paths.clone())
+        .commit(&note)
+        .expect("commit")
+}
+
+fn move_to(home: &Home, from: &Path, name: &str) -> PathBuf {
+    let to = home.paths.notes.join("projects").join(name);
+    std::fs::create_dir_all(to.parent().expect("parent")).expect("dir");
+    std::fs::rename(from, &to).expect("move");
+    to
+}
+
+/// A shown panel on the Agents tab whose first read has landed.
+fn panel_reading(home: &Home) -> Panel {
+    let mut panel = panel_on_agents(true);
+    panel.tabs.agents.attach(home.paths.clone());
+    reread(&mut panel);
+    panel
+}
+
+fn reread(panel: &mut Panel) {
+    let before = panel.tabs.agents.reads;
+    panel.tabs.agents.request();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while panel.tabs.agents.reads == before {
+        assert!(Instant::now() < deadline, "the agent list never landed");
+        panel.tabs.take_agents();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn enter_on_first_row(panel: &mut Panel) -> Option<Vec<Effect>> {
+    panel.tabs.picked = None;
+    panel.on_field_key(&plain(Key::Down));
+    panel.on_field_key(&plain(Key::Enter))
+}
+
+#[test]
+fn enter_opens_a_session_note_the_user_moved() {
+    let home = Home::new("moved");
+    let session = running("moved1", 60);
+    let moved = move_to(&home, &session_note(&home, &session), "renamed-by-user.md");
+    home.store().put(&session).expect("put");
+
+    let mut panel = panel_reading(&home);
+    assert_eq!(
+        enter_on_first_row(&mut panel),
+        Some(vec![Effect::Open(moved)])
+    );
+}
+
+#[test]
+fn a_note_moved_while_the_tab_is_open_is_found_on_the_next_read() {
+    let home = Home::new("moved-late");
+    let session = running("late1", 60);
+    home.store().put(&session).expect("put");
+    let at_home = note_path(&home.paths, &session);
+    std::fs::create_dir_all(at_home.parent().expect("parent")).expect("dir");
+    std::fs::rename(session_note(&home, &session), &at_home).expect("place");
+    let mut panel = panel_reading(&home);
+    assert_eq!(
+        enter_on_first_row(&mut panel),
+        Some(vec![Effect::Open(at_home.clone())])
+    );
+
+    let first = move_to(&home, &at_home, "one.md");
+    reread(&mut panel);
+    assert_eq!(
+        enter_on_first_row(&mut panel),
+        Some(vec![Effect::Open(first.clone())])
+    );
+    let second = move_to(&home, &first, "two.md");
+    reread(&mut panel);
+    assert_eq!(
+        enter_on_first_row(&mut panel),
+        Some(vec![Effect::Open(second)])
+    );
+}
+
+#[test]
+fn a_session_with_no_note_does_not_walk_notes_on_every_read() {
+    let home = Home::new("no-note");
+    let session = running("nonote1", 60);
+    home.store().put(&session).expect("put");
+    let mut panel = panel_reading(&home);
+    let own = panel.tabs.agents.rows[0].path.clone();
+
+    session_note(&home, &session);
+    reread(&mut panel);
+    assert_eq!(
+        enter_on_first_row(&mut panel),
+        Some(vec![Effect::Open(own)]),
+        "the miss is remembered, so the second read did not walk"
+    );
+}
+
+fn logging() -> (Agents, Arc<Mutex<Vec<String>>>) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let agents = Agents::logging_to(Box::new(move |line| {
+        sink.lock().unwrap().push(line.to_owned())
+    }));
+    (agents, lines)
+}
+
+fn break_folder(home: &Home) {
+    let dir = home.paths.state.join("agents");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::remove_dir_all(&dir).expect("remove");
+    std::fs::write(&dir, "a file where the folder was").expect("write");
+}
+
+fn heal_folder(home: &Home) {
+    let dir = home.paths.state.join("agents");
+    std::fs::remove_file(&dir).expect("remove");
+    std::fs::create_dir_all(&dir).expect("dir");
+}
+
+#[test]
+fn an_unreadable_folder_is_logged_once_not_every_second() {
+    let home = Home::new("log-once");
+    let (mut agents, lines) = logging();
+    agents.attach(home.paths.clone());
+    read(&mut agents);
+    break_folder(&home);
+    for _ in 0..4 {
+        read_that_fails(&mut agents);
+    }
+    let logged = lines.lock().unwrap().clone();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+}
+
+#[test]
+fn a_failure_after_a_good_read_is_logged_again() {
+    let home = Home::new("log-again");
+    let (mut agents, lines) = logging();
+    agents.attach(home.paths.clone());
+    read(&mut agents);
+    break_folder(&home);
+    read_that_fails(&mut agents);
+    read_that_fails(&mut agents);
+    assert_eq!(lines.lock().unwrap().len(), 1);
+
+    heal_folder(&home);
+    read(&mut agents);
+    break_folder(&home);
+    read_that_fails(&mut agents);
+    assert_eq!(lines.lock().unwrap().len(), 2, "a new outage is reported");
+}
+
+#[test]
+fn a_moved_note_that_is_gone_drops_the_pick() {
+    let home = Home::new("moved-gone");
+    let session = running("gone1", 60);
+    let moved = move_to(&home, &session_note(&home, &session), "away.md");
+    home.store().put(&session).expect("put");
+    let mut panel = panel_reading(&home);
+    enter_on_first_row(&mut panel);
+    assert!(panel.tabs.picked.is_some());
+    panel.tabs.forget(&moved);
+    assert_eq!(panel.tabs.picked, None);
 }

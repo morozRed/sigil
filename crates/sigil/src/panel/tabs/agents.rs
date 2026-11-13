@@ -3,13 +3,15 @@
 //! are already built and a key frame never pays for a session.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::{Color, El, GrowthSpec, Latest, ScrollSpec, col, row, text};
 use sigil::ui::tokens::{INK, INK_3, ORANGE, SEG};
 use sigil_agents::{AgentState, LiveSession, LiveStore, Loaded, Timestamp};
-use sigil_core::{AgentTool, Paths};
+use sigil_core::{AgentTool, NoteId, Paths, Store};
 
 use super::TabsState;
 use super::today::{COLUMN_GAP, MAX_ROWS, PICK_PAD, ROW_HEIGHT, ROW_TYPE, TIME_TYPE, TIME_WIDTH};
@@ -18,6 +20,10 @@ use crate::panel::below::{empty_line, label};
 
 /// How often the open tab rereads the live files, so the elapsed minutes advance.
 pub const REFRESH: Duration = Duration::from_secs(1);
+
+/// How long a session whose note is on no path stays unsearched, so one that never got a note
+/// costs a walk of `notes/` once in this long and not once a read.
+const MISS_RETRY: Duration = Duration::from_secs(30);
 
 /// In the order the list shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,8 +36,12 @@ pub enum Status {
 /// One session, cut to what the row draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    /// The session's note, which Enter opens. It is also the row's identity for the pick.
+    /// Where the hooks contract keeps the session's note. It is the row's identity for the pick,
+    /// so a note the user moves does not drop the highlight.
     pub path: PathBuf,
+    /// What Enter opens. It is `path` unless the user moved the note, and then it is where the
+    /// store found it.
+    pub target: PathBuf,
     /// The session's identity with slashes swapped out, because a `/` in an element key reads as
     /// a key path.
     pub key: String,
@@ -60,6 +70,7 @@ pub struct Agents {
     /// Counts the reads that landed, changed or not.
     pub reads: u64,
     latest: Latest<Snapshot>,
+    reader: Arc<Reader>,
     paths: Option<Paths>,
     /// The next reread while the tab shows. `None` while it does not.
     tick: Option<Instant>,
@@ -81,12 +92,16 @@ impl Agents {
         let Some(paths) = self.paths.clone() else {
             return;
         };
-        self.latest.request_opt(paths, |paths| {
+        let reader = Arc::clone(&self.reader);
+        self.latest.request_opt(paths, move |paths| {
             let now = Timestamp::now();
             match LiveStore::new(&paths).recent(now) {
-                Ok(loaded) => Some(snapshot(loaded, &paths, now)),
+                Ok(loaded) => {
+                    reader.read_ok();
+                    Some(snapshot(loaded, &paths, now, &reader))
+                }
                 Err(error) => {
-                    eprintln!("sigil panel: agent sessions were not read: {error}");
+                    reader.read_failed(&error.to_string());
                     None
                 }
             }
@@ -134,6 +149,14 @@ impl Agents {
     }
 
     #[cfg(test)]
+    pub fn logging_to(sink: Box<dyn Fn(&str) + Send + Sync>) -> Agents {
+        Agents {
+            reader: Arc::new(Reader::new(sink)),
+            ..Agents::default()
+        }
+    }
+
+    #[cfg(test)]
     pub fn show(&mut self, fresh: Snapshot) {
         self.rows = fresh.rows;
         self.label = fresh.label;
@@ -142,11 +165,80 @@ impl Agents {
     }
 }
 
-fn snapshot(loaded: Loaded, paths: &Paths, now: Timestamp) -> Snapshot {
+/// What the read worker keeps between reads. The worker is a thread the tab does not own, so
+/// this is shared, and no lock is held across a walk of `notes/`.
+struct Reader {
+    /// Where a session's note was last found, by note id.
+    found: Mutex<HashMap<NoteId, Found>>,
+    /// The failure that was last logged, until a read succeeds.
+    logged: Mutex<Option<String>>,
+    log: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+enum Found {
+    At(PathBuf),
+    Missing(Instant),
+}
+
+impl Default for Reader {
+    fn default() -> Reader {
+        Reader::new(Box::new(|line| eprintln!("{line}")))
+    }
+}
+
+impl Reader {
+    fn new(log: Box<dyn Fn(&str) + Send + Sync>) -> Reader {
+        Reader {
+            found: Mutex::default(),
+            logged: Mutex::default(),
+            log,
+        }
+    }
+
+    /// A folder that stays unreadable fails every second, so a failure is logged once, and again
+    /// only if a read succeeded in between.
+    fn read_failed(&self, error: &str) {
+        let line = format!("sigil panel: agent sessions were not read: {error}");
+        let mut logged = self.logged.lock().unwrap();
+        if logged.as_deref() != Some(line.as_str()) {
+            (self.log)(&line);
+            *logged = Some(line);
+        }
+    }
+
+    fn read_ok(&self) {
+        *self.logged.lock().unwrap() = None;
+    }
+
+    /// The note Enter opens: the hooks contract's path when it is a file, or else where the
+    /// store finds the session's note by id, because users move notes. The walk reads every
+    /// note, so what it finds, or fails to find, is remembered.
+    fn target(&self, paths: &Paths, live: &LiveSession, own: &Path) -> PathBuf {
+        if own.is_file() {
+            return own.to_path_buf();
+        }
+        match self.found.lock().unwrap().get(&live.note) {
+            Some(Found::At(moved)) if moved.is_file() => return moved.clone(),
+            Some(Found::Missing(since)) if since.elapsed() < MISS_RETRY => {
+                return own.to_path_buf();
+            }
+            _ => {}
+        }
+        let looked = Store::new(paths.clone()).find(live.note);
+        let (found, target) = match looked {
+            Ok(moved) => (Found::At(moved.clone()), moved),
+            Err(_) => (Found::Missing(Instant::now()), own.to_path_buf()),
+        };
+        self.found.lock().unwrap().insert(live.note, found);
+        target
+    }
+}
+
+fn snapshot(loaded: Loaded, paths: &Paths, now: Timestamp, reader: &Reader) -> Snapshot {
     let mut rows: Vec<Row> = loaded
         .sessions
         .iter()
-        .map(|live| Row::new(live, paths, now))
+        .map(|live| Row::new(live, paths, now, reader))
         .collect();
     rows.sort_by_key(|row| row.status);
     Snapshot {
@@ -157,7 +249,7 @@ fn snapshot(loaded: Loaded, paths: &Paths, now: Timestamp) -> Snapshot {
 }
 
 impl Row {
-    fn new(live: &LiveSession, paths: &Paths, now: Timestamp) -> Row {
+    fn new(live: &LiveSession, paths: &Paths, now: Timestamp, reader: &Reader) -> Row {
         let span = now.duration_since(live.since).as_secs();
         let place = place(live);
         let (status, text) = match live.state {
@@ -168,8 +260,10 @@ impl Row {
             ),
             AgentState::Done { .. } => (Status::Done, format!("done · {}", ago(span))),
         };
+        let path = note_path(paths, live);
         Row {
-            path: note_path(paths, live),
+            target: reader.target(paths, live, &path),
+            path,
             key: format!("{}-{}", live.tool.as_str(), live.session).replace('/', "\u{2215}"),
             tool: tool_name(live.tool),
             status,
@@ -193,8 +287,7 @@ fn tool_name(tool: AgentTool) -> &'static str {
     }
 }
 
-/// Where `sigil ingest` keeps the session's note, per the agent hooks contract. A note the user
-/// moved is not found here, and Enter on it says so on stderr instead of opening anything.
+/// Where `sigil ingest` keeps the session's note, per the agent hooks contract.
 fn note_path(paths: &Paths, live: &LiveSession) -> PathBuf {
     paths
         .notes

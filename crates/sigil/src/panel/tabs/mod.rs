@@ -188,13 +188,22 @@ impl TabsState {
         (0..self.rows()).find(|at| self.path_at(*at) == Some(picked))
     }
 
-    fn opened(&self) -> Option<PathBuf> {
-        self.path_at(self.picked_row()?).map(Path::to_path_buf)
+    /// What Enter opens for the row at `at`, which for a session note the user moved is not the
+    /// path that names the row.
+    fn target_at(&self, at: usize) -> Option<&Path> {
+        match self.tab {
+            Tab::Agents => self.agents.rows.get(at).map(|row| row.target.as_path()),
+            _ => self.path_at(at),
+        }
     }
 
-    /// Drops the pick when it is `path`, a note that turned out to be gone.
+    fn opened(&self) -> Option<PathBuf> {
+        self.target_at(self.picked_row()?).map(Path::to_path_buf)
+    }
+
+    /// Drops the pick when `path` is the note it opens, a note that turned out to be gone.
     pub fn forget(&mut self, path: &Path) {
-        if self.picked.as_deref() == Some(path) {
+        if self.opened().as_deref() == Some(path) || self.picked.as_deref() == Some(path) {
             self.picked = None;
         }
     }
