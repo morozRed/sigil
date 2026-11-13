@@ -188,7 +188,8 @@ impl std::fmt::Display for Installed {
 }
 
 /// `sigil_home` is carried into the job, because launchd starts the app with an empty environment
-/// and a lane's home would otherwise be lost.
+/// and a lane's home would otherwise be lost. A relative home is made absolute here, because launchd
+/// resolves it against its own working directory. It need not exist yet.
 pub fn plist(label: &str, executable: &Path, sigil_home: Option<&std::ffi::OsStr>) -> Vec<u8> {
     let mut job = Dictionary::new();
     job.insert("Label".into(), label.into());
@@ -201,6 +202,7 @@ pub fn plist(label: &str, executable: &Path, sigil_home: Option<&std::ffi::OsStr
     job.insert("LimitLoadToSessionType".into(), "Aqua".into());
     if let Some(home) = sigil_home {
         let mut env = Dictionary::new();
+        let home = std::path::absolute(home).unwrap_or_else(|_| home.into());
         env.insert("SIGIL_HOME".into(), home.to_string_lossy().into_owned().into());
         job.insert("EnvironmentVariables".into(), Value::Dictionary(env));
     }

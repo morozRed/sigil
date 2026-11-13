@@ -104,10 +104,27 @@ fn a_link_over_the_limit_is_refused_and_never_echoed_whole() {
 }
 
 #[test]
+fn a_link_of_exactly_the_limit_is_parsed_and_one_byte_more_is_refused() {
+    let prefix = "sigil://summon#";
+    let at_limit = format!("{prefix}{}", "A".repeat(2048 - prefix.len()));
+    assert_eq!(at_limit.len(), 2048);
+    assert_eq!(parse(&at_limit), Ok(Url::Summon));
+
+    let over = format!("{at_limit}A");
+    assert_eq!(parse(&over), Err(Rejected::TooLong(2049)));
+}
+
+#[test]
 fn a_preview_keeps_a_short_link_and_clips_a_long_one_on_a_char_boundary() {
     assert_eq!(preview("sigil://summon"), "\"sigil://summon\"");
-    let long = "é".repeat(400);
+
+    let prefix = "sigil://summon?";
+    let long = format!("{prefix}{}", "é".repeat(100));
+    assert!(
+        !long.is_char_boundary(120),
+        "offset 120 must fall inside a character"
+    );
     let shown = preview(&long);
-    assert!(shown.len() < 200, "{shown}");
-    assert!(shown.ends_with("(800 bytes)"), "{shown}");
+    let kept = format!("{prefix}{}", "é".repeat(52));
+    assert_eq!(shown, format!("{kept:?}... (215 bytes)"));
 }

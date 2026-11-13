@@ -113,6 +113,20 @@ fn the_job_carries_a_custom_sigil_home_and_nothing_else_from_the_environment() {
     assert!(!read_from(plist("x", Path::new("/a"), None)).contains_key("EnvironmentVariables"));
 }
 
+#[test]
+fn a_relative_sigil_home_is_written_to_the_job_as_an_absolute_one() {
+    let agents = tempdir().expect("temp dir");
+    install(agents.path(), &bundle("/Apps/Sigil Notes.app"), Some(OsStr::new("lane/home")), None)
+        .expect("install");
+
+    let job = read(&agents.path().join(format!("{BUNDLE_ID}.plist")));
+    let home = job["EnvironmentVariables"].as_dictionary().expect("env")["SIGIL_HOME"]
+        .as_string()
+        .expect("string");
+    let expected = std::env::current_dir().expect("a working directory").join("lane/home");
+    assert_eq!(Path::new(home), expected);
+}
+
 fn read_from(bytes: Vec<u8>) -> plist::Dictionary {
     Value::from_reader(std::io::Cursor::new(bytes))
         .expect("a plist")
