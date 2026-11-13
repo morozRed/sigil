@@ -1,11 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use clap::{Args, Subcommand};
-use rune_mac::notify::Notification;
 use sigil_core::{AgentId, Config, HookId, Paths};
-use sigil_hooks::catchup::{self, Notifier, Ticked};
+use sigil_hooks::catchup::{self, Silent, Ticked};
 use sigil_hooks::launchd::{self, Agents, Launchctl};
 use sigil_hooks::{Hooks as Loaded, RunLog, RunOutcome, Slot, Trigger, hook, runner};
 
@@ -14,7 +12,7 @@ mod hook_runtime;
 use hook_runtime::HookRuntime;
 
 use super::install::{self, System};
-use crate::app::{Bundle, notify};
+use crate::app::Bundle;
 
 /// List hooks, run one by hand, read the run log, and keep their schedules in launchd.
 #[derive(Args)]
@@ -208,7 +206,7 @@ fn tick(paths: &Paths, id: &str) -> ExitCode {
         paths,
         &hook,
         &now,
-        &Poster,
+        &Silent,
         &HookRuntime(paths),
     ))
 }
@@ -248,7 +246,7 @@ fn fire(paths: &Paths, id: &str, slot: &str, agent: Option<AgentId>, dry_run: bo
         &hook,
         slot,
         &now,
-        &Poster,
+        &Silent,
         &HookRuntime(paths),
     ))
 }
@@ -353,27 +351,6 @@ fn finish(ticked: sigil_core::Result<Ticked>) -> ExitCode {
         Ok(Ticked::Reported(record)) => {
             eprintln!("sigil hooks: {}", record.row());
             ExitCode::FAILURE
-        }
-    }
-}
-
-/// Posts from a process running inside the app bundle, and says so otherwise. The post is made
-/// from this short-lived process, so a click is Appendix A6's question, not this PR's.
-struct Poster;
-
-impl Notifier for Poster {
-    fn can_post(&self) -> bool {
-        Bundle::current().is_ok()
-    }
-
-    fn post(&self, id: &str, title: &str, body: &str) -> Result<(), String> {
-        Bundle::current().map_err(|_| "only the app bundle can post".to_owned())?;
-        match notify::post(&Notification::new(id, title).body(body)) {
-            true => {
-                std::thread::sleep(Duration::from_millis(1500));
-                Ok(())
-            }
-            false => Err("the system did not take the notification".to_owned()),
         }
     }
 }

@@ -3,14 +3,11 @@
 
 use rune_mac::notify::{Click, Notification};
 use sigil_core::NoteId;
-use sigil_hooks::agent_step::Notice;
 
-use super::url::{self, Url, open_link};
+use super::url::open_link;
 use super::{Bundle, launch_services};
 
 pub const NOTE_KEY: &str = "note";
-const TARGET_KEY: &str = "target";
-const BRIEF_LINK: &str = "sigil://brief";
 const TITLE_LIMIT: usize = 120;
 
 pub fn post(notification: &Notification) -> bool {
@@ -48,34 +45,8 @@ pub fn message(
 
 /// The link a click stands for. A note key that is not a ULID opens nothing.
 pub fn click_link(click: &Click) -> Option<String> {
-    if click.get(TARGET_KEY) == Some("brief") {
-        return Some(BRIEF_LINK.into());
-    }
     let note = click.get(NOTE_KEY)?.parse::<NoteId>().ok()?;
     Some(open_link(note))
-}
-
-pub fn post_hook(notice: Notice<'_>) -> Result<(), String> {
-    if !rune_mac::notify::available() {
-        eprintln!("sigil hooks: {}", notice.title);
-        return Ok(());
-    }
-    let title: String = notice.title.chars().take(TITLE_LIMIT).collect();
-    let mut notification = Notification::new(notice.id, title).body(notice.body);
-    notification = match notice.link {
-        Some(link) => match url::parse(link) {
-            Ok(Url::Brief) => notification.info(TARGET_KEY, "brief"),
-            Ok(Url::Open(note)) => notification.info(NOTE_KEY, note.to_string()),
-            _ => return Err("a hook notification link must open Brief or a note".into()),
-        },
-        None => notification,
-    };
-    if !post(&notification) {
-        return Err("the system did not take the notification".into());
-    }
-    // The Cocoa callback is asynchronous, including in launchd's short-lived hook process.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    Ok(())
 }
 
 /// Run at launch, before the window: on macOS a click that launched the app arrives too.

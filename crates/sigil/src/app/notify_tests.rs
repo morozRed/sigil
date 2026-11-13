@@ -70,12 +70,3 @@ fn open_targets_the_bundle_by_id_when_it_has_one() {
     );
     assert_eq!(open_args(None, "sigil://summon"), ["-g", "sigil://summon"]);
 }
-
-#[test]
-fn a_brief_notification_opens_the_brief_tab() {
-    let click = Click {
-        id: "hook-brief-1".into(),
-        info: vec![("target".into(), "brief".into())],
-    };
-    assert_eq!(click_link(&click).as_deref(), Some("sigil://brief"));
-}
