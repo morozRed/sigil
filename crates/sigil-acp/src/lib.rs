@@ -7,6 +7,7 @@ pub mod profile;
 pub mod session;
 #[cfg(feature = "test-support")]
 mod test_support;
+mod unattended;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ pub use profile::{Launch, find, launch};
 pub use session::{Activity, AgentSession, Attached, Outcome, StopReason};
 #[cfg(feature = "test-support")]
 pub use test_support::fake_agent_path;
+pub use unattended::{UnattendedError, ask_unattended};
 
 #[derive(Debug)]
 pub enum Error {
