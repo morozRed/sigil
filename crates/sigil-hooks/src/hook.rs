@@ -1,5 +1,7 @@
 use std::fmt;
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -304,8 +306,34 @@ pub fn load(path: &Path) -> Result<Hook, LoadError> {
     let id: HookId = stem
         .parse()
         .map_err(|e| error(format!("the file name {e}")))?;
-    let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    let text = read_hook_file(path).map_err(error)?;
     parse(id, &text).map_err(error)
+}
+
+/// Opens nonblocking, so a FIFO returns at once instead of waiting for a writer, and checks
+/// the opened file, so a symlink swapped in after the check cannot slip past it.
+fn read_hook_file(path: &Path) -> Result<String, String> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not loaded, because it is not a regular file".into());
+    }
+    let too_big = || format!("not loaded, because it is larger than {MAX_HOOK_BYTES} bytes");
+    if meta.len() > MAX_HOOK_BYTES {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_HOOK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_HOOK_BYTES {
+        return Err(too_big());
+    }
+    String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".into())
 }
 
 /// Enums read as one-key maps, such as `trigger: {schedule: ...}`, not as YAML `!tags`.
