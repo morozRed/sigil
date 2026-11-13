@@ -27,7 +27,10 @@ fn parses_open_with_id() {
 
 #[test]
 fn rejects_unknown_host() {
-    assert_eq!(parse("sigil://brief"), Err(Rejected::Host("brief".into())));
+    assert_eq!(
+        parse("sigil://summary"),
+        Err(Rejected::Host("summary".into()))
+    );
     assert_eq!(parse("sigil://"), Err(Rejected::Host(String::new())));
     assert_eq!(
         parse("sigil://summon.evil"),
@@ -39,6 +42,18 @@ fn rejects_unknown_host() {
     );
     assert_eq!(parse("https://summon"), Err(Rejected::Scheme));
     assert_eq!(parse("summon"), Err(Rejected::Scheme));
+}
+
+#[test]
+fn brief_links_take_no_query() {
+    assert_eq!(parse("sigil://brief"), Ok(Url::Brief));
+    assert_eq!(
+        parse("sigil://brief?note=unexpected"),
+        Err(Rejected::Query {
+            host: "brief",
+            query: "note=unexpected".into(),
+        })
+    );
 }
 
 #[test]
