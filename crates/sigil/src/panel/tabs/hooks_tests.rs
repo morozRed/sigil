@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
@@ -289,16 +288,42 @@ fn a_list_that_lands_without_the_picked_hook_drops_the_pick() {
     let _ = fs::remove_dir_all(&paths.home);
 }
 
+/// A FIFO where the hook's `.latest` pointer belongs: reading it waits for a writer, so only a
+/// job off the UI thread can be waiting there. The hook loader refuses FIFOs, but the run log
+/// does not.
+fn pipe_in_place_of_latest(paths: &Paths, hook: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = paths.state.join("runs").join(hook);
+    fs::create_dir_all(&dir).expect("run folder");
+    let pipe = dir.join(".latest");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    pipe
+}
+
+/// Opens the write end once a reader waits on it, so the read ends. Whether one ever waited.
+fn release_reader(pipe: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let opened = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe);
+        if opened.is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 #[test]
 fn selecting_hooks_reads_them_off_the_ui_thread() {
     let paths = paths("offthread");
     hook(&paths, "brief", "Morning brief", DAILY);
-    let blocked = paths.hooks().join("stuck.yaml");
-    let made = Command::new("mkfifo")
-        .arg(&blocked)
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
+    let pipe = pipe_in_place_of_latest(&paths, "brief");
     let mut tabs = TabsState::default();
     tabs.attach(paths.clone());
 
@@ -309,15 +334,16 @@ fn selecting_hooks_reads_them_off_the_ui_thread() {
         tabs
     });
     let returned = selected.recv_timeout(Duration::from_secs(2));
-    drop(fs::OpenOptions::new().write(true).open(&blocked));
+    let read_began = release_reader(&pipe);
     assert!(
         returned.is_ok(),
         "select waited for a file read that cannot finish"
     );
+    assert!(read_began, "select never asked for the hooks to be read");
 
     let mut tabs = ui.join().expect("ui thread");
     landed(&mut tabs);
-    assert_eq!(shown(&tabs), ["Morning brief", "stuck.yaml"]);
+    assert_eq!(shown(&tabs), ["Morning brief"]);
     let _ = fs::remove_dir_all(&paths.home);
 }
 

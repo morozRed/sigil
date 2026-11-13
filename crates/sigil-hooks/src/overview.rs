@@ -127,15 +127,23 @@ impl HookRow {
         };
         match &record.outcome {
             RunOutcome::Ok => format!("ran {}, {when}", took()),
-            RunOutcome::Failed(why) => format!("failed {when}, {}", first_line(why)),
+            RunOutcome::Failed(why) => with_reason(format!("failed {when}"), why),
             RunOutcome::TimedOut => format!("timed out after {}, {when}", took()),
             RunOutcome::Running { .. } if record.is_abandoned() => {
                 format!("stopped before it finished, {when}")
             }
             RunOutcome::Running { .. } => format!("running since {when}"),
             RunOutcome::SkippedDuplicate => format!("skipped {when}, a duplicate"),
-            RunOutcome::SkippedStale(why) => format!("skipped {when}, {}", first_line(why)),
+            RunOutcome::SkippedStale(why) => with_reason(format!("skipped {when}"), why),
         }
+    }
+}
+
+/// `lead, reason`, or just `lead` when the reason has no text to show.
+fn with_reason(lead: String, why: &str) -> String {
+    match first_line(why) {
+        "" => lead,
+        reason => format!("{lead}, {reason}"),
     }
 }
 

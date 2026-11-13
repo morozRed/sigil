@@ -327,6 +327,34 @@ fn failed_last_run_is_flagged() {
 }
 
 #[test]
+fn a_failure_with_no_reason_ends_without_a_separator() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let at = "2026-11-13T08:30[America/Chicago]";
+    for (name, why) in [("blank", ""), ("spaces", "  \n  "), ("given", "it broke")] {
+        manual(&paths, name, name);
+        ran(
+            &paths,
+            name,
+            at,
+            Duration::from_secs(5),
+            RunOutcome::Failed(why.into()),
+        );
+    }
+    let now = zoned("2026-11-13T09:00[America/Chicago]");
+
+    let overview = HookOverview::load(&paths, &now);
+    let text = |name: &str| {
+        let row = overview.rows.iter().find(|r| r.id().as_str() == name);
+        row.unwrap().last_text(&now)
+    };
+
+    assert_eq!(text("blank"), "failed today 08:30");
+    assert_eq!(text("spaces"), "failed today 08:30");
+    assert_eq!(text("given"), "failed today 08:30, it broke");
+}
+
+#[test]
 fn a_live_run_and_a_skip_are_not_failures() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
