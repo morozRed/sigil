@@ -111,3 +111,103 @@ fn extension_matches_in_any_case() {
     assert!(error.contains("short.YML"), "names the file: {error}");
     assert!(error.contains("rename it to short.yaml"), "{error}");
 }
+
+fn load_within(dir: &std::path::Path) -> Hooks {
+    let (sent, received) = std::sync::mpsc::channel();
+    let dir = dir.to_owned();
+    std::thread::spawn(move || {
+        let _ = sent.send(Hooks::load(&dir));
+    });
+    received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("Hooks::load blocked on a file that is not a regular file")
+}
+
+fn make_fifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+fn assert_one_error_beside_good_hook(loaded: &Hooks, file: &str, reason: &str) {
+    let ids: Vec<&str> = loaded.hooks.iter().map(|hook| hook.id.as_str()).collect();
+    assert_eq!(ids, ["daily-note"]);
+    assert_eq!(loaded.errors.len(), 1, "{:?}", loaded.errors);
+    let error = loaded.errors[0].to_string();
+    assert!(error.contains(file), "names the file: {error}");
+    assert!(error.contains(reason), "says why: {error}");
+}
+
+#[test]
+fn fifo_named_like_a_hook_is_one_error_and_never_blocks() {
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE)]);
+    make_fifo(&dir.path().join("x.yaml"));
+    let loaded = load_within(dir.path());
+    assert_one_error_beside_good_hook(&loaded, "x.yaml", "not a regular file");
+    assert!(loaded.error_for("x").is_some());
+}
+
+#[test]
+fn symlink_to_a_fifo_never_blocks() {
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE)]);
+    let pipe = tempfile::tempdir().unwrap();
+    make_fifo(&pipe.path().join("pipe"));
+    std::os::unix::fs::symlink(pipe.path().join("pipe"), dir.path().join("x.yaml")).unwrap();
+    let loaded = load_within(dir.path());
+    assert_one_error_beside_good_hook(&loaded, "x.yaml", "not a regular file");
+}
+
+#[test]
+fn directory_named_like_a_hook_is_one_error() {
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE)]);
+    std::fs::create_dir(dir.path().join("y.yaml")).unwrap();
+    let loaded = load_within(dir.path());
+    assert_one_error_beside_good_hook(&loaded, "y.yaml", "not a regular file");
+}
+
+#[test]
+fn symlink_loop_is_one_error() {
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE)]);
+    std::os::unix::fs::symlink("b.yaml", dir.path().join("a.yaml")).unwrap();
+    std::os::unix::fs::symlink("a.yaml", dir.path().join("b.yaml")).unwrap();
+    let loaded = load_within(dir.path());
+    let ids: Vec<&str> = loaded.hooks.iter().map(|hook| hook.id.as_str()).collect();
+    assert_eq!(ids, ["daily-note"]);
+    assert_eq!(loaded.errors.len(), 2, "{:?}", loaded.errors);
+    assert!(loaded.error_for("a").is_some() && loaded.error_for("b").is_some());
+}
+
+#[test]
+fn symlink_to_a_regular_file_still_loads() {
+    let dir = hooks_dir(&[]);
+    let target = tempfile::tempdir().unwrap();
+    std::fs::write(target.path().join("real.yaml"), FIXTURE).unwrap();
+    std::os::unix::fs::symlink(
+        target.path().join("real.yaml"),
+        dir.path().join("daily-note.yaml"),
+    )
+    .unwrap();
+    let loaded = load_within(dir.path());
+    assert_eq!(loaded.hooks.len(), 1);
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+}
+
+#[test]
+fn oversized_hook_file_is_one_error() {
+    let padding = format!("\n# {}\n", "x".repeat(MAX_HOOK_BYTES as usize));
+    let big = format!("{FIXTURE}{padding}");
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE), ("big.yaml", &big)]);
+    let loaded = load_within(dir.path());
+    assert_one_error_beside_good_hook(&loaded, "big.yaml", "larger than");
+}
+
+#[test]
+fn hook_file_at_the_cap_still_loads() {
+    let padding = "x".repeat(MAX_HOOK_BYTES as usize - FIXTURE.len() - 2);
+    let text = format!("{FIXTURE}\n#{padding}");
+    assert_eq!(text.len() as u64, MAX_HOOK_BYTES);
+    let dir = hooks_dir(&[("daily-note.yaml", &text)]);
+    let loaded = load_within(dir.path());
+    assert_eq!(loaded.hooks.len(), 1, "{:?}", loaded.errors);
+}

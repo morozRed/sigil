@@ -8,6 +8,9 @@ use sigil_core::{AgentId, HookId, NoteKind};
 
 use crate::schedule::Schedule;
 
+/// The largest hook file `load` reads.
+pub(crate) const MAX_HOOK_BYTES: u64 = 1 << 20;
+
 /// One `hooks/<id>.yaml` file, parsed. The id is the file name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hook {
