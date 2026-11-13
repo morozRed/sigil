@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use sigil_core::{HookId, Paths};
 
-use crate::hook::{Hook, Hooks, LoadError, Trigger};
+use crate::hook::{Hook, LoadError, Trigger, load_files};
 use crate::runlog::{RunLog, RunOutcome, RunRecord};
 use crate::schedule::Slot;
 
@@ -38,18 +38,16 @@ pub struct HookOverview {
 impl HookOverview {
     /// A disabled hook is left out. A missing or unreadable run folder is a hook that never ran.
     pub fn load(paths: &Paths, now: &Zoned) -> HookOverview {
-        let dir = paths.hooks();
-        let loaded = Hooks::load(&dir);
+        let (files, errors) = load_files(&paths.hooks());
         let runs = RunLog::new(paths);
         let until = now
             .timestamp()
             .checked_add(LOOKAHEAD)
             .unwrap_or(Timestamp::MAX);
-        let mut rows: Vec<HookRow> = loaded
-            .hooks
+        let mut rows: Vec<HookRow> = files
             .into_iter()
-            .filter(|hook| hook.enabled)
-            .map(|hook| {
+            .filter(|(_, hook)| hook.enabled)
+            .map(|(path, hook)| {
                 let next = match &hook.trigger {
                     Trigger::Schedule(schedule) => schedule
                         .slots_between(now.timestamp(), until, now.time_zone())
@@ -58,7 +56,7 @@ impl HookOverview {
                     Trigger::Manual => None,
                 };
                 HookRow {
-                    path: dir.join(format!("{}.yaml", hook.id)),
+                    path,
                     last: runs.latest(&hook.id),
                     next,
                     hook,
@@ -70,10 +68,7 @@ impl HookOverview {
             let slot = |row: &HookRow| row.next.map_or(Timestamp::MAX, |slot| slot.0);
             (!scheduled(a), slot(a), &a.hook.id).cmp(&(!scheduled(b), slot(b), &b.hook.id))
         });
-        HookOverview {
-            rows,
-            errors: loaded.errors,
-        }
+        HookOverview { rows, errors }
     }
 }
 

@@ -467,10 +467,13 @@ fn a_row_knows_its_file() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
     manual(&paths, "daily", "Daily");
+    let written = paths.hooks().join("daily.yaml");
+    let renamed = paths.hooks().join("daily.YAML");
+    fs::rename(written, &renamed).unwrap();
 
     let overview = load(&paths, "2026-11-13T07:00[America/Chicago]");
 
-    assert_eq!(overview.rows[0].path, paths.hooks().join("daily.yaml"));
+    assert_eq!(overview.rows[0].path, renamed);
 }
 
 #[test]
