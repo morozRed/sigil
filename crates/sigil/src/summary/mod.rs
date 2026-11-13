@@ -45,7 +45,7 @@ impl Line {
         Self::new(line.split("**").enumerate().map(|(index, part)| {
             (
                 part,
-                if index % 2 == 0 {
+                if index.is_multiple_of(2) {
                     Tone::Plain
                 } else {
                     Tone::Highlight
