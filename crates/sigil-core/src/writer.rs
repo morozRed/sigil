@@ -166,17 +166,30 @@ impl From<Draft> for Commit {
 
 #[derive(Debug)]
 pub enum Written {
-    Draft { durable: Duration },
-    DraftFailed(Error),
-    Committed { id: NoteId, path: PathBuf },
-    CommitFailed { commit: Box<Commit>, error: Error },
+    Draft {
+        id: NoteId,
+        revision: u64,
+        durable: Duration,
+    },
+    DraftFailed {
+        id: NoteId,
+        revision: u64,
+        error: Error,
+    },
+    ClearFailed(Error),
+    Committed {
+        id: NoteId,
+        path: PathBuf,
+    },
+    CommitFailed {
+        commit: Box<Commit>,
+        error: Error,
+    },
 }
 
 /// Calls return without touching disk, and every job runs in the order of the calls, so a late
 /// autosave runs after the commit or clear it lost to and the store drops it. Autosaves of one
-/// draft are latest-wins, except that a lower revision never replaces a higher one. A draft
-/// commit that lands records its draft as ended before it reports `Committed`. A commit that
-/// fails leaves its text pending on disk.
+/// draft are latest-wins, except that a lower revision never replaces a higher one.
 pub struct StoreHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -317,7 +330,7 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
                 }
                 Job::Clear(draft) => {
                     if let Err(error) = store.clear_draft(&draft) {
-                        report(Written::DraftFailed(error));
+                        report(Written::ClearFailed(error));
                     }
                 }
             }
@@ -336,9 +349,15 @@ fn save(
 ) {
     report(match store.save_draft(&draft) {
         Ok(()) => Written::Draft {
+            id: draft.id,
+            revision: draft.revision,
             durable: asked.elapsed(),
         },
-        Err(error) => Written::DraftFailed(error),
+        Err(error) => Written::DraftFailed {
+            id: draft.id,
+            revision: draft.revision,
+            error,
+        },
     });
 }
 

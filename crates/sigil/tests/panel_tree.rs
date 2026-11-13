@@ -1,11 +1,109 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
 const LINE: &str = "want to benchmark virtual_rows tomorrow";
+
+#[test]
+fn escape_keeps_the_latest_draft_after_a_failed_commit() {
+    retry_draft_after_write_failure(true);
+}
+
+#[test]
+fn escape_keeps_the_latest_draft_after_a_failed_autosave() {
+    retry_draft_after_write_failure(false);
+}
+
+fn retry_draft_after_write_failure(submit: bool) {
+    let dir = scratch(if submit {
+        "retry-commit"
+    } else {
+        "retry-autosave"
+    });
+    let home = dir.join("home");
+    let state = home.join("state");
+    fs::create_dir_all(&state).expect("state folder");
+    let draft = state.join("draft.md");
+    fs::write(
+        &draft,
+        "---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nrevision: 1\n---\nprior text",
+    )
+    .expect("saved draft");
+
+    let summon = serde_json::json!({"t": 0.3, "type": "shortcut", "chord": "cmd+shift+space"});
+    let display =
+        serde_json::json!({"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true});
+    let mut events = vec![
+        summon.clone(),
+        serde_json::json!({"t": 0.5, "type": "mark", "name": "block-write"}),
+        serde_json::json!({"t": 1.0, "type": "type", "text": "X"}),
+    ];
+    if submit {
+        events.push(serde_json::json!({"t": 1.02, "type": "key", "name": "Enter"}));
+    }
+    events.extend([
+        serde_json::json!({"t": 2.0, "type": "mark", "name": "allow-write"}),
+        serde_json::json!({"t": 2.5, "type": "key", "name": "Escape"}),
+        serde_json::json!({"t": 3.0, "type": "mark", "name": "dismissed"}),
+    ]);
+    let script = dir.join("fail.json");
+    fs::write(
+        &script,
+        serde_json::json!({"displays": [display.clone()], "events": events}).to_string(),
+    )
+    .expect("failure script");
+    let mut panel = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_HOME", &home)
+        .env_remove("SIGIL_PERF")
+        .args(["panel", "--script"])
+        .arg(&script)
+        .args(["--realtime", "--tree"])
+        .arg(dir.join("dismissed.json"))
+        .args(["--at", "mark:dismissed"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("panel starts");
+    let permissions = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode));
+    for line in BufReader::new(panel.stdout.take().expect("stdout")).lines() {
+        let line = line.expect("panel output");
+        if line.starts_with("rune-mark block-write ") {
+            permissions(0o555).expect("block state writes");
+        } else if line.starts_with("rune-mark allow-write ") {
+            permissions(0o755).expect("allow state writes");
+        }
+    }
+    permissions(0o755).expect("restore state permissions");
+    let output = panel.wait_with_output().expect("panel exits");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let failure = if submit {
+        "note not saved"
+    } else {
+        "draft not saved"
+    };
+    assert!(
+        stderr.contains(failure) && stderr.contains("Permission denied"),
+        "{stderr}"
+    );
+
+    let restart = dir.join("restart.json");
+    let events = [
+        summon,
+        serde_json::json!({"t": 1.0, "type": "mark", "name": "restored"}),
+    ];
+    fs::write(
+        &restart,
+        serde_json::json!({"displays": [display], "events": events}).to_string(),
+    )
+    .expect("restart script");
+    let restored = tree(&restart, &home, "restored", &dir.join("restored.json"));
+    assert_eq!(text_of(&restored, "field").as_deref(), Some("prior textX"));
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -362,6 +460,17 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
         .map(|(at, _)| at)
         .collect();
     assert_eq!(highlighted, [1], "two Downs pick the second row");
+
+    let wrapped = at("wrapped");
+    let viewport = rect_of(&wrapped, "list");
+    let last = list_rows(&wrapped)
+        .into_iter()
+        .find(|row| row["fill"] != "#00000000")
+        .expect("a row is picked after wrapping");
+    assert!(last["path"].as_str().unwrap().ends_with("0001-note.md"));
+    let top = last["rect"][1].as_f64().unwrap();
+    let height = last["rect"][3].as_f64().unwrap();
+    assert!(top >= viewport[1] && top + height <= viewport[1] + viewport[3]);
 }
 
 #[test]

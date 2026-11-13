@@ -46,10 +46,7 @@ fn fixture_is_a_daily_save_note_hook() {
     };
     assert_eq!(*kind, NoteKind::HookOutput);
     let date = |name: &str| (name == "date").then(|| "2026-11-09".to_owned());
-    assert_eq!(
-        path.template().expand(date).as_deref(),
-        Ok("daily/2026-11-09.md")
-    );
+    assert_eq!(path.expand(date).as_deref(), Ok("daily/2026-11-09.md"));
 }
 
 #[test]
@@ -66,6 +63,28 @@ fn note_path_must_stay_under_notes() {
             parse("t".parse().unwrap(), &text).is_err(),
             "{path} is refused"
         );
+    }
+}
+
+#[test]
+fn hidden_note_paths_are_refused_before_a_hook_runs() {
+    for path in [
+        ".draft/saved.md",
+        "daily/.draft/saved.md",
+        "daily/.saved.md",
+    ] {
+        let text =
+            format!("title: T\ntrigger: manual\nsteps:\n  - save_note: {{path: '{path}'}}\n");
+        let error = parse("t".parse().unwrap(), &text).unwrap_err();
+        assert!(error.contains(path) && error.contains("hidden"), "{error}");
+    }
+}
+
+#[test]
+fn a_note_path_is_validated_after_expansion() {
+    let path = PathTemplate::try_from("daily/{{name}}.md".to_owned()).unwrap();
+    for name in [".hidden", "../elsewhere"] {
+        assert!(path.expand(|_| Some(name.to_owned())).is_err());
     }
 }
 

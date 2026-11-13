@@ -95,6 +95,21 @@ fn ties_break_by_recency() {
     assert_eq!(find(&index, "same words", &[]), [newer, older]);
 }
 
+#[test]
+fn captures_in_one_second_sort_by_the_timestamp_in_their_ids() {
+    let (_dir, paths) = home();
+    let older = "01KB000000ZZZZZZZZZZZZZZZZ".parse().unwrap();
+    let newer = "01KB0000010000000000000000".parse().unwrap();
+    let older = Note::with_id(older, "same words", Source::Cli);
+    let newer = Note::with_id(newer, "same words", Source::Cli);
+    assert_eq!(older.created, newer.created);
+    let older = commit(&paths, &older);
+    let newer = commit(&paths, &newer);
+    let index = index(&paths);
+    assert_eq!(find(&index, "", &[]), [newer.clone(), older.clone()]);
+    assert_eq!(find(&index, "same words", &[]), [newer, older]);
+}
+
 fn created_at(paths: &Paths, body: &str, created: &str) -> PathBuf {
     let mut note = Note::new(body, Source::Cli);
     note.created = created.parse().unwrap();

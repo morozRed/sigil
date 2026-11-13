@@ -2,7 +2,7 @@ use std::process::{Command, ExitCode};
 
 use clap::Args;
 
-use crate::app::notify::{open_args, spawn_open};
+use crate::app::launch_services::send_url;
 use crate::app::{BUNDLE_ID, Bundle};
 
 /// Quit the running app, saving a draft in progress first.
@@ -17,7 +17,7 @@ impl Quit {
             println!("sigil quit: {id} is not running");
             return ExitCode::SUCCESS;
         }
-        spawn_open(&open_args(Some(&id), "sigil://quit"));
+        send_url(Some(&id), "sigil://quit");
         ExitCode::SUCCESS
     }
 }

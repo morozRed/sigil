@@ -1,7 +1,8 @@
 use rune_mac::notify::{Click, Notification};
 use sigil_core::NoteId;
 
-use super::notify::{click_link, hotkey, message, open_args};
+use super::launch_services::open_args;
+use super::notify::{click_link, hotkey, message};
 
 const ID: &str = "01J8ZQ3K5V7M2N4P6R8T0W1XYZ";
 

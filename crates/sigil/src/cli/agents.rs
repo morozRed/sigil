@@ -41,15 +41,13 @@ impl Agents {
 
 impl AgentsCommand {
     fn run(self) -> Result<ExitCode, Box<dyn Error>> {
-        let paths = Paths::resolve()?;
-        let config = Config::load(&paths.config_file())?;
+        let (paths, config) = Paths::resolve_with_config()?;
         match self {
             AgentsCommand::List => Ok(list(&config, &paths)),
             AgentsCommand::Check { id, timeout } => {
                 let launch = sigil_acp::launch(sigil_acp::find(&config, Some(&id))?)?;
                 let timeout = Duration::from_secs(timeout);
-                let checked =
-                    sigil_acp::check(&paths, &launch, timeout, sigil_acp::interrupted())?;
+                let checked = sigil_acp::check(&paths, &launch, timeout, sigil_acp::interrupted())?;
                 let name = match (&checked.name, &checked.version) {
                     (Some(name), Some(version)) => format!("{name} {version}"),
                     _ => "(the agent sent no agentInfo)".into(),

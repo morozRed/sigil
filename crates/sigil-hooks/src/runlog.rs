@@ -1,6 +1,6 @@
 use std::fmt;
 use std::fs::File;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use sigil_core::{AgentId, Error, HookId, NoteId, Paths, Result};
 use ulid::Ulid;
 
 use crate::hook::duration;
+use crate::regular_file;
 use crate::schedule::Slot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -331,7 +332,10 @@ impl RunLog {
 
     /// `.latest` holds `<key> <run>`, and is trusted only while `<key>.json` holds that run.
     fn pointed(&self, hook: &HookId) -> Option<RunRecord> {
-        let text = std::fs::read_to_string(self.latest_file(hook)).ok()?;
+        let (mut file, _) =
+            regular_file::open(&self.latest_file(hook), File::options().read(true)).ok()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text).ok()?;
         let (key, run) = text.trim_end().split_once(' ')?;
         let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         if key.is_empty() || !key.bytes().all(plain) {
@@ -376,15 +380,14 @@ impl RunLog {
         let dir = self.dir(hook);
         create_dir_durable(&dir)?;
         let path = dir.join(".lock");
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+        let (file, _) = regular_file::open(
+            &path,
+            File::options().create(true).truncate(false).write(true),
+        )
+        .map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
         file.lock().map_err(|source| Error::Io { path, source })?;
         Ok(file)
     }
@@ -397,11 +400,13 @@ enum ReadError {
 }
 
 fn read(path: &Path) -> Result<RunRecord, ReadError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    let mut file = match regular_file::open(path, File::options().read(true)) {
+        Ok((file, _)) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(ReadError::Missing),
         Err(e) => return Err(ReadError::Io(e)),
     };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(ReadError::Io)?;
     serde_json::from_slice(&bytes).map_err(|e| ReadError::Parse(e.to_string()))
 }
 

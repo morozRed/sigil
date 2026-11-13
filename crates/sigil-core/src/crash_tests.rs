@@ -373,7 +373,7 @@ fn spawn(
                 Commit::Draft(draft) => Report::Failed(draft),
                 Commit::Note(_) => return,
             },
-            Written::DraftFailed(_) => {
+            Written::DraftFailed { .. } | Written::ClearFailed(_) => {
                 *save_failed.lock().expect("save_failed") = true;
                 return;
             }
