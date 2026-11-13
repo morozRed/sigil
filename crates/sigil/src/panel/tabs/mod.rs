@@ -109,14 +109,14 @@ pub struct TabsState {
     pub brief: BriefTab,
     brief_on_summon: bool,
     brief_pending: bool,
-    brief_auto_selected: bool,
+    brief_temporary: bool,
     pub hooks: HookList,
 }
 
 impl TabsState {
     /// A fresh summon starts on whichever tab was last open, with nothing picked and no key held.
     pub fn on_summon(&mut self) {
-        if std::mem::take(&mut self.brief_auto_selected) && self.tab == Tab::Brief {
+        if std::mem::take(&mut self.brief_temporary) && self.tab == Tab::Brief {
             self.tab = Tab::Today;
         }
         self.brief_pending = self.brief_on_summon;
@@ -127,7 +127,7 @@ impl TabsState {
 
     pub fn select(&mut self, tab: Tab) -> Keyed {
         self.brief_pending = false;
-        self.brief_auto_selected = false;
+        self.brief_temporary = false;
         let changed = self.tab != tab;
         if changed {
             self.picked = None;
@@ -151,11 +151,15 @@ impl TabsState {
         self.brief_on_summon = enabled;
     }
 
+    pub fn show_brief(&mut self) {
+        self.select(Tab::Brief);
+        self.brief_temporary = true;
+    }
+
     pub fn take_brief(&mut self, shown: bool) -> bool {
         let landed = self.brief.take();
         if shown && landed.is_some() && self.brief_pending && self.brief.unread() {
-            self.select(Tab::Brief);
-            self.brief_auto_selected = true;
+            self.show_brief();
             self.brief.mark_shown();
             return true;
         }
