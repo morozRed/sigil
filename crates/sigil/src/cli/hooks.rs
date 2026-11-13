@@ -194,7 +194,7 @@ fn scheduled(paths: &Paths, id: &str) -> Result<(hook::Hook, catchup::Zoned), Ex
         eprintln!("sigil hooks: {error}");
         ExitCode::from(2)
     })?;
-    let path = paths.hooks().join(format!("{id}.yaml"));
+    let path = hook::file_for_id(&paths.hooks(), &id).map_err(fail)?;
     if !path.exists() {
         eprintln!("sigil hooks: no hook {:?}, and {} does not exist", id.as_str(), path.display());
         return Err(ExitCode::from(2));
