@@ -80,13 +80,20 @@ pub fn body(state: &TabsState) -> El {
             .map(|(name, body)| {
                 row()
                     .gap(12.0)
+                    .py(7.0)
                     .child(
                         text(name)
                             .font(BODY_TYPE)
                             .w(70.0)
                             .color(if name == "Waiting" { ORANGE } else { INK_2 }.into()),
                     )
-                    .child(text(body.clone()).font(BODY_TYPE).color(INK.into()))
+                    .child(
+                        text(body.clone())
+                            .font(BODY_TYPE)
+                            .color(INK.into())
+                            .wrap()
+                            .grow(1.0),
+                    )
             }),
     )
 }

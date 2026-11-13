@@ -41,7 +41,7 @@ pub fn view(state: &TabsState) -> Option<El> {
             .key("below")
             .child(tabs_row(state))
             .child(body(state))
-            .child(footer()),
+            .child(footer(state.tab != Tab::Brief)),
     )
 }
 
@@ -118,7 +118,7 @@ pub fn empty_line(words: &str) -> El {
         .color(INK_3.into())
 }
 
-fn footer() -> El {
+fn footer(opens_row: bool) -> El {
     let key = |name: &'static str, does: &'static str| {
         row()
             .child(
@@ -150,7 +150,7 @@ fn footer() -> El {
                     row()
                         .key("keys")
                         .gap(KEYS_GAP)
-                        .child(key("↵", "open"))
+                        .children(opens_row.then(|| key("↵", "open")))
                         .child(key("⌘1–4", "switch"))
                         .child(key("esc", "hide")),
                 ),
