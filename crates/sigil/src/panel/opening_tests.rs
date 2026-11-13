@@ -289,7 +289,16 @@ fn host(home: &std::path::Path) -> Host {
 }
 
 fn summoned(home: &std::path::Path) -> Run<Host> {
-    let mut runtime = Runtime::new(host(home), view::view, (720.0, 48.0), Env::new(true, 1.0));
+    summoned_as(home, false)
+}
+
+/// `reduced` is what `start` decides under Reduce Motion, in place before the first frame.
+fn summoned_as(home: &std::path::Path, reduced: bool) -> Run<Host> {
+    let mut host = host(home);
+    if reduced {
+        host.panel.opening = OpeningState::new(host.origin, true);
+    }
+    let mut runtime = Runtime::new(host, view::view, (720.0, 48.0), Env::new(true, 1.0));
     runtime.poll = Some(poll);
     let mut run = Run::new(runtime, 120.0);
     run.idle(0.5);
@@ -298,6 +307,9 @@ fn summoned(home: &std::path::Path) -> Run<Host> {
         rt.update(|s, tx| {
             let effects = s.panel.on_hotkey();
             s.run(effects, tx);
+            if reduced {
+                s.panel.opening = OpeningState::new(Instant::now(), true);
+            }
             s.panel.on_focus(true);
         })
     });
@@ -342,6 +354,16 @@ fn record(key_at: Option<f64>) -> rune::motion_gate::Recording {
             run.play(0.5);
         }
     }
+    let _ = std::fs::remove_dir_all(&home);
+    run.rec
+}
+
+fn record_reduced() -> rune::motion_gate::Recording {
+    let home = scratch_home();
+    let mut run = summoned_as(&home, true);
+    run.play(0.02);
+    assert_eq!(shell_width(&run), 720.0, "settled on the first frame");
+    run.play(2.0);
     let _ = std::fs::remove_dir_all(&home);
     run.rec
 }
@@ -426,6 +448,7 @@ fn motion_gate() {
     gate_rows(
         vec![
             ("opening/no-key".into(), Box::new(|| record(None)) as Job),
+            ("opening/reduced".into(), Box::new(record_reduced) as Job),
             (
                 "opening/key-at-100ms".into(),
                 Box::new(|| record(Some(0.1))) as Job,
