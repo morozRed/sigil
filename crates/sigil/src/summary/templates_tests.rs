@@ -24,3 +24,22 @@ fn hooks_show_the_next_runs() {
     assert_eq!(hooks([]), [Line::plain("No hooks scheduled.")]);
     assert_eq!(agents([]), [Line::plain("No agents running.")]);
 }
+
+#[test]
+fn note_and_agent_summaries_keep_emphasis_and_highlight_waiting() {
+    let outcome = Line::styled("The router race is **fixed.**");
+    assert_eq!(outcome.text, "The router race is fixed.");
+    assert_eq!(outcome.spans, [(19..25, Tone::Highlight)]);
+    let agent = Line::styled("**codex** needs one answer from you.");
+    assert_eq!(agent.text, "codex needs one answer from you.");
+    assert_eq!(
+        agent.spans,
+        [(0..5, Tone::Highlight), (5..32, Tone::Waiting)]
+    );
+    let brief = Line::styled("One review is waiting on you.");
+    assert_eq!(brief.text, "One review is waiting on you.");
+    assert_eq!(
+        brief.spans,
+        [(0..10, Tone::Highlight), (10..29, Tone::Waiting)]
+    );
+}

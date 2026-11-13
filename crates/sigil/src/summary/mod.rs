@@ -28,6 +28,32 @@ impl Line {
         Self { text, spans }
     }
 
+    pub fn styled(line: &str) -> Self {
+        let waiting = line
+            .find(" needs ")
+            .filter(|&at| line[at..].contains(" from you"))
+            .or_else(|| line.find(" is waiting on you"));
+        if let Some(at) = waiting {
+            return Self::new([
+                (line[..at].replace("**", ""), Tone::Highlight),
+                (line[at..].replace("**", ""), Tone::Waiting),
+            ]);
+        }
+        if line.matches("**").count() % 2 != 0 {
+            return Self::plain(line);
+        }
+        Self::new(line.split("**").enumerate().map(|(index, part)| {
+            (
+                part,
+                if index % 2 == 0 {
+                    Tone::Plain
+                } else {
+                    Tone::Highlight
+                },
+            )
+        }))
+    }
+
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),

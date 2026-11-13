@@ -85,18 +85,6 @@ fn no_profile_and_failed_refresh_leave_the_list_available() {
 }
 
 #[test]
-fn an_emphasized_outcome_and_a_waiting_line_keep_their_colors() {
-    let lines = styled(&[
-        "The router race is **fixed.**".into(),
-        "**codex** needs one answer from you.".into(),
-    ]);
-    assert_eq!(lines[0].text, "The router race is fixed.");
-    assert_eq!(lines[0].spans, [(19..25, Tone::Highlight)]);
-    assert_eq!(lines[1].text, "codex needs one answer from you.");
-    assert_eq!(lines[1].spans[1].1, Tone::Waiting);
-}
-
-#[test]
 fn changing_profiles_hides_the_old_summary_while_the_attempt_is_throttled() {
     let (_home, paths, mut config, now) = setup();
     note(&paths, &now, "An outcome for the first provider.");

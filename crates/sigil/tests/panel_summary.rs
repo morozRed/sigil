@@ -119,7 +119,11 @@ fn the_brief_summary_toggles_back_to_its_list_and_the_choice_survives_hide() {
     brief.kind = NoteKind::Brief;
     brief.extra.insert(
         "summary".into(),
-        serde_yaml_ng::to_value(["The router race is fixed."]).unwrap(),
+        serde_yaml_ng::to_value([
+            "The router race is **fixed.**",
+            "One review is waiting on you.",
+        ])
+        .unwrap(),
     );
     fs::create_dir(paths.notes.join("briefs")).unwrap();
     fs::write(

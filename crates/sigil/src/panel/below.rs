@@ -158,7 +158,12 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
         Tab::Today => ("Today so far", state.today_summary.lines.clone()),
         Tab::Brief => (
             "Morning brief",
-            state.brief.summary().iter().map(Line::plain).collect(),
+            state
+                .brief
+                .summary()
+                .iter()
+                .map(|line| Line::styled(line))
+                .collect(),
         ),
         Tab::Agents => (state.agents.label.as_str(), state.agents.summary()),
         Tab::Hooks => ("Next runs", state.hooks.summary()),

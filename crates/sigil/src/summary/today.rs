@@ -14,7 +14,7 @@ use sigil_core::{Config, Paths, frontmatter};
 use sigil_hooks::overview::Zoned;
 use sigil_index::{Hit, Index};
 
-use super::{Line, Tone};
+use super::Line;
 
 const DEFAULT_PROMPT: &str = include_str!("../../../../defaults/prompts/today.md");
 const MAX_CONTEXT: usize = 48_000;
@@ -167,7 +167,7 @@ fn refresh(
         cache.digest.clear();
         cache.lines.clear();
     }
-    publish(styled(&cache.lines));
+    publish(cache.lines.iter().map(|line| Line::styled(line)).collect());
 
     let prompt = prompt(paths)?;
     let context = context(paths, now, agent.as_str(), &prompt)?;
@@ -199,7 +199,7 @@ fn refresh(
             cache.digest = context.digest;
             cache.lines = lines;
             save_cache(&cache_path, &cache)?;
-            publish(styled(&cache.lines));
+            publish(cache.lines.iter().map(|line| Line::styled(line)).collect());
             Ok(())
         }
         Err(reason) => {
@@ -246,35 +246,6 @@ fn valid_lines(lines: &[String]) -> bool {
                 && line.chars().count() <= MAX_LINE
                 && !line.chars().any(char::is_control)
         })
-}
-
-fn styled(lines: &[String]) -> Vec<Line> {
-    lines
-        .iter()
-        .map(|line| {
-            if let Some(at) = line.find(" needs ")
-                && line[at..].contains(" from you")
-            {
-                return Line::new([
-                    (line[..at].replace("**", ""), Tone::Highlight),
-                    (line[at..].replace("**", ""), Tone::Waiting),
-                ]);
-            }
-            if line.matches("**").count() % 2 != 0 {
-                return Line::plain(line.clone());
-            }
-            Line::new(line.split("**").enumerate().map(|(index, text)| {
-                (
-                    text,
-                    if index % 2 == 0 {
-                        Tone::Plain
-                    } else {
-                        Tone::Highlight
-                    },
-                )
-            }))
-        })
-        .collect()
 }
 
 fn prompt(paths: &Paths) -> Result<String, String> {
