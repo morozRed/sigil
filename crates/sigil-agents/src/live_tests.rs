@@ -362,3 +362,36 @@ fn load_names_damaged_files_and_keeps_the_good_ones() {
     assert!(named.contains("claude-code-broken.json"), "{named}");
     assert_eq!(store.recent(t(1)).expect("loads").damaged.len(), 1);
 }
+
+#[test]
+fn a_fifo_is_reported_without_blocking_session_reads() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let home = home();
+    let store = LiveStore::new(&home.paths);
+    let good = LiveSession::start(&event(EventKind::Prompted, t(0)), None, NoteId::generate());
+    store.put(&good).expect("writes");
+    let tool = AgentTool::ClaudeCode;
+    let session = "fifo".parse().unwrap();
+    let path = store.path(tool, &session);
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is null-terminated and stays alive for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let loaded = store.load(t(1));
+        let one = store.get(tool, &session);
+        send.send((loaded, one)).ok();
+    });
+    let (loaded, one) = receive
+        .recv_timeout(Duration::from_secs(2))
+        .expect("session reads blocked on a FIFO");
+    let loaded = loaded.unwrap();
+    assert_eq!(loaded.sessions, [good]);
+    assert_eq!(loaded.damaged[0].path, path);
+    assert!(loaded.damaged[0].reason.contains("not a regular file"));
+    assert!(one.unwrap_err().contains("not a regular file"));
+}

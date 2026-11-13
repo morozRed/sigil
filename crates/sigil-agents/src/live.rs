@@ -1,7 +1,8 @@
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -205,7 +206,7 @@ impl LiveStore {
 
     pub fn get(&self, tool: AgentTool, session: &SessionId) -> Result<Option<LiveSession>, String> {
         let path = self.path(tool, session);
-        match std::fs::read(&path) {
+        match read_live(&path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", path.display())),
@@ -255,12 +256,25 @@ fn live_file(path: PathBuf) -> Option<Result<LiveSession, Damaged>> {
     if name.starts_with('.') || !name.ends_with(".json") {
         return None;
     }
-    let parsed = match std::fs::read(&path) {
+    let parsed = match read_live(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
         Err(e) => Err(e.to_string()),
     };
     Some(parsed.map_err(|reason| Damaged { path, reason }))
+}
+
+fn read_live(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub fn table(sessions: &[LiveSession], now: Timestamp) -> String {
