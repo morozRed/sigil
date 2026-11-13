@@ -86,6 +86,8 @@ pub enum View {
 pub enum Keyed {
     Ignored,
     Taken,
+    RefreshHooks,
+    Picked(String),
     Open(PathBuf),
 }
 
@@ -112,15 +114,18 @@ impl TabsState {
         self.mods_held = false;
     }
 
-    pub fn select(&mut self, tab: Tab) {
-        if self.tab != tab {
+    pub fn select(&mut self, tab: Tab) -> Keyed {
+        let changed = self.tab != tab;
+        if changed {
             self.picked = None;
-            if tab == Tab::Hooks {
-                self.hooks.request();
-            }
         }
         self.tab = tab;
         self.hold = None;
+        if changed && tab == Tab::Hooks {
+            Keyed::RefreshHooks
+        } else {
+            Keyed::Taken
+        }
     }
 
     pub fn attach(&mut self, paths: sigil_core::Paths) {
@@ -159,16 +164,10 @@ impl TabsState {
         let plain = !(shift || cmd || alt || ctrl);
         match &event.key {
             Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
-                Some(tab) => {
-                    self.select(tab);
-                    Keyed::Taken
-                }
+                Some(tab) => self.select(tab),
                 None => Keyed::Ignored,
             },
-            Key::Tab if !(cmd || alt || ctrl) => {
-                self.select(self.tab.step(shift));
-                Keyed::Taken
-            }
+            Key::Tab if !(cmd || alt || ctrl) => self.select(self.tab.step(shift)),
             Key::Down if field_empty && plain => self.pick(false),
             Key::Up if field_empty && plain => self.pick(true),
             Key::Enter if field_empty && plain => self.opened().map_or(Keyed::Ignored, Keyed::Open),
@@ -189,8 +188,14 @@ impl TabsState {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
         };
-        self.picked = self.path_at(next).map(Path::to_path_buf);
-        Keyed::Taken
+        let (path, key) = match self.tab {
+            Tab::Today => (&self.today.rows[next].path, &self.today.rows[next].key),
+            Tab::Agents => (&self.agents.rows[next].path, &self.agents.rows[next].key),
+            Tab::Hooks => (&self.hooks.rows[next].path, &self.hooks.rows[next].key),
+            Tab::Brief => unreachable!("the Brief tab has no rows"),
+        };
+        self.picked = Some(path.clone());
+        Keyed::Picked(key.clone())
     }
 
     /// The tabs with a list of rows have rows to pick.
@@ -224,7 +229,11 @@ impl TabsState {
     /// path that names the row.
     fn target_at(&self, at: usize) -> Option<&Path> {
         match self.tab {
-            Tab::Agents => self.agents.rows.get(at).map(|row| row.target.as_path()),
+            Tab::Agents => self
+                .agents
+                .rows
+                .get(at)
+                .and_then(|row| row.target.as_deref()),
             _ => self.path_at(at),
         }
     }

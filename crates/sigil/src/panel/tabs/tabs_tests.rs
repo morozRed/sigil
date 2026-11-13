@@ -61,7 +61,12 @@ fn field_key(panel: &mut Panel, event: &KeyEvent) -> Option<Vec<Effect>> {
 fn cmd_digit_selects_tab() {
     let mut tabs = TabsState::default();
     for (digit, tab) in ['1', '2', '3', '4'].into_iter().zip(Tab::ALL) {
-        assert_eq!(tabs.on_key(&cmd(digit), false), Keyed::Taken);
+        let expected = if tab == Tab::Hooks {
+            Keyed::RefreshHooks
+        } else {
+            Keyed::Taken
+        };
+        assert_eq!(tabs.on_key(&cmd(digit), false), expected);
         assert_eq!(tabs.tab, tab, "cmd+{digit}");
     }
     assert_eq!(tabs.on_key(&cmd('5'), false), Keyed::Ignored);
@@ -85,11 +90,11 @@ fn tab_and_shift_tab_cycle() {
     );
     let mut seen = Vec::new();
     for _ in 0..4 {
-        assert_eq!(tabs.on_key(&forward, false), Keyed::Taken);
+        assert_ne!(tabs.on_key(&forward, false), Keyed::Ignored);
         seen.push(tabs.tab);
     }
     assert_eq!(seen, [Tab::Brief, Tab::Agents, Tab::Hooks, Tab::Today]);
-    assert_eq!(tabs.on_key(&back, false), Keyed::Taken);
+    assert_eq!(tabs.on_key(&back, false), Keyed::RefreshHooks);
     assert_eq!(tabs.tab, Tab::Hooks);
 }
 
@@ -174,8 +179,14 @@ fn enter_with_empty_field_opens_pick() {
         None,
         "nothing is picked yet"
     );
-    assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
-    assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Down)),
+        Some(vec![Effect::RevealRow("first".into())])
+    );
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Down)),
+        Some(vec![Effect::RevealRow("second".into())])
+    );
     let opened = field_key(&mut panel, &plain(Key::Enter));
     assert_eq!(
         opened,
@@ -191,7 +202,10 @@ fn enter_with_empty_field_opens_pick() {
 fn a_field_with_only_spaces_still_belongs_to_the_list() {
     let mut panel = panel_with(&["first"]);
     panel.edit.insert("  ");
-    assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Down)),
+        Some(vec![Effect::RevealRow("first".into())])
+    );
     assert_eq!(panel.tabs.picked_row(), Some(0));
 }
 
@@ -401,6 +415,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
     panel.tabs.attach(paths);
     panel.tabs.refresh();
     panel.tabs.select(Tab::Hooks);
+    panel.tabs.hooks.request();
     let deadline = Instant::now() + Duration::from_secs(20);
     let filled = |tabs: &TabsState| {
         !tabs.today.rows.is_empty() && !tabs.agents.rows.is_empty() && !tabs.hooks.rows.is_empty()

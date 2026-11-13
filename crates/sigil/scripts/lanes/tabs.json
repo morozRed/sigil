@@ -29,5 +29,7 @@
   {"t": 4.80, "type": "key", "name": "Down"},
   {"t": 4.90, "type": "key", "name": "Down"},
   {"t": 5.40, "type": "mark", "name": "picked"},
-  {"t": 5.60, "type": "mark", "name": "end"}
+  {"t": 5.50, "type": "key", "name": "Up"},
+  {"t": 5.60, "type": "key", "name": "Up"},
+  {"t": 6.10, "type": "mark", "name": "wrapped"}
 ]}

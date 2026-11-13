@@ -57,7 +57,7 @@ impl Host {
         self.at(tx.clock())
     }
 
-    fn run(&mut self, effects: Vec<Effect>, tx: &mut Tx) {
+    fn run(&mut self, effects: impl IntoIterator<Item = Effect>, tx: &mut Tx) {
         for effect in effects {
             match effect {
                 Effect::Capture => {
@@ -80,6 +80,9 @@ impl Host {
                 Effect::SaveDraft(draft) => self.store.save_draft(draft),
                 Effect::Commit(draft) => self.store.commit(draft),
                 Effect::ClearDraft(draft) => self.store.clear_draft(draft),
+                Effect::RevealRow(key) => tx.scroll_into_view_in("list", key),
+                Effect::RefreshAgents => self.panel.tabs.agents.request(),
+                Effect::RefreshHooks => self.panel.tabs.hooks.request(),
                 Effect::Wake(after) => tx.wake_after(after),
                 Effect::Open(path) => {
                     if !open_if_present(&path, open) {
@@ -92,16 +95,20 @@ impl Host {
         }
     }
 
-    fn on_written(&mut self, written: Written) {
+    fn on_written(&mut self, written: Written, tx: &mut Tx) {
         match &written {
-            Written::Draft { durable } => self.perf.draft_durable(*durable),
-            Written::DraftFailed(error) => eprintln!("sigil panel: draft not saved: {error}"),
+            Written::Draft { durable, .. } => self.perf.draft_durable(*durable),
+            Written::DraftFailed { error, .. } => {
+                eprintln!("sigil panel: draft not saved: {error}")
+            }
+            Written::ClearFailed(error) => eprintln!("sigil panel: draft not cleared: {error}"),
             Written::CommitFailed { error, .. } => {
                 eprintln!("sigil panel: note not saved: {error}")
             }
             Written::Committed { .. } => self.panel.tabs.today.request(),
         }
-        self.panel.on_written(written);
+        let effect = self.panel.on_written(written);
+        self.run(effect, tx);
     }
 }
 
@@ -132,7 +139,7 @@ impl Setup {
         });
         let writer = me.clone();
         let store = StoreHandle::spawn(store, move |written| {
-            writer.update(move |host: &mut Host, _| host.on_written(written));
+            writer.update(move |host: &mut Host, tx| host.on_written(written, tx));
         })?;
         let origin = Instant::now();
         let mut host = Host {
@@ -183,7 +190,7 @@ fn open_if_present(path: &Path, opener: impl FnOnce(PathBuf)) -> bool {
 /// a zombie until the panel exits, so a thread waits for it.
 fn open(path: PathBuf) {
     std::thread::spawn(move || {
-        let opened = Command::new("/usr/bin/open").arg(&path).status();
+        let opened = app::launch_services::open_file(&path);
         match opened {
             Ok(status) if status.success() => {}
             Ok(status) => eprintln!("sigil panel: open {}: {status}", path.display()),

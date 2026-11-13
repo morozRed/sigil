@@ -274,6 +274,41 @@ fn latest_is_newest_by_started() {
     );
 }
 
+#[test]
+fn a_fifo_pointer_is_replaced_and_a_fifo_record_is_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let hook = key().hook;
+    let previous = log.start_manual(&hook, now()).unwrap();
+    let pointer = latest_file(home.path(), "brief");
+    let record = pointer.with_file_name("unreadable.json");
+    std::fs::remove_file(&pointer).unwrap();
+    for path in [&pointer, &record] {
+        assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    }
+
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let before = log.latest(&hook);
+        let records = log.records(&hook);
+        let current =
+            log.start_manual(&hook, previous.started + jiff::SignedDuration::from_secs(1));
+        let after = log.latest(&hook);
+        send.send((previous, before, records, current, after))
+            .unwrap();
+    });
+    let (previous, before, records, current, after) = receive
+        .recv_timeout(Duration::from_secs(5))
+        .expect("run-log reads must not block on a FIFO");
+    assert_eq!(before.as_ref(), Some(&previous));
+    assert_eq!(records.records, [previous]);
+    assert_eq!(records.unreadable.len(), 1);
+    assert_eq!(records.unreadable[0].0, record);
+    assert!(records.unreadable[0].1.contains("not a regular file"));
+    assert_eq!(after, Some(current.unwrap()));
+    assert!(pointer.is_file());
+}
+
 const CHILD_HOME: &str = "SIGIL_RUNLOG_TEST_CHILD_HOME";
 
 #[test]

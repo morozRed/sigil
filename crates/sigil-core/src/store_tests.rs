@@ -369,6 +369,24 @@ fn committing_one_draft_leaves_another_drafts_text_on_disk() {
 }
 
 #[test]
+fn retrying_a_pending_commit_finds_its_moved_note() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let draft = Draft::new("already saved, then moved");
+    let note = NoteId::generate();
+    store.write_pending(&draft, note).expect("pending commit");
+    let original = store.commit(&draft.clone().into_note(note)).expect("note");
+    let moved = store.paths().notes.join("moved.md");
+    std::fs::rename(original, &moved).expect("move");
+
+    assert_eq!(
+        store.commit_draft(&draft).expect("retry"),
+        (note, moved.clone())
+    );
+    assert_eq!(markdown_files(&store.paths().notes), [moved]);
+}
+
+#[test]
 fn a_failed_commit_keeps_the_draft() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());

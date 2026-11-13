@@ -108,10 +108,7 @@ fn save_note(
     template: &Template,
     lookup: &impl Fn(&str) -> Option<String>,
 ) -> Result<(NoteId, PathBuf), StepError> {
-    let relative = path
-        .template()
-        .expand(lookup)
-        .map_err(StepError::Template)?;
+    let relative = path.expand(lookup).map_err(StepError::Template)?;
     let body = template.expand(lookup).map_err(StepError::Template)?;
     let mut note = Note::new(body, Source::Hook(hook.id.clone()));
     note.kind = kind;

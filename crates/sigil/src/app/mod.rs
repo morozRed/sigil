@@ -1,5 +1,6 @@
 //! What only makes sense inside the bundled app: its identity, its links and its notifications.
 
+pub mod launch_services;
 pub mod notify;
 #[cfg(test)]
 mod notify_tests;
@@ -77,7 +78,11 @@ pub fn open_note(id: sigil_core::NoteId) {
                 std::path::absolute(&path).map_err(|source| sigil_core::Error::Io { path, source })
             });
         match found {
-            Ok(path) => notify::spawn_open_file(&path),
+            Ok(path) => match launch_services::open_file(&path) {
+                Ok(status) if status.success() => {}
+                Ok(status) => eprintln!("sigil: cannot open {}: {status}", path.display()),
+                Err(error) => eprintln!("sigil: cannot open {}: {error}", path.display()),
+            },
             Err(error) => eprintln!("sigil panel: cannot open note {id}: {error}"),
         }
     });

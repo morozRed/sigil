@@ -274,6 +274,7 @@ fn a_list_that_lands_without_the_picked_hook_drops_the_pick() {
     let mut tabs = TabsState::default();
     tabs.attach(paths.clone());
     tabs.select(Tab::Hooks);
+    tabs.hooks.request();
     landed(&mut tabs);
     tabs.picked = Some(gone.clone());
     assert!(tabs.picked_row().is_some());
@@ -288,63 +289,12 @@ fn a_list_that_lands_without_the_picked_hook_drops_the_pick() {
     let _ = fs::remove_dir_all(&paths.home);
 }
 
-/// A FIFO where the hook's `.latest` pointer belongs: reading it waits for a writer, so only a
-/// job off the UI thread can be waiting there. The hook loader refuses FIFOs, but the run log
-/// does not.
-fn pipe_in_place_of_latest(paths: &Paths, hook: &str) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    let dir = paths.state.join("runs").join(hook);
-    fs::create_dir_all(&dir).expect("run folder");
-    let pipe = dir.join(".latest");
-    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
-    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
-    pipe
-}
-
-/// Opens the write end once a reader waits on it, so the read ends. Whether one ever waited.
-fn release_reader(pipe: &Path) -> bool {
-    use std::os::unix::fs::OpenOptionsExt;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        let opened = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(pipe);
-        if opened.is_ok() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
-}
-
 #[test]
-fn selecting_hooks_reads_them_off_the_ui_thread() {
-    let paths = paths("offthread");
-    hook(&paths, "brief", "Morning brief", DAILY);
-    let pipe = pipe_in_place_of_latest(&paths, "brief");
-    let mut tabs = TabsState::default();
-    tabs.attach(paths.clone());
-
-    let (done, selected) = std::sync::mpsc::channel();
-    let ui = std::thread::spawn(move || {
-        tabs.select(Tab::Hooks);
-        done.send(()).expect("test is waiting");
-        tabs
-    });
-    let returned = selected.recv_timeout(Duration::from_secs(2));
-    let read_began = release_reader(&pipe);
-    assert!(
-        returned.is_ok(),
-        "select waited for a file read that cannot finish"
-    );
-    assert!(read_began, "select never asked for the hooks to be read");
-
-    let mut tabs = ui.join().expect("ui thread");
-    landed(&mut tabs);
-    assert_eq!(shown(&tabs), ["Morning brief"]);
-    let _ = fs::remove_dir_all(&paths.home);
+fn selecting_hooks_requests_a_refresh_only_on_entry() {
+    let mut panel = Panel::new(Instant::now(), None, HintState::default());
+    assert_eq!(panel.select_tab(Tab::Hooks), Some(Effect::RefreshHooks));
+    assert_eq!(panel.select_tab(Tab::Hooks), None);
+    assert_eq!(panel.select_tab(Tab::Today), None);
 }
 
 #[test]
@@ -354,6 +304,7 @@ fn a_keystroke_in_the_field_reads_nothing() {
     let mut panel = Panel::new(Instant::now(), None, HintState::default());
     panel.tabs.attach(paths.clone());
     panel.tabs.select(Tab::Hooks);
+    panel.tabs.hooks.request();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !panel.on_tabs_due(Instant::now()).0 {
         assert!(Instant::now() < deadline, "the hooks list never landed");
@@ -393,6 +344,7 @@ fn a_refresh_asks_for_hooks_only_while_their_tab_shows() {
     nothing_lands(&mut tabs);
 
     tabs.select(Tab::Hooks);
+    tabs.hooks.request();
     landed(&mut tabs);
     hook(&paths, "tidy", "Tidy inbox", MANUAL);
     tabs.on_summon();
@@ -421,6 +373,7 @@ fn a_hooks_folder_that_is_a_file_is_one_error_row_not_a_dead_tab() {
     tabs.attach(paths.clone());
 
     tabs.select(Tab::Hooks);
+    tabs.hooks.request();
     landed(&mut tabs);
 
     assert_eq!(tabs.hooks.rows.len(), 1);

@@ -4,6 +4,7 @@ pub mod catchup;
 pub mod hook;
 pub mod launchd;
 pub mod overview;
+mod regular_file;
 pub mod runlog;
 pub mod runner;
 pub mod schedule;
