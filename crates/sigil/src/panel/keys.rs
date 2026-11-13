@@ -1,6 +1,6 @@
 use rune::{Key, KeyEvent, Mods, Tx};
 
-use super::{Host, below, opening};
+use super::{Host, opening};
 
 pub fn on_change(s: &mut Host, tx: &mut Tx) {
     let effects = s.panel.on_text_changed(s.now(tx));
@@ -31,7 +31,11 @@ pub fn on_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    below::on_key(&mut s.panel.tabs, event)
+    let Some(effects) = s.panel.on_tab_key(event, false) else {
+        return false;
+    };
+    s.run(effects, tx);
+    true
 }
 
 pub fn on_mods(s: &mut Host, mods: Mods, tx: &mut Tx) {

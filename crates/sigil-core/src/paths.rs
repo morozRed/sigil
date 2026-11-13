@@ -18,7 +18,18 @@ pub struct Paths {
 
 impl Paths {
     pub fn resolve() -> Result<Paths> {
-        Self::resolve_with_config().map(|(paths, _)| paths)
+        let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
+        let config = home.join("config.yaml");
+        let text = match std::fs::read_to_string(&config) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(Error::io(&config)(error)),
+        };
+        let notes_dir = note_directory(&text).map_err(|reason| Error::Config {
+            path: config,
+            reason,
+        })?;
+        Ok(Self::with_notes_dir(home, notes_dir.as_deref()))
     }
 
     pub fn resolve_with_config() -> Result<(Paths, Config)> {
@@ -28,7 +39,11 @@ impl Paths {
     }
 
     pub fn new(home: PathBuf, config: &Config) -> Paths {
-        let notes = match &config.notes_dir {
+        Self::with_notes_dir(home, config.notes_dir.as_deref())
+    }
+
+    fn with_notes_dir(home: PathBuf, notes_dir: Option<&Path>) -> Paths {
+        let notes = match notes_dir {
             None => home.join("notes"),
             Some(dir) => match (dir.strip_prefix("~"), std::env::var_os("HOME")) {
                 (Ok(rest), Some(user)) => PathBuf::from(user).join(rest),
@@ -95,6 +110,25 @@ impl Paths {
         }
         write_once(&self.config_file(), DEFAULT_FILE)?;
         write_once(&self.home.join(".gitignore"), "state/\n")
+    }
+}
+
+fn note_directory(text: &str) -> std::result::Result<Option<PathBuf>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+    for key in map.keys() {
+        if !matches!(
+            key.as_str(),
+            Some("notes_dir" | "hotkey" | "agents" | "hint" | "brief" | "summary" | "updates")
+        ) {
+            return Err(format!("unknown config field {key:?}"));
+        }
+    }
+    match map.get("notes_dir") {
+        Some(value) => serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string()),
+        None => Ok(None),
     }
 }
 
