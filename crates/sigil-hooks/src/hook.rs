@@ -167,10 +167,10 @@ fn note_path(path: &str) -> Result<(), String> {
         return Err(format!("note path {path:?} does not end in .md"));
     }
     inside(path).map_err(|why| format!("note path {path:?} {why}"))?;
-    if Path::new(path).components().any(|component| {
-        matches!(component, Component::Normal(name) if name.as_encoded_bytes().starts_with(b"."))
-    }) {
-        return Err(format!("note path {path:?} contains a hidden file or folder"));
+    if !sigil_core::paths::visible_markdown_path(Path::new(path)) {
+        return Err(format!(
+            "note path {path:?} contains a hidden file or folder"
+        ));
     }
     Ok(())
 }

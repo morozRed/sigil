@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::{Config, DEFAULT_FILE};
 use crate::error::{Error, Result};
@@ -105,6 +105,19 @@ pub fn home_dir(sigil_home: Option<OsString>, user_home: Option<OsString>) -> Re
         (None, _) => return Err(Error::NoHome),
     };
     std::path::absolute(&home).map_err(Error::io(home))
+}
+
+pub fn hidden_component(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
+pub fn visible_markdown_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "md")
+        && path.components().all(|part| match part {
+            Component::Normal(name) => !hidden_component(name),
+            Component::CurDir => true,
+            _ => false,
+        })
 }
 
 fn write_once(path: &Path, text: &str) -> Result<()> {

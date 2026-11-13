@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::frontmatter::{self, Parsed};
 use crate::note::{Draft, Note, NoteId};
-use crate::paths::{PENDING, Paths};
+use crate::paths::{PENDING, Paths, hidden_component};
 use crate::writer::{
     Mode, create_dir_durable, create_dirs_synced, remove_file, sync_dir, write_atomic,
 };
@@ -355,7 +355,7 @@ impl Store {
                 let entry = entry.map_err(Error::io(&dir))?;
                 let path = entry.path();
                 match entry.file_type() {
-                    _ if entry.file_name().to_string_lossy().starts_with('.') => {}
+                    _ if hidden_component(&entry.file_name()) => {}
                     Ok(kind) if kind.is_dir() => dirs.push(path),
                     Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == "md") => {
                         files.push(path)

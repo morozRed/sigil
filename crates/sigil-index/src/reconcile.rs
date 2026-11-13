@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sigil_core::frontmatter::{self, Parsed};
+use sigil_core::paths::hidden_component;
 use sigil_core::{Intent, NoteId, NoteKind, Source, Tag};
 
 use crate::schema::{Error, Index, Result, is_busy};
@@ -172,7 +173,7 @@ fn walk(notes: &Path, report: &mut ReconcileReport) -> Stats {
                 }
             };
             let path = entry.path();
-            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            if hidden_component(&entry.file_name()) {
                 continue;
             }
             match entry.file_type() {
