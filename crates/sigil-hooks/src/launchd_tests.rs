@@ -279,6 +279,40 @@ fn disabling_a_hook_removes_its_job() {
 }
 
 #[test]
+fn a_discarded_duplicate_does_not_keep_a_disabled_hook_loaded() {
+    let setup = setup();
+    setup.hook("brief", DAILY);
+    let launchd = Fake::default();
+    let label = setup.job("brief");
+    assert!(setup.sync("/x/sigil", &launchd).is_clean());
+    let agents = Agents {
+        dir: &setup.agents,
+        bundle_id: BUNDLE,
+        executable: Path::new("/x/sigil"),
+        sigil_home: Some(setup.home.path().as_os_str()),
+    };
+    let canonical = setup.paths.hooks().join("brief.yaml");
+    let source = std::fs::read_to_string(&canonical).unwrap();
+    std::fs::write(&canonical, format!("enabled: false\n{source}")).unwrap();
+    let mut hooks = Hooks::load(&setup.paths.hooks());
+    hooks.errors.push(crate::LoadError::duplicate(
+        canonical.with_extension("YAML"),
+        &canonical,
+    ));
+
+    let report = sync(
+        &setup.paths,
+        &hooks,
+        &agents,
+        Some(&launchd),
+        "2026-11-10T10:00:00Z".parse().unwrap(),
+    );
+
+    assert_eq!(report.removed, [label]);
+    assert!(launchd.loaded.borrow().is_empty());
+}
+
+#[test]
 fn a_moved_bundle_rewrites_the_plist_and_reloads_the_job() {
     let setup = setup();
     setup.hook("brief", WEEKDAYS);
