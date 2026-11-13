@@ -226,13 +226,8 @@ fn attach_waker(s: &mut Host, waker: Waker) {
 
 /// A link from outside: `open sigil://summon`, a notification click, `sigil quit`.
 fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
-    let at = Instant::now();
     match url::parse(raw) {
-        Ok(Url::Summon) if !s.panel.shown => {
-            let effects = s.panel.on_hotkey();
-            s.perf.summoned(at);
-            s.run(effects, tx);
-        }
+        Ok(Url::Summon) if !s.panel.shown => on_hotkey(s, tx),
         Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
         Ok(Url::Open(id)) => app::open_note(id),
         Ok(Url::Quit) => {
