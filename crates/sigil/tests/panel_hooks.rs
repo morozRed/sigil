@@ -217,7 +217,8 @@ fn two_downs_pick_the_second_hook() {
         .iter()
         .filter(|e| {
             let path = e["path"].as_str().unwrap_or_default();
-            path.contains("/list/rows/") && path.matches('/').count() == 6
+            path.split_once("/list/rows/")
+                .is_some_and(|(_, row)| !row.is_empty() && !row.contains('/'))
         })
         .collect();
     let highlighted: Vec<usize> = rows

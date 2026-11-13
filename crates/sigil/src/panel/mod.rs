@@ -21,8 +21,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use rune::{
-    Align, App, AppHandle, AppSpec, DisplayTarget, OverlayPlacement, RunOptions, ScreenEdge,
-    Shortcut, ShortcutError, Tx, Waker, WindowOptions, WindowSpec,
+    Align, App, AppHandle, AppSpec, DisplayTarget, FrameOutcome, OverlayPlacement, RunOptions,
+    ScreenEdge, Shortcut, ShortcutError, Tx, Waker, WindowOptions, WindowSpec,
 };
 use sigil_core::config::Config;
 use sigil_core::paths::home_dir;
@@ -44,6 +44,7 @@ struct Host {
     origin: Instant,
     /// The clock of the frame being built, which the view cannot read from `Cx`.
     frame_now: Instant,
+    arrival: opening::Arrival,
 }
 
 impl Host {
@@ -64,6 +65,9 @@ impl Host {
                     let (now, context) = (self.now(tx), context::capture());
                     self.panel.on_summon(now, context);
                     self.panel.tabs.refresh();
+                    if self.panel.opening.expects_frame() {
+                        self.arrival.expect();
+                    }
                 }
                 Effect::Place => self.me.place(
                     DisplayTarget::UnderPointer,
@@ -129,7 +133,12 @@ impl Setup {
 
     /// Runs when the app starts. `load_draft` recovers pending commits in `state/`, so it runs
     /// before the writer takes a job.
-    fn open(self, me: AppHandle<Host>, perf: Perf) -> Result<Host, Box<dyn std::error::Error>> {
+    fn open(
+        self,
+        me: AppHandle<Host>,
+        perf: Perf,
+        arrival: opening::Arrival,
+    ) -> Result<Host, Box<dyn std::error::Error>> {
         self.paths.ensure()?;
         let paths = self.paths.clone();
         let store = Store::new(self.paths);
@@ -149,6 +158,7 @@ impl Setup {
             perf,
             origin,
             frame_now: origin,
+            arrival,
         };
         host.panel.tabs.attach(paths);
         Ok(host)
@@ -158,21 +168,32 @@ impl Setup {
 fn on_hotkey(s: &mut Host, tx: &mut Tx) {
     let at = Instant::now();
     let effects = s.panel.on_hotkey();
-    if effects.contains(&Effect::Show) {
+    let summoning = effects.contains(&Effect::Show);
+    if summoning {
         s.perf.summoned(at);
     }
     s.run(effects, tx);
+    if summoning {
+        // A summon resets the opening to the field row, while the window is still as tall as the
+        // rows it showed last. Rune's launcher refresh animates a height change after order-in,
+        // so without this the window collapses over about 300 ms, a resize on every frame.
+        tx.instant();
+    }
 }
 
 fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     let now = s.at(clock);
-    s.frame_now = now;
+    // `frame_now` is still the clock of the frame the hook last reported.
+    let drawn = std::mem::replace(&mut s.frame_now, now);
     let (toast_gone, mut effects) = s.panel.on_toast_due(now);
     effects.extend(s.panel.on_autosave_due(now));
     let (tabs_changed, wake) = s.panel.on_tabs_due(now);
     effects.extend(wake);
     s.run(effects, tx);
-    toast_gone || tabs_changed
+    if s.panel.shown {
+        opening::arrive(&mut s.panel.opening, &s.arrival, drawn);
+    }
+    toast_gone | tabs_changed | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
 }
 
 /// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the
@@ -205,13 +226,8 @@ fn attach_waker(s: &mut Host, waker: Waker) {
 
 /// A link from outside: `open sigil://summon`, a notification click, `sigil quit`.
 fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
-    let at = Instant::now();
     match url::parse(raw) {
-        Ok(Url::Summon) if !s.panel.shown => {
-            let effects = s.panel.on_hotkey();
-            s.perf.summoned(at);
-            s.run(effects, tx);
-        }
+        Ok(Url::Summon) if !s.panel.shown => on_hotkey(s, tx),
         Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
         Ok(Url::Open(id)) => app::open_note(id),
         Ok(Url::Quit) => {
@@ -346,6 +362,8 @@ fn window(setup: Setup) -> WindowSpec<Host> {
     let me = app.handle();
     let ready = me.clone();
     let frames = perf.clone();
+    let arrival = opening::Arrival::default();
+    let (seen, window, headless) = (arrival.clone(), me.clone(), rune::is_headless());
     let app = app
         .fit_content_height()
         .global_shortcut(&hotkey, on_hotkey)
@@ -359,9 +377,18 @@ fn window(setup: Setup) -> WindowSpec<Host> {
                 sync_schedules();
             }
         })
-        .on_frame_encoded(move |frame| frames.frame(frame))
+        .on_frame_encoded(move |frame| {
+            frames.frame(frame);
+            // Rune draws a hidden launcher's frames too, so only a frame drawn while the
+            // window is shown is the one the opening starts from. A headless run has no
+            // window to hide, and Rune does not report it as shown.
+            let shown = headless || window.is_visible();
+            if frame.outcome() == FrameOutcome::Drawn && shown && seen.arrived() {
+                window.wake();
+            }
+        })
         .init(move || {
-            setup.open(me, perf).unwrap_or_else(|error| {
+            setup.open(me, perf, arrival).unwrap_or_else(|error| {
                 eprintln!("sigil panel: {error}");
                 std::process::exit(1)
             })
