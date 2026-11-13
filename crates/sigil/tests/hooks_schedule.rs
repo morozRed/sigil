@@ -167,10 +167,18 @@ fn a_slot_past_the_window_is_logged_as_skipped_and_nothing_runs() {
     let why = records[0]["outcome"]["skipped_stale"].as_str().unwrap();
     assert!(why.contains("14h late") && why.contains("12h"), "{why}");
     assert!(home.notes().is_empty());
+    let spent = std::fs::read_dir(home.path().join("sigil/state/runs/daily-note"))
+        .unwrap()
+        .flatten()
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".notified-")
+        });
     assert!(
-        text(&out.stderr).contains("only the app bundle can post"),
-        "outside a bundle the missed notice is said, not posted: {}",
-        text(&out.stderr)
+        !spent,
+        "outside a bundle nothing can post, so the slot's one notice stays unspent"
     );
 }
 
