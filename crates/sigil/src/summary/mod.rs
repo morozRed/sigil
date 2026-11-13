@@ -39,7 +39,7 @@ impl Line {
                 (line[at..].replace("**", ""), Tone::Waiting),
             ]);
         }
-        if line.matches("**").count() % 2 != 0 {
+        if !line.matches("**").count().is_multiple_of(2) {
             return Self::plain(line);
         }
         Self::new(line.split("**").enumerate().map(|(index, part)| {
