@@ -8,7 +8,7 @@ use super::state::Panel;
 use super::toast::SHOWN_FOR;
 use super::{Host, hint::HintState, keys, poll, view};
 
-fn host(home: &std::path::Path) -> Host {
+pub(super) fn host(home: &std::path::Path) -> Host {
     let app = App::new(AppSpec::new(
         "Sigil",
         (720.0, 48.0),

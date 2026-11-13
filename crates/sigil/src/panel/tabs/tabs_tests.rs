@@ -45,7 +45,7 @@ fn row(name: &str) -> Row {
 }
 
 fn panel_with(names: &[&str]) -> Panel {
-    let mut panel = Panel::new(Instant::now(), None, HintState);
+    let mut panel = Panel::new(Instant::now(), None, HintState::default());
     panel
         .tabs
         .today
@@ -273,6 +273,52 @@ fn a_refresh_that_lost_the_picked_note_drops_the_pick() {
 
     assert_eq!(tabs.picked, None);
     assert_eq!(tabs.on_key(&plain(Key::Enter), true), Keyed::Ignored);
+}
+
+fn landed(tabs: &mut TabsState) {
+    let before = tabs.today.generation;
+    tabs.today.request();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while tabs.today.generation == before {
+        assert!(Instant::now() < deadline, "the Today list never landed");
+        tabs.take_today();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_list_that_lands_without_the_picked_note_drops_the_pick() {
+    let home = std::env::temp_dir().join(format!("sigil-take-today-{}", std::process::id()));
+    let paths = sigil_core::Paths::new(home.clone(), &sigil_core::Config::default());
+    paths.ensure().expect("home");
+    let store = sigil_core::Store::new(paths.clone());
+    let kept = store
+        .commit_draft(&sigil_core::Draft::new("kept"))
+        .expect("commit")
+        .1;
+    let gone = store
+        .commit_draft(&sigil_core::Draft::new("gone"))
+        .expect("commit")
+        .1;
+
+    let mut tabs = TabsState::default();
+    tabs.today.attach(paths);
+    landed(&mut tabs);
+    assert_eq!(tabs.today.rows.len(), 2);
+    let at = tabs.today.rows.iter().position(|r| r.path == gone).unwrap();
+    tabs.picked = Some(gone.clone());
+    assert_eq!(tabs.picked_row(), Some(at));
+
+    std::fs::remove_file(&gone).expect("delete the note");
+    landed(&mut tabs);
+
+    assert_eq!(tabs.today.rows.len(), 1);
+    assert_eq!(tabs.today.rows[0].path, kept);
+    assert_eq!(
+        tabs.picked, None,
+        "a landed list drops a pick it no longer holds"
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

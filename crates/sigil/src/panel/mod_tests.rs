@@ -76,3 +76,30 @@ fn a_note_deleted_while_the_panel_stayed_open_is_not_opened() {
     assert_eq!(opened.len(), 1, "a missing note reaches no opener");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn opening_a_note_that_is_gone_forgets_its_pick_and_opens_nothing() {
+    use rune::{Env, Runtime};
+
+    let home = std::env::temp_dir().join(format!("sigil-open-forget-{}", std::process::id()));
+    let mut state = super::motion_tests::host(&home);
+    let missing = home.join("deleted.md");
+    let row = |name: &str| super::tabs::today::Row {
+        path: home.join(name),
+        key: name.to_owned(),
+        time: "09:00".to_owned(),
+        text: name.to_owned(),
+    };
+    state
+        .panel
+        .tabs
+        .today
+        .show(vec![row("deleted.md"), row("other.md")]);
+    state.panel.tabs.picked = Some(missing.clone());
+
+    let mut runtime = Runtime::new(state, super::view::view, (720.0, 48.0), Env::new(true, 1.0));
+    runtime.update(|s, tx| s.run(vec![Effect::Open(missing.clone())], tx));
+
+    assert_eq!(runtime.state.panel.tabs.picked, None);
+    let _ = std::fs::remove_dir_all(&home);
+}
