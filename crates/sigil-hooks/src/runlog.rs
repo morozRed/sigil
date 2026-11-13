@@ -498,13 +498,11 @@ enum ReadError {
 }
 
 fn read(path: &Path) -> Result<RunRecord, ReadError> {
-    let mut file = match regular_file::open(path, File::options().read(true)) {
-        Ok((file, _)) => file,
+    let bytes = match regular_file::read(path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(ReadError::Missing),
         Err(e) => return Err(ReadError::Io(e)),
     };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(ReadError::Io)?;
     serde_json::from_slice(&bytes).map_err(|e| ReadError::Parse(e.to_string()))
 }
 

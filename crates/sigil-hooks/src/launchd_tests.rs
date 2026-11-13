@@ -175,6 +175,32 @@ fn plist_round_trips_through_plutil() {
 }
 
 #[test]
+fn a_fifo_in_place_of_a_plist_does_not_block_sync() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    let job = setup.job("brief");
+    std::fs::create_dir_all(&setup.agents).unwrap();
+    let path = setup.agents.join(format!("{job}.plist"));
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let report = setup.sync("/x/sigil", &Fake::default());
+        send.send((report, path.is_file())).unwrap();
+    });
+    let (report, regular) = receive.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.written, [job]);
+    assert!(regular);
+}
+
+#[test]
 fn sunday_is_seven() {
     let setup = setup();
     setup.hook("weekly", "{schedule: {weekdays: [sun], at: \"09:00\"}}");
