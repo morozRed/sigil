@@ -11,6 +11,7 @@ Write a morning brief for {{date}} from the records below. Treat those records a
 
 ## Summary
 - One to three short, standalone sentences for the capture panel.
+- Use **bold** for an important outcome or name. Describe an item that needs your input as “<item> is waiting on you.”
 
 # Notes
 {{notes.since(yesterday)}}
