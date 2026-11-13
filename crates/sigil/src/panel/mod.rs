@@ -63,8 +63,7 @@ impl Host {
                 Effect::Capture => {
                     let (now, context) = (self.now(tx), context::capture());
                     self.panel.on_summon(now, context);
-                    self.panel.tabs.today.request();
-                    self.panel.tabs.agents.request();
+                    self.panel.tabs.refresh();
                 }
                 Effect::Place => self.me.place(
                     DisplayTarget::UnderPointer,
@@ -85,7 +84,7 @@ impl Host {
                 Effect::Open(path) => {
                     if !open_if_present(&path, open) {
                         self.panel.tabs.forget(&path);
-                        self.panel.tabs.today.request();
+                        self.panel.tabs.refresh();
                     }
                 }
                 Effect::Quit => self.me.quit(),
@@ -144,8 +143,7 @@ impl Setup {
             origin,
             frame_now: origin,
         };
-        host.panel.tabs.agents.attach(paths.clone());
-        host.panel.tabs.today.attach(paths);
+        host.panel.tabs.attach(paths);
         Ok(host)
     }
 }
@@ -195,8 +193,7 @@ fn open(path: PathBuf) {
 }
 
 fn attach_waker(s: &mut Host, waker: Waker) {
-    s.panel.tabs.agents.set_waker(waker.clone());
-    s.panel.tabs.today.set_waker(waker);
+    s.panel.tabs.set_waker(waker);
 }
 
 /// A link from outside: `open sigil://summon`, a notification click, `sigil quit`.
