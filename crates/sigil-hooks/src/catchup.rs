@@ -244,16 +244,15 @@ fn stranded(hook: &Hook, held: &RunRecord, now: &Zoned) -> bool {
 }
 
 pub fn stuck_after(hook: &Hook) -> Duration {
-    let longest_agent = hook
+    let agent_time = hook
         .steps
         .iter()
         .filter_map(|step| match step {
             Action::RunAgent { timeout, .. } => Some(*timeout),
             _ => None,
         })
-        .max()
-        .unwrap_or_default();
-    MIN_STUCK.max(longest_agent.saturating_mul(2))
+        .fold(Duration::ZERO, Duration::saturating_add);
+    MIN_STUCK.max(agent_time.saturating_mul(2))
 }
 
 fn outlived(hook: &Hook, held: &RunRecord, now: &Zoned) -> bool {

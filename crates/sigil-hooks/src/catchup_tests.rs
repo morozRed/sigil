@@ -642,21 +642,22 @@ fn a_live_pid_without_an_agent_step_is_stuck_after_an_hour() {
 }
 
 #[test]
-fn a_live_pid_is_stuck_after_twice_the_longest_agent_timeout() {
+fn a_live_pid_is_stuck_after_twice_the_combined_agent_timeouts() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = agent_brief("2h");
+    let mut hook = agent_brief("2h");
+    hook.steps.extend(agent_brief("1h").steps);
     claim_for(&paths, &hook);
 
-    let within = tick(&paths, &hook, &zoned("2026-11-10T12:00:00"), &Silent).unwrap();
+    let within = tick(&paths, &hook, &zoned("2026-11-10T13:30:00"), &Silent).unwrap();
     assert!(
         matches!(within, Ticked::Idle),
-        "3.5 h into a 4 h limit: {within:?}"
+        "5 h into a 6 h limit: {within:?}"
     );
-    let past = tick(&paths, &hook, &zoned("2026-11-10T13:00:00"), &Silent).unwrap();
+    let past = tick(&paths, &hook, &zoned("2026-11-10T15:00:00"), &Silent).unwrap();
 
     assert!(matches!(past, Ticked::Reported(_)), "{past:?}");
-    assert_eq!(stuck_after(&hook), Duration::from_secs(4 * 60 * 60));
+    assert_eq!(stuck_after(&hook), Duration::from_secs(6 * 60 * 60));
 }
 
 #[test]
