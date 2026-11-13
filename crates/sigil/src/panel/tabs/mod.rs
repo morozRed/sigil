@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Mods};
 
 pub use agents::Agents;
+pub use hooks::HookList;
 pub use today::Today;
 
 /// The design's `modsTimer`.
@@ -100,6 +101,7 @@ pub struct TabsState {
     hold: Option<Instant>,
     pub today: Today,
     pub agents: Agents,
+    pub hooks: HookList,
 }
 
 impl TabsState {
@@ -113,9 +115,35 @@ impl TabsState {
     pub fn select(&mut self, tab: Tab) {
         if self.tab != tab {
             self.picked = None;
+            if tab == Tab::Hooks {
+                self.hooks.request();
+            }
         }
         self.tab = tab;
         self.hold = None;
+    }
+
+    pub fn attach(&mut self, paths: sigil_core::Paths) {
+        self.hooks.attach(paths.clone());
+        self.agents.attach(paths.clone());
+        self.today.attach(paths);
+    }
+
+    pub fn set_waker(&self, waker: rune::Waker) {
+        self.hooks.set_waker(waker.clone());
+        self.agents.set_waker(waker.clone());
+        self.today.set_waker(waker);
+    }
+
+    /// Asks for fresh data: Today's notes and the agent sessions always, because the panel opens
+    /// on them or a switch to their tab should find them ready, and the hooks only while their
+    /// tab shows. Selecting the Hooks tab asks for them itself.
+    pub fn refresh(&self) {
+        self.today.request();
+        self.agents.request();
+        if self.tab == Tab::Hooks {
+            self.hooks.request();
+        }
     }
 
     /// `field_empty` is whether nothing but whitespace is typed. Only then do Up, Down and Enter
@@ -165,19 +193,23 @@ impl TabsState {
         Keyed::Taken
     }
 
-    /// The tabs with a list of notes have rows to pick.
+    /// The tabs with a list of rows have rows to pick.
     fn rows(&self) -> usize {
         match self.tab {
             Tab::Today => self.today.rows.len(),
             Tab::Agents => self.agents.rows.len(),
+            Tab::Hooks => self.hooks.rows.len(),
             _ => 0,
         }
     }
 
+    /// The file behind a row of the list that shows. A pick is kept as this path, never as a
+    /// row number, so a refresh that moves or removes rows cannot move the pick to another file.
     fn path_at(&self, at: usize) -> Option<&Path> {
         match self.tab {
             Tab::Today => self.today.rows.get(at).map(|row| row.path.as_path()),
             Tab::Agents => self.agents.rows.get(at).map(|row| row.path.as_path()),
+            Tab::Hooks => self.hooks.rows.get(at).map(|row| row.path.as_path()),
             _ => None,
         }
     }
@@ -264,6 +296,21 @@ impl TabsState {
             self.drop_gone_pick();
         }
         landed
+    }
+
+    /// Takes the newest hooks list. Whether the view changed.
+    pub fn take_hooks(&mut self) -> bool {
+        let landed = self.hooks.take();
+        if landed {
+            self.drop_gone_pick();
+        }
+        landed
+    }
+
+    /// Takes every list that landed. Whether the view changed.
+    pub fn take_landed(&mut self) -> bool {
+        let (today, agents, hooks) = (self.take_today(), self.take_agents(), self.take_hooks());
+        today || agents || hooks
     }
 }
 

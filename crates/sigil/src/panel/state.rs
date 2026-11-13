@@ -191,13 +191,12 @@ impl Panel {
     /// and says whether the view changed. While the Agents tab shows it also asks for the next
     /// reread.
     pub fn on_tabs_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
-        let today = self.tabs.take_today();
-        let agents = self.tabs.take_agents();
+        let landed = self.tabs.take_landed();
         let (revealed, wait) = self.tabs.on_due(now);
         let watching = self.shown && self.tabs.tab == Tab::Agents;
         let refresh = self.tabs.agents.on_due(now, watching);
         (
-            today || agents || revealed,
+            landed || revealed,
             wait.into_iter().chain(refresh).map(Effect::Wake).collect(),
         )
     }

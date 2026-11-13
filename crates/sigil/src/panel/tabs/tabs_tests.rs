@@ -340,3 +340,97 @@ fn a_summon_clears_the_pick() {
     tabs.on_summon();
     assert_eq!(tabs.picked, None);
 }
+
+fn first_open(panel: &mut Panel) -> Option<Vec<Effect>> {
+    panel.tabs.picked = None;
+    panel.on_field_key(&plain(Key::Down));
+    panel.on_field_key(&plain(Key::Enter))
+}
+
+#[test]
+fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
+    use sigil_agents::{AgentState, LiveSession, LiveStore, Timestamp};
+    use sigil_core::{AgentTool, NoteId, Source};
+
+    let home = std::env::temp_dir().join(format!("sigil-three-tabs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let paths = sigil_core::Paths::new(home.clone(), &sigil_core::Config::default());
+    paths.ensure().expect("home");
+    let today_note = sigil_core::Store::new(paths.clone())
+        .commit_draft(&sigil_core::Draft::new("a thought"))
+        .expect("commit")
+        .1;
+    let id = NoteId::generate();
+    let note = sigil_core::Note::with_id(
+        id,
+        "the session",
+        Source::Ingest {
+            tool: AgentTool::ClaudeCode,
+            session: "three1".parse().expect("session"),
+        },
+    );
+    let session_note = sigil_core::Store::new(paths.clone())
+        .commit(&note)
+        .expect("commit");
+    let moved = paths.notes.join("projects").join("renamed.md");
+    std::fs::create_dir_all(moved.parent().unwrap()).expect("dir");
+    std::fs::rename(&session_note, &moved).expect("move");
+    let now = Timestamp::now();
+    LiveStore::new(&paths)
+        .put(&LiveSession {
+            tool: AgentTool::ClaudeCode,
+            session: "three1".parse().expect("session"),
+            cwd: PathBuf::from("/Users/you/sources/rune"),
+            branch: None,
+            state: AgentState::Running,
+            since: now,
+            started: now,
+            last_event: now,
+            note: id,
+        })
+        .expect("session");
+    std::fs::create_dir_all(paths.hooks()).expect("hooks folder");
+    let hook_file = paths.hooks().join("brief.yaml");
+    std::fs::write(
+        &hook_file,
+        "title: Brief\ntrigger: manual\nsteps:\n  - save_note:\n      path: out.md\n",
+    )
+    .expect("hook");
+
+    let mut panel = Panel::new(Instant::now(), None, HintState::default());
+    panel.tabs.attach(paths);
+    panel.tabs.refresh();
+    panel.tabs.select(Tab::Hooks);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let filled = |tabs: &TabsState| {
+        !tabs.today.rows.is_empty() && !tabs.agents.rows.is_empty() && !tabs.hooks.rows.is_empty()
+    };
+    while !filled(&panel.tabs) {
+        assert!(Instant::now() < deadline, "a list never landed");
+        panel.on_tabs_due(Instant::now());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut seen = Vec::new();
+    for (digit, tab) in [('1', Tab::Today), ('3', Tab::Agents), ('4', Tab::Hooks)] {
+        panel.on_field_key(&cmd(digit));
+        assert_eq!(panel.tabs.tab, tab);
+        let rows = if tab == Tab::Today { 2 } else { 1 };
+        assert_eq!(panel.tabs.rows(), rows, "{tab:?} shows its rows");
+        seen.push((tab, first_open(&mut panel)));
+    }
+    let top = panel.tabs.today.rows[0].path.clone();
+    assert!(
+        [&today_note, &moved].contains(&&top),
+        "Today lists the capture and the moved session note"
+    );
+    assert_eq!(
+        seen,
+        [
+            (Tab::Today, Some(vec![Effect::Open(top)])),
+            (Tab::Agents, Some(vec![Effect::Open(moved)])),
+            (Tab::Hooks, Some(vec![Effect::Open(hook_file)])),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
