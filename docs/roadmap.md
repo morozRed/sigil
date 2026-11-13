@@ -64,7 +64,7 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 ## Batch 5 (parallel)
 
 - **SG-12 Agents tab.** Merged on 13 Nov 2026 as PR #15. Running agents and who is waiting on you, from SG-07.
-- **SG-13 Hooks tab.** Next runs and last results.
+- **SG-13 Hooks tab.** Merged on 13 Nov 2026 as PR #16. Next runs and last results.
 - **SG-14 schedules.** Hooks run on time through launchd, even with the app closed. A slot missed while the Mac slept runs once on wake.
 
 ## Batch 6
