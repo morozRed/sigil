@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,7 +51,6 @@ fn fake(args: &[&str]) -> Launch {
 enum Stop {
     Never,
     OnFirstText,
-    After(Duration),
 }
 
 fn question(home: &Home) -> Ask {
@@ -74,7 +74,6 @@ fn run(home: &Home, launch: &Launch, question: Ask, when: Stop) -> (Finished, Ve
         match when {
             Stop::Never => std::future::pending().await,
             Stop::OnFirstText => first_text.notified().await,
-            Stop::After(wait) => tokio::time::sleep(wait).await,
         }
     };
     let on_event = move |event: Event| {
@@ -113,6 +112,17 @@ fn recorded(path: &Path, method: &str) -> Value {
         .unwrap_or_else(|| panic!("the agent never got {method}"))
 }
 
+/// What the agent asked for, without `Killed`. That entry records only that the agent was slow to
+/// exit after its input closed, more than `EXIT_GRACE`, which a loaded machine can cause for an
+/// agent that behaved. Tests of reads, permissions and writes are not about it.
+fn asked(finished: &Finished) -> Vec<&Activity> {
+    let activity = &finished.session.activity;
+    activity
+        .iter()
+        .filter(|a| **a != Activity::Killed)
+        .collect()
+}
+
 /// The fake's session id is `fake-<pid>-<nanos>`.
 fn fake_pid(finished: &Finished) -> i32 {
     let id = finished.session.session.as_str();
@@ -120,15 +130,39 @@ fn fake_pid(finished: &Finished) -> i32 {
 }
 
 fn gone(pid: i32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    // SAFETY: signal 0 only checks that the process exists.
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    gone_within(pid, Duration::from_secs(2))
+}
+
+/// The agent leads its own process group, so its pid is also its group id.
+fn group_gone(pid: i32) -> bool {
+    gone_within(-pid, Duration::from_secs(2))
+}
+
+/// `kill(target, 0)` finds a process, or with a negative id every member of a group.
+fn gone_within(target: i32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    // SAFETY: signal 0 only checks that the process or group exists.
+    while unsafe { libc::kill(target, 0) } == 0 {
         if Instant::now() > deadline {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
     true
+}
+
+/// Resolves once the agent has logged `session/prompt`, so a stop after it always lands on a
+/// turn that is under way, however long a loaded machine took to spawn and handshake. It gives
+/// up after a minute and lets the turn's own error fail the test.
+async fn agent_got_prompt(record: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let log = std::fs::read_to_string(record).unwrap_or_default();
+        if log.contains("\"session/prompt\"") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[test]
@@ -204,7 +238,7 @@ fn out_of_root_read_is_denied() {
 
     assert!(!finished.session.reply.contains("outside secret"));
     assert!(matches!(
-        &finished.session.activity[..],
+        &asked(&finished)[..],
         [Activity::Read { path, verdict: Verdict::Deny(_) }] if *path == secret
     ));
     assert!(seen.iter().any(|l| l.starts_with("activity Read")));
@@ -218,7 +252,7 @@ fn out_of_root_read_is_denied() {
     let (finished, _) = ask(&home, &fake(&["--read", seed.to_str().unwrap()]), None);
     assert!(finished.session.reply.contains("seed in the cwd"));
     assert!(matches!(
-        &finished.session.activity[..],
+        &asked(&finished)[..],
         [Activity::Read {
             verdict: Verdict::Allow,
             ..
@@ -243,7 +277,7 @@ fn every_permission_request_is_rejected() {
         json!({"outcome": "selected", "optionId": "reject"})
     );
     assert!(matches!(
-        &finished.session.activity[..],
+        &asked(&finished)[..],
         [Activity::Permission { tool, verdict: Verdict::Deny(_) }] if tool == "Write made.txt"
     ));
     assert!(
@@ -351,24 +385,69 @@ fn a_cancel_the_agent_ignores_records_the_kill() {
     assert!(gone(fake_pid(&finished)));
 }
 
+/// Wakes every 5 ms until `done` is set and logs how late each wake was. A late wake is the
+/// machine holding this whole process off the CPU, which lengthens any wall-clock span the
+/// product cannot shorten.
+fn watch_stalls(done: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<(Instant, Duration)>> {
+    const STEP: Duration = Duration::from_millis(5);
+    std::thread::spawn(move || {
+        let mut late = Vec::new();
+        while !done.load(Ordering::Relaxed) {
+            let before = Instant::now();
+            std::thread::sleep(STEP);
+            late.push((Instant::now(), before.elapsed().saturating_sub(STEP)));
+        }
+        late
+    })
+}
+
+/// `CANCEL_GRACE`, `EXIT_GRACE` and `TERM_GRACE` in `client.rs` add up to this, SG-06's bound
+/// for an agent that ignores both the cancel and SIGTERM.
+const STOP_TO_GONE: Duration = Duration::from_secs(2);
+
 #[test]
 fn a_hung_agent_is_killed_when_stop_fires() {
     let home = home();
-    let started = Instant::now();
-    let stop = Stop::After(Duration::from_millis(1500));
-    let (finished, _) = run(&home, &fake(&["--hang"]), question(&home), stop);
+    let record = home.cwd.join("record.log");
+    let launch = fake(&["--hang", "--record", record.to_str().unwrap()]);
+    let question = question(&home).transcript(Transcript::Skip);
+    let done_watching = Arc::new(AtomicBool::new(false));
+    let watcher = watch_stalls(done_watching.clone());
+    let stopped_at = Arc::new(Mutex::new(None));
+    let stamp = stopped_at.clone();
+    let stop = async move {
+        agent_got_prompt(&record).await;
+        *stamp.lock().unwrap() = Some(Instant::now());
+    };
+    let (done, result) = std::sync::mpsc::channel();
+    let paths = home.paths.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(sigil_acp::ask(&paths, &launch, question, |_| {}, stop));
+    });
+    let finished = result
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the turn never ended, so the hung agent was not killed")
+        .unwrap();
 
+    assert!(group_gone(fake_pid(&finished)));
+    let stopped_at = stopped_at.lock().unwrap().expect("stop fired");
+    let stop_to_gone = stopped_at.elapsed();
+    done_watching.store(true, Ordering::Relaxed);
+    let stalled = (watcher.join().unwrap())
+        .into_iter()
+        .filter(|(woke, _)| *woke > stopped_at)
+        .map(|(_, late)| late)
+        .max()
+        .unwrap_or_default();
     assert!(
-        started.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        started.elapsed()
+        stop_to_gone < STOP_TO_GONE + stalled,
+        "{stop_to_gone:?} after the stop, with the machine holding this process off the CPU for {stalled:?}"
     );
     assert_eq!(
         finished.session.outcome,
         Some(Outcome::Stopped(StopReason::Cancelled))
     );
     assert!(finished.session.activity.contains(&Activity::Killed));
-    assert!(gone(fake_pid(&finished)));
 }
 
 #[test]
@@ -456,7 +535,7 @@ fn a_fifo_read_is_refused_without_stalling_the_turn() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the turn ends although the agent read a FIFO");
     assert!(matches!(
-        &finished.session.activity[..],
+        &asked(&finished)[..],
         [Activity::Read { verdict: Verdict::Deny(why), .. }] if why.contains("not a regular file")
     ));
     assert_eq!(
@@ -493,7 +572,7 @@ fn refusals_before_the_session_starts_are_recorded() {
 
     assert!(
         matches!(
-            &finished.session.activity[..],
+            &asked(&finished)[..],
             [
                 Activity::Read {
                     verdict: Verdict::Deny(_),
@@ -506,9 +585,12 @@ fn refusals_before_the_session_starts_are_recorded() {
             ]
         ),
         "{:?}",
-        finished.session.activity
+        asked(&finished)
     );
-    assert_eq!(seen.iter().filter(|l| l.starts_with("activity")).count(), 2);
+    let live = seen
+        .iter()
+        .filter(|l| l.starts_with("activity") && *l != "activity Killed");
+    assert_eq!(live.count(), 2);
     let body = saved(&finished).body;
     assert!(body.contains(&format!("Read `{}`: denied", secret.display())));
     assert!(body.contains("Permission for `Write made.txt`: denied"));
