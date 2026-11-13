@@ -18,9 +18,13 @@ pub struct Paths {
 
 impl Paths {
     pub fn resolve() -> Result<Paths> {
+        Self::resolve_with_config().map(|(paths, _)| paths)
+    }
+
+    pub fn resolve_with_config() -> Result<(Paths, Config)> {
         let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
         let config = Config::load(&home.join("config.yaml"))?;
-        Ok(Paths::new(home, &config))
+        Ok((Paths::new(home, &config), config))
     }
 
     pub fn new(home: PathBuf, config: &Config) -> Paths {

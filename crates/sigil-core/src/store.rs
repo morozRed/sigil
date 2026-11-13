@@ -208,15 +208,16 @@ impl Store {
         if let Some(note) = self.ended()?.covering(draft).and_then(|end| end.note) {
             return Ok((note, self.find(note)?));
         }
-        let note = match self.pending(draft.id)? {
-            Some(pending) if pending.draft.text == draft.text => pending.note,
+        let (note, path) = match self.pending(draft.id)? {
+            Some(pending) if pending.draft.text == draft.text => {
+                (pending.note, self.commit_pending_note(draft, pending.note)?)
+            }
             _ => {
                 let note = NoteId::generate();
                 self.write_pending(draft, note)?;
-                note
+                (note, self.commit(&draft.clone().into_note(note))?)
             }
         };
-        let path = self.commit(&draft.clone().into_note(note))?;
         // The note and its folders are durable, so the commit succeeded. Until `end` lands, the
         // pending record drops late autosaves of this draft, and the next launch ends it.
         let _ = self.end(draft, Some(note));
@@ -238,14 +239,19 @@ impl Store {
         if edited || self.ended()?.covering(&draft).is_some() {
             return remove(&self.paths.pending(draft.id));
         }
+        self.commit_pending_note(&draft, note)?;
+        self.end(&draft, Some(note))
+    }
+
+    fn commit_pending_note(&self, draft: &Draft, note: NoteId) -> Result<PathBuf> {
         let in_inbox = self
             .inbox_paths(note)
             .iter()
             .any(|path| self.holds(path, note));
-        if in_inbox || self.search(note)?.is_none() {
-            self.commit(&draft.clone().into_note(note))?;
+        if !in_inbox && let Some(moved) = self.search(note)? {
+            return Ok(moved);
         }
-        self.end(&draft, Some(note))
+        self.commit(&draft.clone().into_note(note))
     }
 
     /// The removals skip their own fsync. Once `ended` names the draft, a file that comes back

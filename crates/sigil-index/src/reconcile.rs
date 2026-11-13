@@ -214,23 +214,27 @@ fn read(notes: &Path, path: &str, stat: Stat) -> Result<Row, Skipped> {
     let parsed = frontmatter::parse(&full, &text).unwrap_or(Parsed::Bare { body: text });
     let modified = Timestamp::from_nanosecond(stat.mtime_ns.into()).unwrap_or_default();
     let row = match parsed {
-        Parsed::Note(note) => Row {
-            path: path.to_owned(),
-            stat,
-            id: Some(note.id),
-            kind: note.kind,
-            intent: note.intent,
-            created: note.created,
-            tags: note.tags,
-            app: note.context.map(|c| c.app),
-            source: Some(note.source),
-            place: ["cwd", "branch"]
+        Parsed::Note(note) => {
+            let (cwd, branch) = note.agent_location();
+            let place = [cwd, branch]
                 .into_iter()
-                .filter_map(|key| note.extra.get(key)?.as_str())
+                .flatten()
                 .collect::<Vec<_>>()
-                .join(" "),
-            body: note.body,
-        },
+                .join(" ");
+            Row {
+                path: path.to_owned(),
+                stat,
+                id: Some(note.id),
+                kind: note.kind,
+                intent: note.intent,
+                created: note.created,
+                tags: note.tags,
+                app: note.context.map(|c| c.app),
+                source: Some(note.source),
+                place,
+                body: note.body,
+            }
+        }
         other => Row {
             path: path.to_owned(),
             stat,
