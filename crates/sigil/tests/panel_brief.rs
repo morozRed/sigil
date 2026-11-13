@@ -86,6 +86,49 @@ fn a_new_brief_opens_once_and_the_link_opens_it_again() {
     assert!(contains(&after_link, "Today so far"));
 }
 
+#[test]
+fn a_long_brief_fits_the_panel_and_scrolls_to_the_last_section() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = Paths::new(temp.path().into(), &Config::default());
+    paths.ensure().unwrap();
+    let text = "Reviewed the capture path and recorded an item for follow-up. ".repeat(40);
+    let mut brief = Note::new(
+        format!("## Shipped\n{text}\n## Waiting\n{text}\n## Next\nRun the native checks."),
+        Source::Hook("brief".parse().unwrap()),
+    );
+    brief.kind = NoteKind::Brief;
+    let folder = paths.notes.join("briefs");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("2026-11-13.md"), frontmatter::render(&brief)).unwrap();
+
+    let link = json!({"t":0.3,"open_url":"sigil://brief"});
+    let mark = json!({"t":2.5,"type":"mark","name":"visible"});
+    let start = at(temp.path(), &[link.clone(), mark.clone()], "visible");
+    let height = start["viewport"][1].as_f64().unwrap();
+    assert!(height <= 500.0, "the panel grew to {height} pt");
+    let next_y = |tree: &Value| {
+        tree["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["text"] == "Run the native checks.")
+            .unwrap()["rect"][1]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(next_y(&start) > height);
+    let end = at(
+        temp.path(),
+        &[
+            link,
+            json!({"t":1.8,"type":"scroll","x":200,"y":200,"dy":-2000,"dur":0.3}),
+            mark,
+        ],
+        "visible",
+    );
+    assert!((140.0..height).contains(&next_y(&end)));
+}
+
 fn contains(tree: &Value, text: &str) -> bool {
     tree["elements"]
         .as_array()

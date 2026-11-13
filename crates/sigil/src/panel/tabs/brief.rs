@@ -1,4 +1,4 @@
-use rune::{El, Latest, TextStyle, col, row, text};
+use rune::{El, Latest, ScrollSpec, TextStyle, col, row, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_2, ORANGE};
 use sigil_core::{NoteId, Paths};
 
@@ -6,6 +6,7 @@ use super::TabsState;
 use crate::app::brief::{self, Snapshot};
 use crate::panel::below::{empty_line, label};
 
+const BODY_MAX: f32 = super::today::MAX_ROWS as f32 * super::today::ROW_HEIGHT;
 const BODY_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(20.0).features(FONT_FEATURES);
 
 #[derive(Default)]
@@ -79,7 +80,7 @@ pub fn body(state: &TabsState) -> El {
             None => title.child(empty_line("No brief yet.")),
         };
     };
-    title.children(
+    let sections = col().children(
         ["Shipped", "Waiting", "Next"]
             .into_iter()
             .zip(&brief.sections)
@@ -102,5 +103,14 @@ pub fn body(state: &TabsState) -> El {
                             .grow(1.0),
                     )
             }),
+    );
+    title.child(
+        col()
+            .key("brief-sections")
+            .max_h(BODY_MAX)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(sections),
     )
 }
