@@ -325,3 +325,142 @@ fn an_unwritable_agents_folder_fails_that_job_and_not_the_others() {
     assert_eq!(report.failed.len(), 2, "{report:?}");
     assert!(report.written.is_empty());
 }
+
+#[test]
+fn removing_a_hook_never_touches_a_foreign_plist_or_a_lane_bundles_label() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    setup.hook("eod", DAILY);
+    let fake = Fake::default();
+    setup.sync("/x/sigil", &fake);
+    let lane = format!("{BUNDLE}.swarm.hook.eod");
+    let foreign = [
+        "com.example.other".to_owned(),
+        BUNDLE.to_owned(),
+        lane.clone(),
+    ];
+    for label in &foreign {
+        std::fs::write(setup.agents.join(format!("{label}.plist")), "not ours").unwrap();
+        fake.loaded.borrow_mut().insert(label.clone());
+    }
+    std::fs::remove_file(setup.paths.hooks().join("eod.yaml")).unwrap();
+
+    let report = setup.sync("/x/sigil", &fake);
+
+    assert_eq!(report.removed, [label(BUNDLE, &"eod".parse().unwrap())]);
+    let left = setup.plists();
+    for label in &foreign {
+        assert!(
+            left.contains(&format!("{label}.plist")),
+            "{label}: {left:?}"
+        );
+        assert!(
+            fake.loaded.borrow().contains(label),
+            "{label} was booted out"
+        );
+    }
+    assert!(
+        !fake
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("swarm"))
+    );
+}
+
+#[test]
+fn a_temp_file_from_a_killed_plist_write_is_swept_and_a_stranger_temp_file_is_not() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    std::fs::create_dir_all(&setup.agents).unwrap();
+    let stray = setup
+        .agents
+        .join(format!(".{BUNDLE}.hook.brief.plist.4242-0.tmp"));
+    let login = setup.agents.join(format!(".{BUNDLE}.plist.4242-1.tmp"));
+    let other = setup.agents.join(".com.example.other.plist.1-0.tmp");
+    for file in [&stray, &login, &other] {
+        std::fs::write(file, "half a plist").unwrap();
+    }
+
+    setup.sync("/x/sigil", &Fake::default());
+
+    assert!(!stray.exists());
+    assert!(
+        login.exists(),
+        "the login agent's own write is not this sync's"
+    );
+    assert!(other.exists());
+}
+
+#[test]
+fn six_syncs_at_once_load_each_job_once() {
+    use std::sync::Mutex;
+
+    struct Shared(Mutex<(BTreeSet<String>, Vec<String>)>);
+    impl Launchctl for Shared {
+        fn loaded(&self, label: &str) -> bool {
+            let loaded = self.0.lock().unwrap().0.contains(label);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            loaded
+        }
+
+        fn bootstrap(&self, plist: &Path) -> Result<(), String> {
+            let label = plist.file_stem().unwrap().to_string_lossy().into_owned();
+            let mut state = self.0.lock().unwrap();
+            state.1.push(format!("bootstrap {label}"));
+            state.0.insert(label);
+            Ok(())
+        }
+
+        fn bootout(&self, label: &str) -> Result<(), String> {
+            self.0.lock().unwrap().1.push(format!("bootout {label}"));
+            Ok(())
+        }
+    }
+
+    let setup = setup();
+    for id in ["a", "b", "c"] {
+        setup.hook(id, DAILY);
+    }
+    let launchd = Shared(Mutex::default());
+    let agents = Agents {
+        dir: &setup.agents,
+        bundle_id: BUNDLE,
+        executable: Path::new("/x/sigil"),
+        sigil_home: None,
+    };
+    let hooks = Hooks::load(&setup.paths.hooks());
+
+    let start = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                start.wait();
+                let now = "2026-11-10T10:00:00Z".parse().unwrap();
+                let report = sync(&setup.paths, &hooks, &agents, Some(&launchd), now);
+                assert!(report.is_clean(), "{report:?}");
+            });
+        }
+    });
+
+    let calls = launchd.0.lock().unwrap().1.clone();
+    assert_eq!(
+        calls.len(),
+        3,
+        "one bootstrap per job and no bootout: {calls:?}"
+    );
+}
+
+#[test]
+fn a_lock_that_cannot_be_taken_fails_the_sync_and_changes_nothing() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    std::fs::create_dir_all(lock_file(&setup.paths)).unwrap();
+    let fake = Fake::default();
+
+    let report = setup.sync("/x/sigil", &fake);
+
+    assert!(!report.is_clean(), "{report:?}");
+    assert!(setup.plists().is_empty());
+    assert!(fake.calls.borrow().is_empty());
+}

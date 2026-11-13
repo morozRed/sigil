@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -127,6 +129,10 @@ impl SyncReport {
 ///
 /// A hook file that does not parse keeps its job, because the file may be half edited, and an
 /// unreadable hooks folder changes nothing, because it would read as every hook deleted.
+///
+/// Syncs are serialised by a lock in the state folder, so the app's sync and `sigil hooks sync`
+/// never interleave a plist write with a bootout. Temp files that a killed write left beside the
+/// plists are swept.
 pub fn sync(
     paths: &Paths,
     hooks: &Hooks,
@@ -135,6 +141,15 @@ pub fn sync(
     now: Timestamp,
 ) -> SyncReport {
     let mut report = SyncReport::default();
+    let _lock = match take_lock(&lock_file(paths)) {
+        Ok(lock) => lock,
+        Err(why) => {
+            report
+                .failed
+                .push((lock_file(paths).display().to_string(), why));
+            return report;
+        }
+    };
     let wanted: BTreeMap<String, (HookId, Vec<u8>)> = hooks
         .hooks
         .iter()
@@ -168,6 +183,9 @@ pub fn sync(
         return report;
     }
 
+    for stray in leftovers(agents) {
+        let _ = std::fs::remove_file(stray);
+    }
     for (label, plist) in existing(agents) {
         if wanted.contains_key(&label) || kept.contains(&label) {
             continue;
@@ -190,6 +208,43 @@ pub fn sync(
         }
     }
     report
+}
+
+/// Where a sync's lock lives under the state folder.
+pub fn lock_file(paths: &Paths) -> PathBuf {
+    paths.state.join("launchd.lock")
+}
+
+/// Held until the returned file drops. The lock is the kernel's, so a killed sync frees it.
+fn take_lock(path: &Path) -> Result<File, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    file.lock()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(file)
+}
+
+/// Temp files that a killed `write_atomic` left beside this bundle's hook plists.
+fn leftovers(agents: &Agents) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(agents.dir) else {
+        return Vec::new();
+    };
+    let prefix = format!(".{}.hook.", agents.bundle_id);
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with(&prefix) && name.ends_with(".tmp")
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// The plists in the agents folder that belong to this bundle's hooks.
@@ -215,7 +270,7 @@ fn remove(launchd: Option<&dyn Launchctl>, label: &str, plist: &Path) -> Result<
         launchd.bootout(label)?;
     }
     match std::fs::remove_file(plist) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
             Err(format!("{}: {error}", plist.display()))
         }
         _ => Ok(()),
