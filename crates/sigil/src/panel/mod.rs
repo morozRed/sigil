@@ -158,10 +158,17 @@ impl Setup {
 fn on_hotkey(s: &mut Host, tx: &mut Tx) {
     let at = Instant::now();
     let effects = s.panel.on_hotkey();
-    if effects.contains(&Effect::Show) {
+    let summoning = effects.contains(&Effect::Show);
+    if summoning {
         s.perf.summoned(at);
     }
     s.run(effects, tx);
+    if summoning {
+        // A summon resets the opening to the field row, while the window is still as tall as the
+        // rows it showed last. Rune's launcher refresh animates a height change after order-in,
+        // so without this the window collapses over about 300 ms, a resize on every frame.
+        tx.instant();
+    }
 }
 
 fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {

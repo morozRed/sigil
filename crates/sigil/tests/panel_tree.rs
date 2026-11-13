@@ -459,3 +459,48 @@ fn a_scripted_opening_starts_with_the_star_alone_and_its_window_follows_the_plat
         }
     }
 }
+
+/// Esc and a second summon leave the opening at its first pose, a field row tall, over a window
+/// that was last as tall as the rows under the field. The window drops to the field row at once.
+/// On Rune's layout spring it collapsed over the next 300 ms, a resize on every frame under the
+/// order-in.
+#[test]
+fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
+    let dir = scratch("panel-tree-resummon");
+    let home = dir.join("home");
+    seed_today(&home, 6);
+    let script = dir.join("resummon.json");
+    let chord = serde_json::json!({"t": 2.5, "type": "shortcut", "chord": "cmd+shift+space"});
+    let mark = |name: &str, after: f64| serde_json::json!({"t": 2.5 + after, "type": "mark", "name": name});
+    fs::write(
+        &script,
+        serde_json::json!({
+            "displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+            "events": [
+                {"t": 0.1, "type": "shortcut", "chord": "cmd+shift+space"},
+                {"t": 0.6, "type": "type", "text": "abc", "every": 0.0},
+                {"t": 1.6, "type": "key", "name": "Escape"},
+                chord,
+                mark("summoned", 0.0),
+                mark("first", 0.009),
+                mark("later", 0.067),
+            ],
+        })
+        .to_string(),
+    )
+    .expect("script");
+    let height = |name: &str| {
+        let out = dir.join(format!("{name}.json"));
+        tree(&script, &home, name, &out)["viewport"][1]
+            .as_f64()
+            .expect("viewport height")
+    };
+    assert_eq!(
+        height("summoned"),
+        414.0,
+        "the hidden window kept the rows' height"
+    );
+    for name in ["first", "later"] {
+        assert_eq!(height(name), 48.0, "{name}: the window is a field row tall");
+    }
+}
