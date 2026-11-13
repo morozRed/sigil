@@ -19,7 +19,7 @@ fn host(home: &std::path::Path) -> Host {
     paths.ensure().expect("home");
     let origin = std::time::Instant::now();
     Host {
-        panel: Panel::new(origin, None, HintState),
+        panel: Panel::new(origin, None, HintState::default()),
         me: app.handle(),
         store: StoreHandle::spawn(Store::new(paths), |_| {}).expect("writer"),
         perf: Default::default(),

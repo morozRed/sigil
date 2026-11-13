@@ -4,7 +4,7 @@ use super::*;
 
 fn panel() -> (Panel, Instant) {
     let now = Instant::now();
-    (Panel::new(now, None, HintState), now)
+    (Panel::new(now, None, HintState::default()), now)
 }
 
 fn type_text(p: &mut Panel, now: Instant, text: &str) -> Vec<Effect> {
@@ -183,6 +183,35 @@ fn context_is_captured_before_show() {
     let sent = p.on_submit(now);
     assert_eq!(commits(&sent)[0].context, Some(context("TextEdit")));
     assert_eq!(p.draft.context, Some(context("TextEdit")));
+}
+
+#[test]
+fn resummon_records_the_app_in_front_at_the_last_summon() {
+    let (mut p, now) = panel();
+    p.on_hotkey();
+    p.on_summon(now, Some(context("TextEdit")));
+    p.on_focus(true);
+    type_text(&mut p, now, "half a thought");
+    p.on_dismiss();
+    p.on_hotkey();
+    p.on_summon(now, Some(context("Finder")));
+    p.on_focus(true);
+    let sent = p.on_submit(now);
+    assert_eq!(commits(&sent)[0].text, "half a thought");
+    assert_eq!(commits(&sent)[0].context, Some(context("Finder")));
+}
+
+#[test]
+fn a_recovered_draft_keeps_its_saved_context_until_the_next_summon() {
+    let now = Instant::now();
+    let mut saved = Draft::new("left over");
+    saved.context = Some(context("TextEdit"));
+    let mut p = Panel::new(now, Some(saved), HintState::default());
+    assert_eq!(p.draft.context, Some(context("TextEdit")));
+    p.on_hotkey();
+    p.on_summon(now, Some(context("Finder")));
+    assert_eq!(p.draft.context, Some(context("Finder")));
+    assert_eq!(p.draft.text, "left over");
 }
 
 #[test]

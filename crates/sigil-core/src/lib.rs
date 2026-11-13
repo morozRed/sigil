@@ -5,6 +5,7 @@ mod error;
 #[cfg(test)]
 mod fault;
 pub mod frontmatter;
+pub mod hint;
 pub mod note;
 pub mod paths;
 pub mod store;

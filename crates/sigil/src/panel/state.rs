@@ -78,10 +78,9 @@ impl Panel {
     }
 
     /// The context was captured before the panel shows, so it names the app the user came from.
+    /// A note records the app in front at the last summon, even when the draft already has text.
     pub fn on_summon(&mut self, now: Instant, context: Option<CaptureContext>) {
-        if self.draft.text.is_empty() {
-            self.draft.context.clone_from(&context);
-        }
+        self.draft.context.clone_from(&context);
         self.context = context;
         self.opening = opening::start(now);
         self.toast = None;
@@ -149,6 +148,7 @@ impl Panel {
             committed.text.clone_from(&self.edit.text);
             committed.revision += 1;
         }
+        hint::stamp(&self.hint, &mut committed);
         self.edit.clear();
         hint::update(&mut self.hint, "");
         self.toast = Some(Toast::saved(now));

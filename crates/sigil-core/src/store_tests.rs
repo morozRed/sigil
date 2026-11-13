@@ -8,7 +8,7 @@ use ulid::Ulid;
 
 use super::*;
 use crate::config::Config;
-use crate::note::Source;
+use crate::note::{Intent, Source};
 use crate::writer::{Commit, StoreHandle, Written};
 
 const KILL_HOME: &str = "SIGIL_TEST_KILL_HOME";
@@ -219,6 +219,8 @@ fn a_draft_committed_days_after_it_started_is_stamped_at_commit() {
         revision: 0,
         text: "typed over two days".into(),
         context: None,
+        intent: None,
+        tags: Vec::new(),
     };
     handle.save_draft(draft.clone());
     handle.flush();
@@ -283,6 +285,62 @@ fn a_failed_draft_commit_lands_once_at_the_next_launch() {
         .expect("a retry after the launch");
     assert_eq!(&again, path);
     assert_eq!(markdown_files(&inbox).len(), 1);
+}
+
+fn hinted(text: &str) -> Draft {
+    let mut draft = Draft::new(text);
+    draft.intent = Some(Intent::Todo);
+    draft.tags = vec!["perf".parse().expect("a tag")];
+    draft
+}
+
+fn frontmatter_of(store: &Store, path: &Path) -> Note {
+    match store.read(path).expect("reads").1 {
+        Parsed::Note(note) => *note,
+        other => panic!("{} is not a schema 1 note: {other:?}", path.display()),
+    }
+}
+
+#[test]
+fn a_committed_draft_writes_its_intent_and_tags() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let (_, path) = store
+        .commit_draft(&hinted("want to benchmark virtual_rows tomorrow"))
+        .expect("commit");
+    let note = frontmatter_of(&store, &path);
+    assert_eq!(note.intent, Some(Intent::Todo));
+    assert_eq!(note.tags, hinted("").tags);
+    let plain = store.commit_draft(&Draft::new("plain")).expect("commit").1;
+    let plain = frontmatter_of(&store, &plain);
+    assert_eq!((plain.intent, plain.tags), (None, Vec::new()));
+}
+
+#[test]
+fn a_commit_recovered_after_a_failure_keeps_the_intent_and_tags() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let inbox = store.paths().inbox();
+    std::fs::create_dir_all(&inbox).expect("inbox");
+    let typed = hinted("typed, then committed");
+    store.save_draft(&typed).expect("draft");
+
+    std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let result = store.commit_draft(&typed);
+    std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+    result.expect_err("a read-only inbox");
+    assert_eq!(
+        store.load_draft().expect("loads"),
+        None,
+        "the launch commits it"
+    );
+
+    let [path] = &markdown_files(&inbox)[..] else {
+        panic!("one note, not {:?}", markdown_files(&inbox));
+    };
+    let note = frontmatter_of(&store, path);
+    assert_eq!(note.intent, typed.intent);
+    assert_eq!(note.tags, typed.tags);
 }
 
 #[test]
