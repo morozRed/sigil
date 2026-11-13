@@ -15,18 +15,6 @@ pub struct Cli {
     pub command: Command,
 }
 
-impl Cli {
-    /// LaunchServices starts a bundle with no arguments (a `sigil://` link, Spotlight, a
-    /// notification click), and that is the panel.
-    pub fn parse_env() -> Cli {
-        let mut args: Vec<_> = std::env::args_os().collect();
-        if args.len() == 1 {
-            args.push("panel".into());
-        }
-        Cli::parse_from(args)
-    }
-}
-
 macro_rules! commands {
     ($($variant:ident $(in $module:ident)?),* $(,)?) => {
         $($(mod $module;)?)*
