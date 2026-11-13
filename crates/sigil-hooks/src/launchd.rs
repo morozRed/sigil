@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use plist::{Dictionary, Value};
+use sigil_core::writer::create_dir_durable;
 use sigil_core::{HookId, Paths};
 
 use crate::catchup::{arm, disarm};
@@ -50,14 +51,14 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 pub fn label(bundle_id: &str, home: Option<&OsStr>, hook: &HookId) -> String {
     match home {
         None => format!("{bundle_id}.hook.{hook}"),
-        Some(home) => format!("{bundle_id}.hook.{}.{hook}", home_hash(home)),
+        Some(home) => format!("{bundle_id}.hook.{}.{hook}", path_hash(home)),
     }
 }
 
 /// FNV-1a over the absolute home, which stays the same from one build to the next.
-fn home_hash(home: &OsStr) -> String {
-    let home = std::path::absolute(home).unwrap_or_else(|_| home.into());
-    let hash = home
+fn path_hash(path: &OsStr) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let hash = path
         .as_os_str()
         .as_bytes()
         .iter()
@@ -89,7 +90,7 @@ fn hook_of(agents: &Agents, label: &str) -> Option<HookId> {
         .strip_prefix(".hook.")?;
     let rest = match agents.sigil_home {
         None => rest,
-        Some(home) => rest.strip_prefix(&format!("{}.", home_hash(home)))?,
+        Some(home) => rest.strip_prefix(&format!("{}.", path_hash(home)))?,
     };
     rest.parse().ok()
 }
@@ -262,14 +263,40 @@ fn sync_within(
         return report;
     }
 
-    for stray in leftovers(paths, agents) {
+    let pending_dir = pending_dir(paths, agents);
+    for stray in leftovers(paths, agents, &pending_dir) {
         let _ = std::fs::remove_file(stray);
     }
-    for (label, plist) in existing(agents) {
+    let pending = if launchd.is_some() {
+        match pending_jobs(&pending_dir, agents) {
+            Ok(pending) => pending,
+            Err(why) => {
+                report.failed.push((pending_dir.display().to_string(), why));
+                return report;
+            }
+        }
+    } else {
+        BTreeSet::new()
+    };
+    let mut installed: BTreeMap<_, _> = existing(agents)
+        .into_iter()
+        .map(|(label, path)| (label, Some(path)))
+        .collect();
+    for label in &pending {
+        installed.entry(label.clone()).or_insert(None);
+    }
+    for (label, plist) in installed {
         if wanted.contains_key(&label) || kept.contains(&label) {
             continue;
         }
-        match remove(launchd, &label, &plist) {
+        let result = if launchd.is_none() {
+            mark_pending(&pending_dir, &label)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| remove(launchd, &label, plist.as_deref()))
+        .and_then(|()| clear_pending(&pending_dir, &label, pending.contains(&label)));
+        match result {
             Ok(()) => {
                 if let Some(id) = hook_of(agents, &label) {
                     disarm(paths, &id);
@@ -279,8 +306,18 @@ fn sync_within(
             Err(why) => report.failed.push((label, why)),
         }
     }
-    for (label, (id, bytes)) in &wanted {
-        match install(paths, agents, launchd, label, id, bytes, now) {
+    for (label, job) in &wanted {
+        let needs_reload = pending.contains(label);
+        let change = match launchd {
+            Some(control) => JobChange::Live {
+                control,
+                needs_reload,
+            },
+            None => JobChange::PlistOnly,
+        };
+        let result = install(paths, agents, label, job, now, change)
+            .and_then(|result| clear_pending(&pending_dir, label, needs_reload).map(|()| result));
+        match result {
             Ok((changed, unarmed)) => {
                 match changed {
                     true => report.written.push(label.clone()),
@@ -377,12 +414,13 @@ pub(crate) fn write_small(temp: &Path, path: &Path, bytes: &[u8], place: Place) 
 /// Temp files that a killed [`write_small`], or the `write_atomic` an earlier build used, left
 /// beside this bundle's hook plists or in the state folder's `launchd` folder. A temp whose
 /// pid is alive belongs to a sync that is writing it now, so it stays.
-fn leftovers(paths: &Paths, agents: &Agents) -> Vec<PathBuf> {
+fn leftovers(paths: &Paths, agents: &Agents, pending_dir: &Path) -> Vec<PathBuf> {
     let prefix = format!(".{}.hook.", agents.bundle_id);
     let mut found = strays(agents.dir, |name| name.starts_with(&prefix));
     found.extend(strays(&paths.state.join("launchd"), |name| {
         name.contains(".armed.")
     }));
+    found.extend(strays(pending_dir, |name| name.starts_with(".pending.")));
     found
 }
 
@@ -429,10 +467,74 @@ fn existing(agents: &Agents) -> Vec<(String, PathBuf)> {
     found
 }
 
-fn remove(launchd: Option<&dyn Launchctl>, label: &str, plist: &Path) -> Result<(), String> {
+fn pending_dir(paths: &Paths, agents: &Agents) -> PathBuf {
+    let dir = agents
+        .dir
+        .canonicalize()
+        .unwrap_or_else(|_| agents.dir.to_path_buf());
+    paths
+        .state
+        .join("launchd-pending")
+        .join(path_hash(dir.as_os_str()))
+}
+
+fn pending_jobs(dir: &Path, agents: &Agents) -> Result<BTreeSet<String>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut jobs = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if let Ok(label) = entry.file_name().into_string()
+            && hook_of(agents, &label).is_some()
+            && entry
+                .file_type()
+                .map_err(|error| error.to_string())?
+                .is_file()
+        {
+            jobs.insert(label);
+        }
+    }
+    Ok(jobs)
+}
+
+/// Record a no-load change before touching its plist. The label stays discoverable if the
+/// plist is deleted, and the next live sync can reconcile jobs already loaded by launchd.
+fn mark_pending(dir: &Path, label: &str) -> Result<(), String> {
+    create_dir_durable(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let path = dir.join(label);
+    write_small(&dir.join(".pending"), &path, b"", Place::CreateNew)
+        .or_else(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn clear_pending(dir: &Path, label: &str, pending: bool) -> Result<(), String> {
+    if !pending {
+        return Ok(());
+    }
+    let path = dir.join(label);
+    std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn remove(
+    launchd: Option<&dyn Launchctl>,
+    label: &str,
+    plist: Option<&Path>,
+) -> Result<(), String> {
     if let Some(launchd) = launchd.filter(|launchd| launchd.loaded(label)) {
         launchd.bootout(label)?;
     }
+    let Some(plist) = plist else {
+        return Ok(());
+    };
     match std::fs::remove_file(plist) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             Err(format!("{}: {error}", plist.display()))
@@ -447,12 +549,12 @@ fn remove(launchd: Option<&dyn Launchctl>, label: &str, plist: &Path) -> Result<
 fn install(
     paths: &Paths,
     agents: &Agents,
-    launchd: Option<&dyn Launchctl>,
     label: &str,
-    id: &HookId,
-    bytes: &[u8],
+    job: &(HookId, Vec<u8>),
     now: Timestamp,
+    change: JobChange<'_>,
 ) -> Result<(bool, Option<String>), String> {
+    let (id, bytes) = job;
     let file = format!("{label}.plist");
     if file.len() > NAME_MAX {
         return Err(format!(
@@ -462,9 +564,26 @@ fn install(
     }
     let path = agents.dir.join(file);
     let changed = regular_file::read(&path).ok().as_deref() != Some(bytes);
+    let bootstrap = match change {
+        JobChange::Live {
+            control,
+            needs_reload,
+        } => {
+            let loaded = control.loaded(label);
+            let reload = loaded && (changed || needs_reload);
+            if reload {
+                control.bootout(label)?;
+            }
+            (!loaded || reload).then_some(control)
+        }
+        JobChange::PlistOnly => None,
+    };
     if changed {
         std::fs::create_dir_all(agents.dir)
             .map_err(|error| format!("{}: {error}", agents.dir.display()))?;
+        if matches!(change, JobChange::PlistOnly) {
+            mark_pending(&pending_dir(paths, agents), label)?;
+        }
         let temp = agents.dir.join(format!(".{}.hook", agents.bundle_id));
         write_small(&temp, &path, bytes, Place::Replace)
             .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -472,17 +591,19 @@ fn install(
     let unarmed = arm(paths, id, now).err().map(|error| {
         format!("its arming time was not recorded, so every due slot stays owed: {error}")
     });
-    if let Some(launchd) = launchd {
-        let mut loaded = launchd.loaded(label);
-        if loaded && changed {
-            launchd.bootout(label)?;
-            loaded = false;
-        }
-        if !loaded {
-            launchd.bootstrap(&path)?;
-        }
+    if let Some(control) = bootstrap {
+        control.bootstrap(&path)?;
     }
     Ok((changed, unarmed))
+}
+
+#[derive(Clone, Copy)]
+enum JobChange<'a> {
+    Live {
+        control: &'a dyn Launchctl,
+        needs_reload: bool,
+    },
+    PlistOnly,
 }
 
 #[cfg(test)]
