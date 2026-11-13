@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 use sigil_acp::{
-    Activity, Ask, Attached, Event, Finished, Launch, Outcome, StopReason, Transcript, Verdict,
+    Activity, Ask, Attached, Event, Finished, Launch, MAX_CONCURRENT_READS, Outcome, ReadGauge,
+    StopReason, Transcript, Verdict,
 };
 use sigil_core::config::PermissionPolicy;
 use sigil_core::{Config, Note, NoteKind, Parsed, Paths, Source, Store};
@@ -246,6 +247,55 @@ fn an_existing_loose_log_is_tightened_and_appended_to() {
     let logged = std::fs::read_to_string(&log).unwrap();
     assert!(logged.starts_with("an older run\n== "), "{logged}");
     assert!(logged.contains("crashing after 0 updates"), "{logged}");
+}
+
+#[test]
+fn a_log_the_user_cannot_chmod_does_not_stop_the_agent() {
+    // Root may chmod anything, so this log would not fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = home();
+    let log = sigil_acp::agent_log(&home.paths, &"fake".parse().unwrap());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &log).unwrap();
+
+    let (finished, _) = ask(&home, &fake(&[]), None);
+
+    assert_eq!(finished.session.reply, "pong");
+}
+
+#[test]
+fn a_burst_of_agent_reads_runs_at_most_the_cap_at_once_and_all_get_answers() {
+    const BURST: usize = 24;
+    let home = home();
+    let seed = home.cwd.join("seed.txt");
+    let gauge = Arc::new(ReadGauge::holding(Duration::from_millis(60)));
+    let launch = fake(&[
+        "--read",
+        seed.to_str().unwrap(),
+        "--read-burst",
+        &BURST.to_string(),
+    ]);
+    let question = question(&home).read_gauge(gauge.clone());
+
+    let (finished, _) = run(&home, &launch, question, Stop::Never);
+
+    assert!(
+        finished
+            .session
+            .reply
+            .contains(&format!("burst of {BURST}: {BURST} read, 0 denied")),
+        "{}",
+        finished.session.reply
+    );
+    assert_eq!(finished.session.activity.len(), BURST);
+    assert_eq!(
+        gauge.peak(),
+        MAX_CONCURRENT_READS,
+        "reads should fill every slot and no more"
+    );
+    assert_eq!(gauge.running(), 0);
 }
 
 #[test]

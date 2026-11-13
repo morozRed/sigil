@@ -7,6 +7,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use sigil_core::config::PermissionPolicy;
 use tokio::sync::Semaphore;
@@ -18,6 +20,48 @@ pub const READ_CAP: u64 = 4 * 1024 * 1024;
 /// in a burst costs at most `MAX_CONCURRENT_READS` x 4 MB = 16 MB of file text at a time. The
 /// rest wait for a slot with nothing allocated.
 pub const MAX_CONCURRENT_READS: usize = 4;
+
+/// Counts the reads running at once, so a test can see the cap hold. `hold` keeps each read
+/// counted a little longer, so reads that a missing cap would run together do overlap.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct ReadGauge {
+    hold: Duration,
+    running: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl ReadGauge {
+    pub fn holding(hold: Duration) -> ReadGauge {
+        ReadGauge {
+            hold,
+            ..ReadGauge::default()
+        }
+    }
+
+    pub fn running(&self) -> usize {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::SeqCst)
+    }
+
+    fn enter(&self) -> Counted<'_> {
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(self.hold);
+        Counted(self)
+    }
+}
+
+struct Counted<'a>(&'a ReadGauge);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -32,6 +76,7 @@ pub struct Policy {
     rule: PermissionPolicy,
     roots: Vec<PathBuf>,
     slots: Arc<Semaphore>,
+    gauge: Option<Arc<ReadGauge>>,
 }
 
 impl Policy {
@@ -47,26 +92,40 @@ impl Policy {
                 .filter_map(|root| root.canonicalize().ok())
                 .collect(),
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT_READS)),
+            gauge: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn gauged(mut self, gauge: Arc<ReadGauge>) -> Policy {
+        self.gauge = Some(gauge);
+        self
     }
 
     /// `read` off the runtime, with at most `MAX_CONCURRENT_READS` running across every clone of
     /// this policy.
     pub async fn read_bounded(&self, path: PathBuf) -> Result<String, String> {
-        let _slot = self
+        let slot = self
             .slots
-            .acquire()
+            .clone()
+            .acquire_owned()
             .await
             .map_err(|e| format!("the read failed: {e}"))?;
         let policy = self.clone();
-        tokio::task::spawn_blocking(move || policy.read(&path))
-            .await
-            .unwrap_or_else(|e| Err(format!("the read failed: {e}")))
+        // The slot moves into the blocking closure: dropping this future cannot stop a read
+        // already on disk, so the slot must stay taken until that read ends.
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            policy.read(&path)
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("the read failed: {e}")))
     }
 
     /// The text of a regular file inside the roots, or why it is refused. It blocks on disk
     /// I/O, so async callers run it off the runtime.
     pub fn read(&self, path: &Path) -> Result<String, String> {
+        let _counted = self.gauge.as_deref().map(ReadGauge::enter);
         if !path.is_absolute() {
             return Err("the path is not absolute".into());
         }

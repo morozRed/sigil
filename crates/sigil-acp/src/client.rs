@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use sigil_core::{AgentId, NoteId, Paths};
 
 use crate::Error;
-use crate::policy::{Policy, Verdict};
+use crate::policy::{Policy, ReadGauge, Verdict};
 use crate::profile::Launch;
 use crate::session::{Activity, AgentSession, Attached, Outcome, StopReason};
 
@@ -69,6 +69,7 @@ pub struct Ask {
     cwd: PathBuf,
     attach: Option<(Attached, String)>,
     transcript: Transcript,
+    gauge: Option<Arc<ReadGauge>>,
 }
 
 impl Ask {
@@ -87,6 +88,7 @@ impl Ask {
             cwd,
             attach: None,
             transcript: Transcript::default(),
+            gauge: None,
         })
     }
 
@@ -104,6 +106,13 @@ impl Ask {
 
     pub fn transcript(mut self, transcript: Transcript) -> Ask {
         self.transcript = transcript;
+        self
+    }
+
+    /// Counts this turn's reads as they run. For tests of the read cap.
+    #[doc(hidden)]
+    pub fn read_gauge(mut self, gauge: Arc<ReadGauge>) -> Ask {
+        self.gauge = Some(gauge);
         self
     }
 
@@ -205,8 +214,13 @@ pub fn ask(
         cwd,
         attach,
         transcript,
+        gauge,
     } = ask;
-    let policy = Arc::new(Policy::new(launch.policy, &paths.notes, &cwd));
+    let mut policy = Policy::new(launch.policy, &paths.notes, &cwd);
+    if let Some(gauge) = gauge {
+        policy = policy.gauged(gauge);
+    }
+    let policy = Arc::new(policy);
     let turn = Arc::new(Mutex::new(Turn {
         session: None,
         early: Vec::new(),
@@ -248,23 +262,31 @@ pub fn ask(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |req: ReadTextFileRequest, responder, _cx| {
-                let read = read_policy.read_bounded(req.path.clone()).await;
-                lock(&on_read).record(Activity::Read {
-                    path: req.path,
-                    verdict: match &read {
-                        Ok(_) => Verdict::Allow,
-                        Err(why) => Verdict::Deny(why.clone()),
-                    },
-                });
-                match read {
-                    Ok(text) => responder
-                        .respond(ReadTextFileResponse::new(slice(&text, req.line, req.limit))),
-                    Err(why) => responder.respond_with_error(agent_client_protocol::Error::new(
-                        -32001,
-                        format!("Sigil denied the read: {why}"),
-                    )),
-                }
+            async move |req: ReadTextFileRequest, responder, cx| {
+                // The connection runs handlers one at a time, so a read awaited here would
+                // serialize a burst and leave the read cap with nothing to bound. Each read
+                // runs as its own task and waits for a slot in `read_bounded`.
+                let (policy, turn) = (read_policy.clone(), on_read.clone());
+                cx.spawn(async move {
+                    let read = policy.read_bounded(req.path.clone()).await;
+                    lock(&turn).record(Activity::Read {
+                        path: req.path,
+                        verdict: match &read {
+                            Ok(_) => Verdict::Allow,
+                            Err(why) => Verdict::Deny(why.clone()),
+                        },
+                    });
+                    match read {
+                        Ok(text) => responder
+                            .respond(ReadTextFileResponse::new(slice(&text, req.line, req.limit))),
+                        Err(why) => {
+                            responder.respond_with_error(agent_client_protocol::Error::new(
+                                -32001,
+                                format!("Sigil denied the read: {why}"),
+                            ))
+                        }
+                    }
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -500,10 +522,13 @@ impl AgentProcess {
         launch: &Launch,
     ) -> Result<(ByteStreams<ChildStdin, ChildStdout>, Self), Error> {
         let log = agent_log(paths, &launch.agent);
-        let stderr = open_log(&log, launch).map_err(|e| Error::Agent {
+        let (stderr, warning) = open_log(&log, launch).map_err(|e| Error::Agent {
             agent: launch.agent.clone(),
             reason: format!("cannot open its log {}: {e}", log.display()),
         })?;
+        if let Some(warning) = warning {
+            eprintln!("sigil: {warning}");
+        }
         let mut command = std::process::Command::new(&launch.command);
         command.args(&launch.args).envs(&launch.env);
         // Its own process group, so `finish` also reaches what a launcher such as npx started.
@@ -554,8 +579,9 @@ impl AgentProcess {
     }
 }
 
-/// Owner-only, because an agent can print a token on its way down.
-fn open_log(log: &Path, launch: &Launch) -> std::io::Result<File> {
+/// Owner-only, because an agent can print a token on its way down. The warning says why a log
+/// that cannot be tightened is still used: a log must never stop the agent from starting.
+fn open_log(log: &Path, launch: &Launch) -> std::io::Result<(File, Option<String>)> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -565,11 +591,23 @@ fn open_log(log: &Path, launch: &Launch) -> std::io::Result<File> {
         .mode(0o600)
         .open(log)?;
     // `mode` applies only to a file this call creates, and an older run or a person may have
-    // left the log looser.
-    file.set_permissions(Permissions::from_mode(0o600))?;
+    // left the log looser. The file may also be one this user may write but not chmod.
+    let warning = file
+        .set_permissions(Permissions::from_mode(0o600))
+        .err()
+        .map(|e| {
+            format!(
+                "cannot restrict the agent log {} to its owner ({e}); appending to it anyway",
+                log.display()
+            )
+        });
     writeln!(file, "== {} {}", Timestamp::now(), launch.command.display())?;
-    Ok(file)
+    Ok((file, warning))
 }
+
+#[cfg(test)]
+#[path = "log_tests.rs"]
+mod log_tests;
 
 /// Runs `work` on a fresh single-threaded runtime. The runtime is shut down without waiting
 /// for blocking reads still in flight, so a stuck read can never hold Sigil open.

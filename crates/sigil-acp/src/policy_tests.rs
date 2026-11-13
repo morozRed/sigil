@@ -1,11 +1,12 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sigil_core::config::PermissionPolicy;
 
-use super::{MAX_CONCURRENT_READS, Policy, READ_CAP, Verdict};
+use super::{MAX_CONCURRENT_READS, Policy, READ_CAP, ReadGauge, Verdict};
 
 struct Tree {
     _dir: tempfile::TempDir,
@@ -182,15 +183,51 @@ fn a_burst_of_reads_all_get_answers_and_free_their_slots() {
         .build()
         .unwrap();
 
-    let answers = runtime.block_on(futures::future::join_all((0..32).map(|i| {
-        let path = match i % 2 {
-            0 => t.cwd.join("seed.txt"),
-            _ => t.outside.join("secret"),
-        };
-        policy.read_bounded(path)
-    })));
+    let answers = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            futures::future::join_all((0..32).map(|i| {
+                let path = match i % 2 {
+                    0 => t.cwd.join("seed.txt"),
+                    _ => t.outside.join("secret"),
+                };
+                policy.read_bounded(path)
+            })),
+        )
+        .await
+        .expect("a read slot leaked, so the burst never finished")
+    });
 
     assert_eq!(answers.iter().filter(|a| a.is_ok()).count(), 16);
     assert_eq!(answers.iter().filter(|a| a.is_err()).count(), 16);
     assert_eq!(policy.slots.available_permits(), MAX_CONCURRENT_READS);
+}
+
+#[test]
+fn a_cancelled_read_keeps_its_slot_until_the_disk_read_ends() {
+    let t = tree();
+    let gauge = Arc::new(ReadGauge::holding(Duration::from_millis(400)));
+    let policy = Policy::new(PermissionPolicy::NotesAndCwd, &t.notes, &t.cwd).gauged(gauge.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let mut read = Box::pin(policy.read_bounded(t.cwd.join("seed.txt")));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while gauge.running() == 0 {
+            assert!(Instant::now() < deadline, "the read never reached the disk");
+            let _ = tokio::time::timeout(Duration::from_millis(5), &mut read).await;
+        }
+        drop(read);
+
+        assert_eq!(policy.slots.available_permits(), MAX_CONCURRENT_READS - 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while policy.slots.available_permits() != MAX_CONCURRENT_READS {
+            assert!(Instant::now() < deadline, "the slot was never freed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(gauge.running(), 0);
+    });
 }
