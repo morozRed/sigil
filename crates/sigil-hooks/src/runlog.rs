@@ -273,13 +273,51 @@ impl RunLog {
         Ok(Some(current))
     }
 
-    /// The hook's slot records that are still `running`, oldest first. Reads every record.
-    pub fn running(&self, hook: &HookId) -> Vec<RunRecord> {
-        let mut found = self.records(hook).records;
-        found.retain(|record| {
-            record.slot.is_some() && matches!(record.outcome, RunOutcome::Running { .. })
-        });
-        found
+    /// The hook's slot records that are still `running`, oldest first.
+    pub fn running(&self, hook: &HookId) -> Result<Vec<RunRecord>> {
+        let root = self.dir(hook);
+        let active = root.join(".running");
+        let ready = active.join(".ready");
+        let ready = || {
+            ready.try_exists().map_err(|source| Error::Io {
+                path: ready.clone(),
+                source,
+            })
+        };
+        if !ready()? {
+            if !root.try_exists().map_err(|source| Error::Io {
+                path: root.clone(),
+                source,
+            })? {
+                return Ok(Vec::new());
+            }
+            let _lock = self.lock(hook)?;
+            if !ready()? {
+                create_dir_durable(&active)?;
+                for record in self
+                    .records(hook)
+                    .records
+                    .into_iter()
+                    .filter(is_running_slot)
+                {
+                    self.point_at_running(&active, &record)?;
+                }
+                write_atomic(&active.join(".ready"), b"", Mode::CreateNew)?;
+            }
+        }
+
+        let mut records: Vec<_> = std::fs::read_dir(&active)
+            .map_err(|source| Error::Io {
+                path: active.clone(),
+                source,
+            })?
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|entry| read(&root.join(entry.file_name())).ok())
+            .filter(is_running_slot)
+            .collect();
+        records.sort_by_key(|record| (record.started, record.run));
+        Ok(records)
     }
 
     /// Writes the run's end over its `running` record. A `skipped_duplicate` record gets a file
@@ -389,6 +427,11 @@ impl RunLog {
     /// that its file does not hold, and `latest` reads the log. An untrusted `.latest` is
     /// replaced by the newer of this record and the log's newest.
     fn write(&self, record: &RunRecord, _held: &File) -> Result<()> {
+        let dir = self.dir(&record.hook);
+        let active = dir.join(".running");
+        if is_running_slot(record) {
+            self.point_at_running(&active, record)?;
+        }
         if record.outcome != RunOutcome::SkippedDuplicate {
             let pointed = self.pointed(&record.hook);
             let known = pointed.clone().or_else(|| self.newest(&record.hook));
@@ -407,10 +450,23 @@ impl RunLog {
         }
         let mut json = serde_json::to_vec_pretty(record).expect("plain data");
         json.push(b'\n');
-        let path = self
-            .dir(&record.hook)
-            .join(format!("{}.json", record.key()));
-        write_atomic(&path, &json, Mode::Replace)
+        let file = format!("{}.json", record.key());
+        write_atomic(&dir.join(&file), &json, Mode::Replace)?;
+        if record.slot.is_some() && !is_running_slot(record) {
+            let _ = std::fs::remove_file(active.join(file));
+        }
+        Ok(())
+    }
+
+    /// The pointer lands before the record. A reader can ignore a dangling pointer, while
+    /// a crashed writer cannot leave an undiscoverable running slot.
+    fn point_at_running(&self, active: &Path, record: &RunRecord) -> Result<()> {
+        create_dir_durable(active)?;
+        let pointer = active.join(format!("{}.json", record.key()));
+        match write_atomic(&pointer, b"", Mode::CreateNew) {
+            Err(Error::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => Ok(()),
+            written => written,
+        }
     }
 
     /// Held until the returned file drops. The kernel releases it when the process dies.
@@ -429,6 +485,10 @@ impl RunLog {
         file.lock().map_err(|source| Error::Io { path, source })?;
         Ok(file)
     }
+}
+
+fn is_running_slot(record: &RunRecord) -> bool {
+    record.slot.is_some() && matches!(record.outcome, RunOutcome::Running { .. })
 }
 
 enum ReadError {

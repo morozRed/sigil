@@ -146,7 +146,7 @@ pub fn due(paths: &Paths, hook: &Hook, now: &Zoned) -> Result<Due> {
 /// when closing a stranded record was all it did.
 pub fn tick(paths: &Paths, hook: &Hook, now: &Zoned, notifier: &dyn Notifier) -> Result<Ticked> {
     let mut closed = Vec::new();
-    for record in RunLog::new(paths).running(&hook.id) {
+    for record in RunLog::new(paths).running(&hook.id)? {
         if stranded(hook, &record, now) {
             closed.extend(close(paths, hook, record, now, notifier)?);
         }
