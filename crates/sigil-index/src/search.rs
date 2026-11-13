@@ -70,7 +70,9 @@ impl Index {
         );
         let mut params = vec![Value::Text(expression)];
         tag_filter(&query.tags, &mut sql, &mut params);
-        sql.push_str(" ORDER BY bm25(notes_fts), n.created DESC, n.path LIMIT ?");
+        sql.push_str(
+            " ORDER BY bm25(notes_fts), n.created DESC, substr(n.id, 1, 10) DESC, n.path LIMIT ?",
+        );
         params.push(Value::Integer(query.limit as i64));
         self.hits(&sql, params)
     }
@@ -105,7 +107,7 @@ impl Index {
         let start = start.map_or(i64::MIN, |t| t.as_millisecond());
         let mut params = vec![Value::Integer(start)];
         tag_filter(tags, &mut sql, &mut params);
-        sql.push_str(" ORDER BY n.created DESC, n.path LIMIT ?");
+        sql.push_str(" ORDER BY n.created DESC, substr(n.id, 1, 10) DESC, n.path LIMIT ?");
         params.push(Value::Integer(limit.map_or(-1, |l| l as i64)));
         self.hits(&sql, params)
     }

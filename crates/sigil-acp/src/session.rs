@@ -151,7 +151,6 @@ impl AgentSession {
         let mut put = |key: &str, value: String| {
             extra.insert(Value::from(key), Value::from(value));
         };
-        put("cwd", self.cwd.display().to_string());
         if let Some(ended) = self.ended {
             put("ended", ended.to_string());
         }
@@ -169,6 +168,7 @@ impl AgentSession {
             put("attached", id.to_string());
         }
         note.extra = extra;
+        note.set_agent_location(&self.cwd, None);
         note
     }
 
@@ -198,12 +198,14 @@ impl AgentSession {
         create_dirs_synced(root, &dir)?;
         let text = frontmatter::render(&self.note());
         let mut path = dir.join(format!("{}.md", self.session));
-        if let Err(sigil_core::Error::Io { source, .. }) =
-            write_atomic(&path, text.as_bytes(), Mode::CreateNew)
-            && source.kind() == ErrorKind::AlreadyExists
-        {
-            path = dir.join(format!("{}-{}.md", self.session, self.transcript));
-            write_atomic(&path, text.as_bytes(), Mode::CreateNew)?;
+        match write_atomic(&path, text.as_bytes(), Mode::CreateNew) {
+            Err(sigil_core::Error::Io { source, .. })
+                if source.kind() == ErrorKind::AlreadyExists =>
+            {
+                path = dir.join(format!("{}-{}.md", self.session, self.transcript));
+                write_atomic(&path, text.as_bytes(), Mode::CreateNew)?;
+            }
+            written => written?,
         }
         Ok(path)
     }

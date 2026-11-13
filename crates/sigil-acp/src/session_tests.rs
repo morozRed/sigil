@@ -72,6 +72,17 @@ fn a_second_turn_with_the_same_session_id_keeps_the_first() {
 }
 
 #[test]
+fn a_transcript_write_failure_is_reported() {
+    let (_dir, store) = store();
+    let turn = session(&store);
+    let month = store.paths().notes.join("agents/2026/11");
+    std::fs::create_dir_all(month.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/dev/null", month).unwrap();
+
+    assert!(turn.write(store.paths()).is_err());
+}
+
+#[test]
 fn tool_updates_merge_into_one_entry() {
     let (_dir, store) = store();
     let mut turn = session(&store);

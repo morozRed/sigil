@@ -1,0 +1,10 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 1.00, "type": "key", "name": "4", "cmd": true},
+  {"t": 1.60, "type": "mark", "name": "hooks"},
+  {"t": 1.80, "type": "key", "name": "Down"},
+  {"t": 1.90, "type": "key", "name": "Down"},
+  {"t": 2.60, "type": "mark", "name": "picked"},
+  {"t": 2.80, "type": "mark", "name": "end"}
+]}

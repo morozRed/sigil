@@ -12,7 +12,7 @@ use sigil_core::{CaptureContext, Draft, Written};
 use super::below::TabsState;
 use super::hint::{self, HintState};
 use super::opening::{self, OpeningState};
-use super::tabs::Keyed;
+use super::tabs::{Keyed, Tab};
 use super::toast::{self, Toast};
 
 /// How long after the last keystroke the draft goes to disk. The writer needs well under 1 ms
@@ -29,15 +29,27 @@ pub enum Effect {
     SaveDraft(Draft),
     Commit(Draft),
     ClearDraft(Draft),
+    RevealRow(String),
+    RefreshAgents,
+    RefreshHooks,
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DraftSave {
+    Clean,
+    Waiting(Instant),
+    Writing,
+    Failed,
 }
 
 pub struct Panel {
     pub edit: TextEdit,
     pub draft: Draft,
-    pub autosave: Option<Instant>,
+    draft_save: DraftSave,
     pub shown: bool,
     pub keys: bool,
     pub opening: OpeningState,
@@ -56,7 +68,7 @@ impl Panel {
             edit,
             context: draft.context.clone(),
             draft,
-            autosave: None,
+            draft_save: DraftSave::Clean,
             shown: false,
             keys: false,
             opening: opening::start(now),
@@ -106,10 +118,20 @@ impl Panel {
         self.keys = false;
         self.toast = None;
         let mut effects = Vec::new();
-        if self.autosave.take().is_some() {
-            effects.push(Effect::SaveDraft(self.draft.clone()));
-        }
+        effects.extend(self.save_dirty_draft());
         effects.push(Effect::Hide);
+        effects
+    }
+
+    /// `sigil://quit`. The draft is handed over before `Quit`, because the process ends without
+    /// waiting for the autosave timer.
+    pub fn on_quit(&mut self) -> Vec<Effect> {
+        let mut effects = if self.shown {
+            self.on_dismiss()
+        } else {
+            self.save_dirty_draft().into_iter().collect()
+        };
+        effects.push(Effect::Quit);
         effects
     }
 
@@ -120,24 +142,29 @@ impl Panel {
         self.draft.text.clone_from(&self.edit.text);
         hint::update(&mut self.hint, &self.edit.text);
         if self.edit.text.trim().is_empty() {
-            self.autosave = None;
+            self.draft_save = DraftSave::Clean;
             let fresh = self.fresh_draft();
             let ended = mem::replace(&mut self.draft, fresh);
             return vec![Effect::ClearDraft(ended)];
         }
-        self.autosave = Some(now + AUTOSAVE_DELAY);
+        self.draft_save = DraftSave::Waiting(now + AUTOSAVE_DELAY);
         vec![Effect::Wake(AUTOSAVE_DELAY)]
     }
 
     pub fn on_autosave_due(&mut self, now: Instant) -> Vec<Effect> {
-        match self.autosave {
-            Some(due) if due <= now => {
-                self.autosave = None;
-                vec![Effect::SaveDraft(self.draft.clone())]
-            }
-            Some(due) => vec![Effect::Wake(due - now)],
-            None => Vec::new(),
+        match self.draft_save {
+            DraftSave::Waiting(due) if due <= now => self.save_dirty_draft().into_iter().collect(),
+            DraftSave::Waiting(due) => vec![Effect::Wake(due - now)],
+            _ => Vec::new(),
         }
+    }
+
+    fn save_dirty_draft(&mut self) -> Option<Effect> {
+        if self.draft_save == DraftSave::Clean {
+            return None;
+        }
+        self.draft_save = DraftSave::Writing;
+        Some(Effect::SaveDraft(self.draft.clone()))
     }
 
     /// Enter commits the line, clears the field and leaves the panel shown with keys, so the
@@ -146,7 +173,7 @@ impl Panel {
         if self.edit.text.trim().is_empty() {
             return Vec::new();
         }
-        self.autosave = None;
+        self.draft_save = DraftSave::Clean;
         let fresh = self.fresh_draft();
         let mut committed = mem::replace(&mut self.draft, fresh);
         if committed.text != self.edit.text {
@@ -164,11 +191,23 @@ impl Panel {
     /// field. Enter on a field with nothing typed opens the picked note, so Enter either saves
     /// or opens and never both.
     pub fn on_field_key(&mut self, event: &KeyEvent) -> Option<Vec<Effect>> {
-        let empty = self.edit.text.trim().is_empty();
-        match self.tabs.on_key(event, empty) {
+        self.on_tab_key(event, self.edit.text.trim().is_empty())
+    }
+
+    pub fn on_tab_key(&mut self, event: &KeyEvent, field_empty: bool) -> Option<Vec<Effect>> {
+        match self.tabs.on_key(event, field_empty) {
             Keyed::Ignored => None,
             Keyed::Taken => Some(Vec::new()),
+            Keyed::RefreshHooks => Some(vec![Effect::RefreshHooks]),
+            Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
             Keyed::Open(path) => Some(vec![Effect::Open(path)]),
+        }
+    }
+
+    pub fn select_tab(&mut self, tab: Tab) -> Option<Effect> {
+        match self.tabs.select(tab) {
+            Keyed::RefreshHooks => Some(Effect::RefreshHooks),
+            _ => None,
         }
     }
 
@@ -178,15 +217,18 @@ impl Panel {
         wait.map(Effect::Wake).into_iter().collect()
     }
 
-    /// Lands what the tabs were waiting for, an index answer or the ⌘ hold, and says whether the
-    /// view changed.
+    /// Lands what the tabs were waiting for, an index answer, the live sessions or the ⌘ hold,
+    /// and says whether the view changed. While the Agents tab shows it also asks for the next
+    /// reread.
     pub fn on_tabs_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
-        let landed = self.tabs.take_today();
+        let landed = self.tabs.take_landed();
         let (revealed, wait) = self.tabs.on_due(now);
-        (
-            landed || revealed,
-            wait.map(Effect::Wake).into_iter().collect(),
-        )
+        let watching = self.shown && self.tabs.tab == Tab::Agents;
+        let mut effects: Vec<_> = wait.into_iter().map(Effect::Wake).collect();
+        if let Some(refresh) = self.tabs.agents.refresh_due(now, watching) {
+            effects.extend([Effect::RefreshAgents, Effect::Wake(refresh)]);
+        }
+        (landed || revealed, effects)
     }
 
     pub fn on_toast_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
@@ -203,21 +245,37 @@ impl Panel {
     /// A commit that failed puts its text back, but only into an empty field, so it never
     /// replaces the next line. The draft keeps its id, so a retry reuses the note id its pending
     /// record chose.
-    pub fn on_written(&mut self, written: Written) {
-        let Written::CommitFailed { commit, .. } = written else {
-            return;
+    pub fn on_written(&mut self, written: Written) -> Option<Effect> {
+        let failed = match written {
+            Written::Draft { id, revision, .. } if self.is_current_save(id, revision) => {
+                self.draft_save = DraftSave::Clean;
+                return None;
+            }
+            Written::DraftFailed { id, revision, .. } if self.is_current_save(id, revision) => {
+                self.draft_save = DraftSave::Failed;
+                return None;
+            }
+            Written::CommitFailed { commit, .. } => {
+                self.toast = None;
+                match *commit {
+                    Commit::Draft(failed) if self.edit.text.is_empty() => failed,
+                    _ => return None,
+                }
+            }
+            _ => return None,
         };
-        self.toast = None;
-        let Commit::Draft(failed) = *commit else {
-            return;
-        };
-        if !self.edit.text.is_empty() {
-            return;
-        }
         self.edit.replace_text(failed.text.clone());
         self.edit.set_caret(self.edit.text.len());
         hint::update(&mut self.hint, &self.edit.text);
         self.draft = failed;
+        self.draft_save = DraftSave::Failed;
+        self.save_dirty_draft()
+    }
+
+    fn is_current_save(&self, id: sigil_core::NoteId, revision: u64) -> bool {
+        matches!(self.draft_save, DraftSave::Writing | DraftSave::Failed)
+            && self.draft.id == id
+            && self.draft.revision == revision
     }
 
     fn fresh_draft(&self) -> Draft {

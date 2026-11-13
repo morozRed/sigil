@@ -17,7 +17,7 @@ mod view;
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use rune::{
@@ -28,6 +28,8 @@ use sigil_core::config::Config;
 use sigil_core::paths::home_dir;
 use sigil_core::{Paths, Store, StoreHandle, Written};
 
+use crate::app;
+use crate::app::url::{self, Url};
 use hint::HintState;
 use perf::Perf;
 use sigil::ui::tokens::{CORNER, FIELD_ROW, WIDTH};
@@ -56,13 +58,13 @@ impl Host {
         self.at(tx.clock())
     }
 
-    fn run(&mut self, effects: Vec<Effect>, tx: &mut Tx) {
+    fn run(&mut self, effects: impl IntoIterator<Item = Effect>, tx: &mut Tx) {
         for effect in effects {
             match effect {
                 Effect::Capture => {
                     let (now, context) = (self.now(tx), context::capture());
                     self.panel.on_summon(now, context);
-                    self.panel.tabs.today.request();
+                    self.panel.tabs.refresh();
                     if self.panel.opening.expects_frame() {
                         self.arrival.expect();
                     }
@@ -82,27 +84,35 @@ impl Host {
                 Effect::SaveDraft(draft) => self.store.save_draft(draft),
                 Effect::Commit(draft) => self.store.commit(draft),
                 Effect::ClearDraft(draft) => self.store.clear_draft(draft),
+                Effect::RevealRow(key) => tx.scroll_into_view_in("list", key),
+                Effect::RefreshAgents => self.panel.tabs.agents.request(),
+                Effect::RefreshHooks => self.panel.tabs.hooks.request(),
                 Effect::Wake(after) => tx.wake_after(after),
                 Effect::Open(path) => {
                     if !open_if_present(&path, open) {
                         self.panel.tabs.forget(&path);
-                        self.panel.tabs.today.request();
+                        self.panel.tabs.refresh();
                     }
                 }
+                Effect::Quit => self.me.quit(),
             }
         }
     }
 
-    fn on_written(&mut self, written: Written) {
+    fn on_written(&mut self, written: Written, tx: &mut Tx) {
         match &written {
-            Written::Draft { durable } => self.perf.draft_durable(*durable),
-            Written::DraftFailed(error) => eprintln!("sigil panel: draft not saved: {error}"),
+            Written::Draft { durable, .. } => self.perf.draft_durable(*durable),
+            Written::DraftFailed { error, .. } => {
+                eprintln!("sigil panel: draft not saved: {error}")
+            }
+            Written::ClearFailed(error) => eprintln!("sigil panel: draft not cleared: {error}"),
             Written::CommitFailed { error, .. } => {
                 eprintln!("sigil panel: note not saved: {error}")
             }
             Written::Committed { .. } => self.panel.tabs.today.request(),
         }
-        self.panel.on_written(written);
+        let effect = self.panel.on_written(written);
+        self.run(effect, tx);
     }
 }
 
@@ -138,7 +148,7 @@ impl Setup {
         });
         let writer = me.clone();
         let store = StoreHandle::spawn(store, move |written| {
-            writer.update(move |host: &mut Host, _| host.on_written(written));
+            writer.update(move |host: &mut Host, tx| host.on_written(written, tx));
         })?;
         let origin = Instant::now();
         let mut host = Host {
@@ -150,7 +160,7 @@ impl Setup {
             frame_now: origin,
             arrival,
         };
-        host.panel.tabs.today.attach(paths);
+        host.panel.tabs.attach(paths);
         Ok(host)
     }
 }
@@ -201,7 +211,7 @@ fn open_if_present(path: &Path, opener: impl FnOnce(PathBuf)) -> bool {
 /// a zombie until the panel exits, so a thread waits for it.
 fn open(path: PathBuf) {
     std::thread::spawn(move || {
-        let opened = Command::new("/usr/bin/open").arg(&path).status();
+        let opened = app::launch_services::open_file(&path);
         match opened {
             Ok(status) if status.success() => {}
             Ok(status) => eprintln!("sigil panel: open {}: {status}", path.display()),
@@ -211,10 +221,33 @@ fn open(path: PathBuf) {
 }
 
 fn attach_waker(s: &mut Host, waker: Waker) {
-    s.panel.tabs.today.set_waker(waker);
+    s.panel.tabs.set_waker(waker);
 }
 
-/// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr.
+/// A link from outside: `open sigil://summon`, a notification click, `sigil quit`.
+fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
+    let at = Instant::now();
+    match url::parse(raw) {
+        Ok(Url::Summon) if !s.panel.shown => {
+            let effects = s.panel.on_hotkey();
+            s.perf.summoned(at);
+            s.run(effects, tx);
+        }
+        Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
+        Ok(Url::Open(id)) => app::open_note(id),
+        Ok(Url::Quit) => {
+            let effects = s.panel.on_quit();
+            s.run(effects, tx);
+        }
+        Err(rejected) => eprintln!(
+            "sigil panel: ignored link {}: {rejected}",
+            url::preview(raw)
+        ),
+    }
+}
+
+/// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr and as a
+/// notification.
 fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str) {
     for error in me.take_shortcut_errors() {
         match error {
@@ -223,16 +256,21 @@ fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str)
                     .parse::<Shortcut>()
                     .ok()
                     .and_then(|chord| me.shortcut_owner(&chord));
-                eprintln!(
-                    "sigil panel: Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
+                tell(&format!(
+                    "Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
                     owner.as_deref().unwrap_or("unknown"),
-                );
+                ));
             }
-            other => eprintln!(
-                "sigil panel: {hotkey} did not register ({other}). Set `hotkey` in {config_file}."
-            ),
+            other => tell(&format!(
+                "{hotkey} did not register ({other}). Set `hotkey` in {config_file}."
+            )),
         }
     }
+}
+
+fn tell(problem: &str) {
+    eprintln!("sigil panel: {problem}");
+    app::notify::post(&app::notify::hotkey(problem));
 }
 
 /// The store assumes one writer, so a second panel on a home would write duplicate notes and
@@ -318,6 +356,7 @@ fn window(setup: Setup) -> WindowSpec<Host> {
         .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut Host, keys, _| s.panel.on_focus(keys))
         .on_modifiers(keys::on_mods)
+        .on_open_url(on_url)
         .on_ready({
             let hotkey = hotkey.clone();
             move |_| report_shortcut_errors(&ready, &hotkey, &config_file)

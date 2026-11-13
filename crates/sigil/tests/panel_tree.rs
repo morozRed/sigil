@@ -1,11 +1,109 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
 const LINE: &str = "want to benchmark virtual_rows tomorrow";
+
+#[test]
+fn escape_keeps_the_latest_draft_after_a_failed_commit() {
+    retry_draft_after_write_failure(true);
+}
+
+#[test]
+fn escape_keeps_the_latest_draft_after_a_failed_autosave() {
+    retry_draft_after_write_failure(false);
+}
+
+fn retry_draft_after_write_failure(submit: bool) {
+    let dir = scratch(if submit {
+        "retry-commit"
+    } else {
+        "retry-autosave"
+    });
+    let home = dir.join("home");
+    let state = home.join("state");
+    fs::create_dir_all(&state).expect("state folder");
+    let draft = state.join("draft.md");
+    fs::write(
+        &draft,
+        "---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nrevision: 1\n---\nprior text",
+    )
+    .expect("saved draft");
+
+    let summon = serde_json::json!({"t": 0.3, "type": "shortcut", "chord": "cmd+shift+space"});
+    let display =
+        serde_json::json!({"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true});
+    let mut events = vec![
+        summon.clone(),
+        serde_json::json!({"t": 0.5, "type": "mark", "name": "block-write"}),
+        serde_json::json!({"t": 1.0, "type": "type", "text": "X"}),
+    ];
+    if submit {
+        events.push(serde_json::json!({"t": 1.02, "type": "key", "name": "Enter"}));
+    }
+    events.extend([
+        serde_json::json!({"t": 2.0, "type": "mark", "name": "allow-write"}),
+        serde_json::json!({"t": 2.5, "type": "key", "name": "Escape"}),
+        serde_json::json!({"t": 3.0, "type": "mark", "name": "dismissed"}),
+    ]);
+    let script = dir.join("fail.json");
+    fs::write(
+        &script,
+        serde_json::json!({"displays": [display.clone()], "events": events}).to_string(),
+    )
+    .expect("failure script");
+    let mut panel = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_HOME", &home)
+        .env_remove("SIGIL_PERF")
+        .args(["panel", "--script"])
+        .arg(&script)
+        .args(["--realtime", "--tree"])
+        .arg(dir.join("dismissed.json"))
+        .args(["--at", "mark:dismissed"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("panel starts");
+    let permissions = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode));
+    for line in BufReader::new(panel.stdout.take().expect("stdout")).lines() {
+        let line = line.expect("panel output");
+        if line.starts_with("rune-mark block-write ") {
+            permissions(0o555).expect("block state writes");
+        } else if line.starts_with("rune-mark allow-write ") {
+            permissions(0o755).expect("allow state writes");
+        }
+    }
+    permissions(0o755).expect("restore state permissions");
+    let output = panel.wait_with_output().expect("panel exits");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let failure = if submit {
+        "note not saved"
+    } else {
+        "draft not saved"
+    };
+    assert!(
+        stderr.contains(failure) && stderr.contains("Permission denied"),
+        "{stderr}"
+    );
+
+    let restart = dir.join("restart.json");
+    let events = [
+        summon,
+        serde_json::json!({"t": 1.0, "type": "mark", "name": "restored"}),
+    ];
+    fs::write(
+        &restart,
+        serde_json::json!({"displays": [display], "events": events}).to_string(),
+    )
+    .expect("restart script");
+    let restored = tree(&restart, &home, "restored", &dir.join("restored.json"));
+    assert_eq!(text_of(&restored, "field").as_deref(), Some("prior textX"));
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -379,6 +477,17 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
         .map(|(at, _)| at)
         .collect();
     assert_eq!(highlighted, [1], "two Downs pick the second row");
+
+    let wrapped = at("wrapped");
+    let viewport = rect_of(&wrapped, "list");
+    let last = list_rows(&wrapped)
+        .into_iter()
+        .find(|row| row["fill"] != "#00000000")
+        .expect("a row is picked after wrapping");
+    assert!(last["path"].as_str().unwrap().ends_with("0001-note.md"));
+    let top = last["rect"][1].as_f64().unwrap();
+    let height = last["rect"][3].as_f64().unwrap();
+    assert!(top >= viewport[1] && top + height <= viewport[1] + viewport[3]);
 }
 
 #[test]
@@ -503,4 +612,98 @@ fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
     for name in ["first", "later"] {
         assert_eq!(height(name), 48.0, "{name}: the window is a field row tall");
     }
+}
+
+fn seed_agent(home: &Path, tool: &str, session: &str, state: Value, minutes_ago: i64) {
+    let now = sigil_agents::Timestamp::now().as_second();
+    let at = |secs: i64| sigil_agents::Timestamp::from_second(now - secs).expect("a time");
+    let mut live = serde_json::json!({
+        "tool": tool,
+        "session": session,
+        "cwd": "/Users/you/sources/rune",
+        "branch": "router",
+        "since": at(minutes_ago * 60),
+        "started": at(minutes_ago * 60 + 600),
+        "last_event": at(minutes_ago * 60),
+        "note": "01M78Y0QEGVXSKR6J0SGGD0001",
+    });
+    live.as_object_mut()
+        .expect("object")
+        .extend(state.as_object().expect("state").clone());
+    let dir = home.join("state/agents");
+    fs::create_dir_all(&dir).expect("folder");
+    fs::write(dir.join(format!("{tool}-{session}.json")), live.to_string()).expect("live file");
+}
+
+fn agent_lines(tree: &Value) -> Vec<(String, String, String)> {
+    list_rows(tree)
+        .iter()
+        .map(|row| {
+            let path = row["path"].as_str().expect("path");
+            let part = |n: usize| {
+                elements(tree)
+                    .iter()
+                    .find(|e| e["path"].as_str() == Some(&format!("{path}/#{n}")))
+                    .map(|e| {
+                        (
+                            e["text"].as_str().unwrap_or_default().to_owned(),
+                            e["color"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .expect("row part")
+            };
+            let (tool, _) = part(0);
+            let (text, color) = part(1);
+            (tool, text, color)
+        })
+        .collect()
+}
+
+#[test]
+fn the_agents_tab_lists_the_live_sessions_in_state_order() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/tabs.json");
+    let dir = scratch("panel-tree-agents");
+    let home = dir.join("home");
+    seed_agent(
+        &home,
+        "claude-code",
+        "docs",
+        serde_json::json!({"state": "running"}),
+        12,
+    );
+    seed_agent(
+        &home,
+        "codex",
+        "router",
+        serde_json::json!({"state": "waiting_on_you"}),
+        2,
+    );
+    seed_agent(
+        &home,
+        "claude-code",
+        "old",
+        serde_json::json!({"state": "done", "reason": "stopped"}),
+        3,
+    );
+    let shown = tree(&script, &home, "cmd3", &dir.join("cmd3.json"));
+    assert_eq!(selected(&shown), ["tab-agents"]);
+    assert_eq!(
+        text_of(&shown, "label").as_deref(),
+        Some("1 waiting on you · 1 agent running")
+    );
+    let lines = agent_lines(&shown);
+    let texts: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|(a, b, _)| (a.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("codex", "waiting on you · rune/router"),
+            ("claude", "running · rune/router · 12m"),
+            ("claude", "done · 3m ago"),
+        ]
+    );
+    let colors: Vec<&str> = lines.iter().map(|(_, _, color)| color.as_str()).collect();
+    assert_eq!(colors, ["#ff6a1fff", "#f2f2f2ff", "#5f5f5fff"]);
 }

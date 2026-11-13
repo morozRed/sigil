@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use sigil_core::AgentTool;
+use sigil_core::{AgentTool, Note, NoteId, Source, frontmatter};
 
 use super::{Outcome, ingest};
 use crate::live::tests::{home, t};
@@ -256,7 +256,10 @@ fn a_moved_note_is_updated_where_it_lives() {
     let live = written(feed("UserPromptSubmit", t(0)));
     let moved = home.paths.notes.join("projects").join("s1.md");
     std::fs::create_dir_all(moved.parent().expect("a folder")).expect("mkdir");
-    std::fs::rename(note::path(&home.paths.notes, &live), &moved).expect("the user moves it");
+    let original = note::path(&home.paths.notes, &live);
+    std::fs::rename(&original, &moved).expect("the user moves it");
+    let other = frontmatter::render(&Note::new("an unrelated note", Source::Cli));
+    std::fs::write(&original, &other).expect("a new note takes the original path");
 
     let done = written(feed("Stop", t(1)));
     assert_eq!(done.note, live.note);
@@ -269,6 +272,115 @@ fn a_moved_note_is_updated_where_it_lives() {
     let text = std::fs::read_to_string(&moved).expect("still there");
     assert!(text.contains(&format!("ended: {}", t(1))), "{text}");
     assert!(text.contains("> Fixed the race.\n"), "{text}");
+    assert_eq!(std::fs::read_to_string(original).unwrap(), other);
+}
+
+#[test]
+fn providers_and_acp_can_use_the_same_session_id() {
+    let home = home();
+    let project = tempfile::tempdir().unwrap();
+    let transcript = project.path().join("t.jsonl");
+    let feed = |tool, name, at| {
+        let input = hook(name, project.path(), &transcript);
+        written(ingest(&home.paths, tool, input.as_bytes(), t(at)).unwrap())
+    };
+    let event = crate::AgentEvent::parse(
+        AgentTool::ClaudeCode,
+        hook("UserPromptSubmit", project.path(), &transcript).as_bytes(),
+        t(0),
+    )
+    .unwrap();
+    let new = LiveSession::start(&event, None, NoteId::generate());
+    let shared = note::path(&home.paths.notes, &new);
+    std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    let acp = frontmatter::render(&Note::new(
+        "an ACP transcript",
+        Source::Agent {
+            agent: "fake".parse().unwrap(),
+            session: new.session,
+        },
+    ));
+    std::fs::write(&shared, &acp).unwrap();
+
+    let claude = feed(AgentTool::ClaudeCode, "UserPromptSubmit", 0);
+    let codex = feed(AgentTool::Codex, "UserPromptSubmit", 0);
+    assert_ne!(claude.note, codex.note);
+    std::fs::remove_dir_all(&home.paths.state).unwrap();
+    for previous in [claude, codex] {
+        let done = feed(previous.tool, "Stop", 1);
+        assert_eq!(done.note, previous.note);
+        let path = note::find_session_note(&home.paths, &done, true)
+            .unwrap()
+            .unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains(&format!("source: ingest:{}:s1", done.tool.as_str())));
+        assert!(text.contains(&format!("ended: {}", t(1))));
+    }
+    assert_eq!(std::fs::read_to_string(shared).unwrap(), acp);
+}
+
+#[test]
+fn a_live_record_with_another_providers_note_id_is_repaired() {
+    let home = home();
+    let project = tempfile::tempdir().unwrap();
+    let transcript = project.path().join("t.jsonl");
+    let feed = |tool, name, at| {
+        let input = hook(name, project.path(), &transcript);
+        written(ingest(&home.paths, tool, input.as_bytes(), t(at)).unwrap())
+    };
+    let claude = feed(AgentTool::ClaudeCode, "UserPromptSubmit", 0);
+    let path = note::path(&home.paths.notes, &claude);
+    let original = std::fs::read_to_string(&path).unwrap();
+
+    let mut codex = claude.clone();
+    codex.tool = AgentTool::Codex;
+    crate::LiveStore::new(&home.paths).put(&codex).unwrap();
+    let repaired = feed(AgentTool::Codex, "Stop", 1);
+
+    assert_ne!(repaired.note, claude.note);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    let path = note::find_session_note(&home.paths, &repaired, true)
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("source: ingest:codex:s1")
+    );
+}
+
+#[test]
+fn crlf_and_quoted_ended_keep_user_bytes_when_the_session_resumes() {
+    let home = home();
+    let project = tempfile::tempdir().unwrap();
+    let transcript = project.path().join("t.jsonl");
+    let feed = |name, at| {
+        let input = hook(name, project.path(), &transcript);
+        written(ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), t(at)).unwrap())
+    };
+    std::fs::write(&transcript, reply("first reply")).unwrap();
+    let first = feed("Stop", 0);
+    let path = note::path(&home.paths.notes, &first);
+    let initial = std::fs::read_to_string(&path).unwrap();
+    let ended = format!("ended: {}\n", t(0));
+    let user = "# Keep this comment\ncustom:\n  ended: leave this alone\n";
+    let edited =
+        initial.replace(&ended, &format!("{user}\"ended\": {}\n", t(0))) + "\nUser tail.\n";
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    std::fs::write(&path, crlf(&edited)).unwrap();
+    assert!(frontmatter::parse(&path, &crlf(&edited)).is_ok());
+    feed("UserPromptSubmit", 1);
+    let reopened = edited.replace(&format!("\"ended\": {}\n", t(0)), "");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), crlf(&reopened));
+
+    std::fs::write(&transcript, reply("new reply")).unwrap();
+    feed("Stop", 2);
+    let updated = std::fs::read_to_string(&path).unwrap();
+    let expected = reopened
+        .replacen("\n---\n", &format!("\nended: {}\n---\n", t(2)), 1)
+        .replace("> first reply\n", "> new reply\n");
+    assert_eq!(updated, crlf(&expected));
+    assert!(frontmatter::parse(&path, &updated).is_ok());
 }
 
 #[test]

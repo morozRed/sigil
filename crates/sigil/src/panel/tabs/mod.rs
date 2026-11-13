@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
 
+pub use agents::Agents;
+pub use hooks::HookList;
 pub use today::Today;
 
 /// The design's `modsTimer`.
@@ -84,6 +86,8 @@ pub enum View {
 pub enum Keyed {
     Ignored,
     Taken,
+    RefreshHooks,
+    Picked(String),
     Open(PathBuf),
 }
 
@@ -98,6 +102,8 @@ pub struct TabsState {
     /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
     hold: Option<Instant>,
     pub today: Today,
+    pub agents: Agents,
+    pub hooks: HookList,
 }
 
 impl TabsState {
@@ -108,12 +114,41 @@ impl TabsState {
         self.mods_held = false;
     }
 
-    pub fn select(&mut self, tab: Tab) {
-        if self.tab != tab {
+    pub fn select(&mut self, tab: Tab) -> Keyed {
+        let changed = self.tab != tab;
+        if changed {
             self.picked = None;
         }
         self.tab = tab;
         self.hold = None;
+        if changed && tab == Tab::Hooks {
+            Keyed::RefreshHooks
+        } else {
+            Keyed::Taken
+        }
+    }
+
+    pub fn attach(&mut self, paths: sigil_core::Paths) {
+        self.hooks.attach(paths.clone());
+        self.agents.attach(paths.clone());
+        self.today.attach(paths);
+    }
+
+    pub fn set_waker(&self, waker: rune::Waker) {
+        self.hooks.set_waker(waker.clone());
+        self.agents.set_waker(waker.clone());
+        self.today.set_waker(waker);
+    }
+
+    /// Asks for fresh data: Today's notes and the agent sessions always, because the panel opens
+    /// on them or a switch to their tab should find them ready, and the hooks only while their
+    /// tab shows. Selecting the Hooks tab asks for them itself.
+    pub fn refresh(&self) {
+        self.today.request();
+        self.agents.request();
+        if self.tab == Tab::Hooks {
+            self.hooks.request();
+        }
     }
 
     /// `field_empty` is whether nothing but whitespace is typed. Only then do Up, Down and Enter
@@ -129,16 +164,10 @@ impl TabsState {
         let plain = !(shift || cmd || alt || ctrl);
         match &event.key {
             Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
-                Some(tab) => {
-                    self.select(tab);
-                    Keyed::Taken
-                }
+                Some(tab) => self.select(tab),
                 None => Keyed::Ignored,
             },
-            Key::Tab if !(cmd || alt || ctrl) => {
-                self.select(self.tab.step(shift));
-                Keyed::Taken
-            }
+            Key::Tab if !(cmd || alt || ctrl) => self.select(self.tab.step(shift)),
             Key::Down if field_empty && plain => self.pick(false),
             Key::Up if field_empty && plain => self.pick(true),
             Key::Enter if field_empty && plain => self.opened().map_or(Keyed::Ignored, Keyed::Open),
@@ -159,32 +188,63 @@ impl TabsState {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
         };
-        self.picked = Some(self.today.rows[next].path.clone());
-        Keyed::Taken
+        let (path, key) = match self.tab {
+            Tab::Today => (&self.today.rows[next].path, &self.today.rows[next].key),
+            Tab::Agents => (&self.agents.rows[next].path, &self.agents.rows[next].key),
+            Tab::Hooks => (&self.hooks.rows[next].path, &self.hooks.rows[next].key),
+            Tab::Brief => unreachable!("the Brief tab has no rows"),
+        };
+        self.picked = Some(path.clone());
+        Keyed::Picked(key.clone())
     }
 
-    /// The Today list is the only list with rows to pick.
+    /// The tabs with a list of rows have rows to pick.
     fn rows(&self) -> usize {
         match self.tab {
             Tab::Today => self.today.rows.len(),
+            Tab::Agents => self.agents.rows.len(),
+            Tab::Hooks => self.hooks.rows.len(),
             _ => 0,
         }
     }
 
-    /// Where the pick sits in the list right now.
+    /// The file behind a row of the list that shows. A pick is kept as this path, never as a
+    /// row number, so a refresh that moves or removes rows cannot move the pick to another file.
+    fn path_at(&self, at: usize) -> Option<&Path> {
+        match self.tab {
+            Tab::Today => self.today.rows.get(at).map(|row| row.path.as_path()),
+            Tab::Agents => self.agents.rows.get(at).map(|row| row.path.as_path()),
+            Tab::Hooks => self.hooks.rows.get(at).map(|row| row.path.as_path()),
+            _ => None,
+        }
+    }
+
+    /// Where the pick sits in the list that shows right now.
     pub fn picked_row(&self) -> Option<usize> {
-        let picked = self.picked.as_ref()?;
-        self.today.rows.iter().position(|row| &row.path == picked)
+        let picked = self.picked.as_deref()?;
+        (0..self.rows()).find(|at| self.path_at(*at) == Some(picked))
+    }
+
+    /// What Enter opens for the row at `at`, which for a session note the user moved is not the
+    /// path that names the row.
+    fn target_at(&self, at: usize) -> Option<&Path> {
+        match self.tab {
+            Tab::Agents => self
+                .agents
+                .rows
+                .get(at)
+                .and_then(|row| row.target.as_deref()),
+            _ => self.path_at(at),
+        }
     }
 
     fn opened(&self) -> Option<PathBuf> {
-        let row = self.today.rows.get(self.picked_row()?)?;
-        (self.tab == Tab::Today).then(|| row.path.clone())
+        self.target_at(self.picked_row()?).map(Path::to_path_buf)
     }
 
-    /// Drops the pick when it is `path`, a note that turned out to be gone.
+    /// Drops the pick when `path` is the note it opens, a note that turned out to be gone.
     pub fn forget(&mut self, path: &Path) {
-        if self.picked.as_deref() == Some(path) {
+        if self.opened().as_deref() == Some(path) || self.picked.as_deref() == Some(path) {
             self.picked = None;
         }
     }
@@ -229,6 +289,15 @@ impl TabsState {
         (false, Some(due - now))
     }
 
+    /// Takes the newest list of agent sessions. Whether the view changed.
+    pub fn take_agents(&mut self) -> bool {
+        let landed = self.agents.take();
+        if landed {
+            self.drop_gone_pick();
+        }
+        landed
+    }
+
     /// Takes the newest Today list the index query produced. Whether the view changed.
     pub fn take_today(&mut self) -> bool {
         let landed = self.today.take();
@@ -236,6 +305,21 @@ impl TabsState {
             self.drop_gone_pick();
         }
         landed
+    }
+
+    /// Takes the newest hooks list. Whether the view changed.
+    pub fn take_hooks(&mut self) -> bool {
+        let landed = self.hooks.take();
+        if landed {
+            self.drop_gone_pick();
+        }
+        landed
+    }
+
+    /// Takes every list that landed. Whether the view changed.
+    pub fn take_landed(&mut self) -> bool {
+        let (today, agents, hooks) = (self.take_today(), self.take_agents(), self.take_hooks());
+        today || agents || hooks
     }
 }
 

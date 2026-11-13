@@ -57,14 +57,14 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 ## Batch 4 (parallel, after SG-03)
 
 - **SG-08 opening.** The design's four stages: the sigil draws itself, rolls aside, the field opens, the panel extends. Keys land in the note from the first frame, and the first key jumps the panel straight to its settled shape so you can read what you type. The full opening plays only when you do not type. Esc hides at once, with no closing roll, so your app gets keys back within 200 ms. Reduced motion shows the settled panel directly.
-- **SG-09 app bundle.** A real `Sigil Notes.app` that starts at login, opens `sigil://` links, and posts notifications.
+- **SG-09 app bundle.** Merged on 13 Nov 2026 as PR #9. A real `Sigil Notes.app` that starts at login, opens `sigil://` links, and posts notifications.
 - **SG-10 context and save hint.** Merged on 13 Nov 2026 as PR #8. Each note records the app you were in. The hint reads "↵ save as todo #perf" from a small rule table.
 - **SG-11 tabs and Today.** Merged on 13 Nov 2026 as PR #10. Today, Brief, Agents, Hooks under the field. ⌘1 to ⌘4 or Tab to switch, hold ⌘ to see the numbers. Today shows today's notes and agent events as a list. ↵ saves when the field has text and opens the picked row when it is empty (you confirm this at review).
 
 ## Batch 5 (parallel)
 
-- **SG-12 Agents tab.** Running agents and who is waiting on you, from SG-07.
-- **SG-13 Hooks tab.** Next runs and last results.
+- **SG-12 Agents tab.** Merged on 13 Nov 2026 as PR #15. Running agents and who is waiting on you, from SG-07.
+- **SG-13 Hooks tab.** Merged on 13 Nov 2026 as PR #16. Next runs and last results.
 - **SG-14 schedules.** Hooks run on time through launchd, even with the app closed. A slot missed while the Mac slept runs once on wake.
 
 ## Batch 6

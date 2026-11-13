@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+libc = "0.2.191"
+plist = "1.9"
 rune.workspace = true
 rune-kit.workspace = true
 rune-mac.workspace = true
@@ -18,3 +20,4 @@ sigil-mac = { path = "../sigil-mac" }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile = "3.27.0"

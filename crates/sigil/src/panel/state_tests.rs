@@ -97,11 +97,29 @@ fn escape_hands_a_pending_autosave_to_the_store_before_hiding() {
     let effects = p.on_dismiss();
     let saved = p.draft.clone();
     assert_eq!(effects, vec![Effect::SaveDraft(saved), Effect::Hide]);
-    assert!(p.autosave.is_none());
+    assert_eq!(p.draft_save, DraftSave::Writing);
     assert!(
         p.on_autosave_due(now + AUTOSAVE_DELAY).is_empty(),
         "the timer has nothing left to save"
     );
+}
+
+#[test]
+fn quitting_hands_a_pending_autosave_to_the_store_before_the_quit() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "typed just before the quit link");
+    let effects = p.on_quit();
+    let saved = p.draft.clone();
+    assert_eq!(
+        effects,
+        vec![Effect::SaveDraft(saved), Effect::Hide, Effect::Quit]
+    );
+}
+
+#[test]
+fn quitting_a_hidden_panel_only_quits() {
+    let (mut p, _) = panel();
+    assert_eq!(p.on_quit(), vec![Effect::Quit]);
 }
 
 #[test]
@@ -119,6 +137,11 @@ fn hiding_with_no_pending_autosave_saves_nothing_again() {
     let (mut p, now) = summoned();
     type_text(&mut p, now, "already on disk");
     p.on_autosave_due(now + AUTOSAVE_DELAY);
+    p.on_written(Written::Draft {
+        id: p.draft.id,
+        revision: p.draft.revision,
+        durable: Duration::ZERO,
+    });
     assert_eq!(p.on_dismiss(), vec![Effect::Hide]);
 }
 
@@ -229,10 +252,10 @@ fn every_edit_bumps_the_revision() {
 fn enter_cancels_the_autosave_timer_and_starts_a_new_draft() {
     let (mut p, now) = summoned();
     type_text(&mut p, now, "line");
-    assert!(p.autosave.is_some());
+    assert!(matches!(p.draft_save, DraftSave::Waiting(_)));
     let first = p.draft.id;
     let effects = p.on_submit(now);
-    assert!(p.autosave.is_none());
+    assert_eq!(p.draft_save, DraftSave::Clean);
     let late = now + AUTOSAVE_DELAY * 2;
     assert_eq!(
         p.on_autosave_due(late),
@@ -251,7 +274,7 @@ fn clearing_the_field_cancels_the_timer_and_clears_through_the_handle() {
     let first = p.draft.id;
     p.edit.clear();
     let effects = p.on_text_changed(now);
-    assert!(p.autosave.is_none());
+    assert_eq!(p.draft_save, DraftSave::Clean);
     match effects.as_slice() {
         [Effect::ClearDraft(ended)] => {
             assert_eq!(ended.id, first);
@@ -273,7 +296,7 @@ fn a_whitespace_only_field_clears_the_draft_like_an_empty_one() {
     let first = p.draft.id;
     p.edit.replace_text("  \t ");
     let effects = p.on_text_changed(now);
-    assert!(p.autosave.is_none());
+    assert_eq!(p.draft_save, DraftSave::Clean);
     match effects.as_slice() {
         [Effect::ClearDraft(ended)] => assert_eq!(ended.id, first),
         other => panic!("expected one clear, got {other:?}"),
@@ -286,7 +309,7 @@ fn a_whitespace_only_field_clears_the_draft_like_an_empty_one() {
 fn a_leading_space_is_not_autosaved_until_text_follows() {
     let (mut p, now) = summoned();
     let effects = type_text(&mut p, now, " ");
-    assert!(p.autosave.is_none());
+    assert_eq!(p.draft_save, DraftSave::Clean);
     assert!(!effects.iter().any(|e| matches!(e, Effect::SaveDraft(_))));
     type_text(&mut p, now, "a");
     assert_eq!(
@@ -311,7 +334,7 @@ fn autosave_hands_over_the_latest_text_after_the_delay() {
         [Effect::SaveDraft(d)] => assert_eq!((d.text.as_str(), d.revision), ("ab", 2)),
         other => panic!("expected one save, got {other:?}"),
     }
-    assert!(p.autosave.is_none());
+    assert_eq!(p.draft_save, DraftSave::Writing);
 }
 
 #[test]
@@ -359,7 +382,11 @@ fn a_failed_commit_refills_only_an_empty_field() {
         },
         _ => unreachable!(),
     };
-    p.on_written(written);
+    assert_eq!(
+        p.on_written(written),
+        Some(Effect::SaveDraft(p.draft.clone())),
+        "a restored submission is autosaved"
+    );
     assert_eq!(p.edit.text, "first");
     assert_eq!(
         p.draft.id, id,
@@ -372,4 +399,44 @@ fn a_failed_commit_refills_only_an_empty_field() {
     type_text(&mut p, now, "second");
     p.on_written(written);
     assert_eq!(p.edit.text, "second", "the next line is not replaced");
+}
+
+#[test]
+fn a_failed_autosave_is_retried_on_dismiss_and_quit() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "keep this draft");
+    let save = Effect::SaveDraft(p.draft.clone());
+    assert_eq!(p.on_autosave_due(now + AUTOSAVE_DELAY), vec![save.clone()]);
+
+    let failed = Written::DraftFailed {
+        id: p.draft.id,
+        revision: p.draft.revision,
+        error: Error::Config {
+            path: "x".into(),
+            reason: "disk".into(),
+        },
+    };
+    p.on_written(failed);
+    assert_eq!(p.on_dismiss(), vec![save.clone(), Effect::Hide]);
+    assert_eq!(p.on_quit(), vec![save, Effect::Quit]);
+}
+
+#[test]
+fn a_stale_autosave_cannot_clean_the_latest_revision() {
+    let (mut p, now) = summoned();
+    type_text(&mut p, now, "first");
+    p.on_autosave_due(now + AUTOSAVE_DELAY);
+    let first = p.draft.clone();
+    type_text(&mut p, now, " and latest");
+    p.on_autosave_due(now + AUTOSAVE_DELAY);
+
+    p.on_written(Written::Draft {
+        id: first.id,
+        revision: first.revision,
+        durable: Duration::ZERO,
+    });
+    assert_eq!(
+        p.on_dismiss(),
+        vec![Effect::SaveDraft(p.draft.clone()), Effect::Hide]
+    );
 }

@@ -1,12 +1,16 @@
 use std::fmt;
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 use sigil_core::{AgentId, HookId, NoteKind};
 
-use crate::schedule::Schedule;
+use crate::{regular_file, schedule::Schedule};
+
+/// The largest hook file `load` reads.
+pub(crate) const MAX_HOOK_BYTES: u64 = 1 << 20;
 
 /// One `hooks/<id>.yaml` file, parsed. The id is the file name.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,15 +140,16 @@ impl Template {
     }
 }
 
-/// A note path under the notes folder: relative, with no `..`, ending in `.md`. Variables expand
-/// to dates, times and ids, so the expanded path keeps those properties.
+/// A visible Markdown path relative to the notes folder.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct PathTemplate(Template);
 
 impl PathTemplate {
-    pub fn template(&self) -> &Template {
-        &self.0
+    pub fn expand(&self, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+        let path = self.0.expand(lookup)?;
+        note_path(&path)?;
+        Ok(path)
     }
 }
 
@@ -152,12 +157,22 @@ impl TryFrom<String> for PathTemplate {
     type Error = String;
 
     fn try_from(path: String) -> Result<PathTemplate, String> {
-        if !path.ends_with(".md") {
-            return Err(format!("note path {path:?} does not end in .md"));
-        }
-        inside(&path).map_err(|why| format!("note path {path:?} {why}"))?;
+        note_path(&path)?;
         Ok(PathTemplate(Template(path)))
     }
+}
+
+fn note_path(path: &str) -> Result<(), String> {
+    if !path.ends_with(".md") {
+        return Err(format!("note path {path:?} does not end in .md"));
+    }
+    inside(path).map_err(|why| format!("note path {path:?} {why}"))?;
+    if !sigil_core::paths::visible_markdown_path(Path::new(path)) {
+        return Err(format!(
+            "note path {path:?} contains a hidden file or folder"
+        ));
+    }
+    Ok(())
 }
 
 /// A prompt file under `prompts/`.
@@ -236,48 +251,11 @@ pub struct Hooks {
 
 impl Hooks {
     pub fn load(dir: &Path) -> Hooks {
-        let mut found = Hooks::default();
-        let entries = match std::fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return found,
-            Err(e) => {
-                found.errors.push(LoadError {
-                    path: dir.to_owned(),
-                    reason: e.to_string(),
-                });
-                return found;
-            }
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            let extension = path.extension().and_then(|e| e.to_str());
-            match extension.map(str::to_ascii_lowercase).as_deref() {
-                Some("yaml") => {}
-                Some("yml") => {
-                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                    found.errors.push(LoadError {
-                        reason: format!(
-                            "not loaded, because hooks end in .yaml; rename it to {stem}.yaml"
-                        ),
-                        path,
-                    });
-                    continue;
-                }
-                _ => continue,
-            }
-            match load(&path) {
-                Ok(hook) => found.hooks.push(hook),
-                Err(error) => found.errors.push(error),
-            }
+        let (files, errors) = load_files(dir);
+        Hooks {
+            hooks: files.into_iter().map(|(_, hook)| hook).collect(),
+            errors,
         }
-        found.hooks.sort_by(|a, b| a.id.cmp(&b.id));
-        found.errors.sort_by(|a, b| a.path.cmp(&b.path));
-        found
     }
 
     pub fn get(&self, id: &str) -> Option<&Hook> {
@@ -292,6 +270,52 @@ impl Hooks {
     }
 }
 
+pub(crate) fn load_files(dir: &Path) -> (Vec<(PathBuf, Hook)>, Vec<LoadError>) {
+    let mut files = Vec::new();
+    let mut errors = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return (files, errors),
+        Err(e) => {
+            errors.push(LoadError {
+                path: dir.to_owned(),
+                reason: e.to_string(),
+            });
+            return (files, errors);
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let extension = path.extension().and_then(|e| e.to_str());
+        match extension.map(str::to_ascii_lowercase).as_deref() {
+            Some("yaml") => {}
+            Some("yml") => {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                errors.push(LoadError {
+                    reason: format!(
+                        "not loaded, because hooks end in .yaml; rename it to {stem}.yaml"
+                    ),
+                    path,
+                });
+                continue;
+            }
+            _ => continue,
+        }
+        match load(&path) {
+            Ok(hook) => files.push((path, hook)),
+            Err(error) => errors.push(error),
+        }
+    }
+    files.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
+    errors.sort_by(|a, b| a.path.cmp(&b.path));
+    (files, errors)
+}
+
 pub fn load(path: &Path) -> Result<Hook, LoadError> {
     let error = |reason: String| LoadError {
         path: path.to_owned(),
@@ -301,8 +325,25 @@ pub fn load(path: &Path) -> Result<Hook, LoadError> {
     let id: HookId = stem
         .parse()
         .map_err(|e| error(format!("the file name {e}")))?;
-    let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    let text = read_hook_file(path).map_err(error)?;
     parse(id, &text).map_err(error)
+}
+
+fn read_hook_file(path: &Path) -> Result<String, String> {
+    let (file, meta) =
+        regular_file::open(path, File::options().read(true)).map_err(|e| e.to_string())?;
+    let too_big = || format!("not loaded, because it is larger than {MAX_HOOK_BYTES} bytes");
+    if meta.len() > MAX_HOOK_BYTES {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_HOOK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_HOOK_BYTES {
+        return Err(too_big());
+    }
+    String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".into())
 }
 
 /// Enums read as one-key maps, such as `trigger: {schedule: ...}`, not as YAML `!tags`.
