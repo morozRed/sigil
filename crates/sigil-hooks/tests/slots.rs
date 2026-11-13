@@ -154,7 +154,7 @@ fn processes_racing_for_one_slot_run_it_once() {
 }
 
 #[test]
-fn a_run_killed_while_it_holds_the_slot_is_reclaimed_by_the_next_tick() {
+fn a_run_killed_while_it_holds_the_slot_is_reported_by_the_next_tick_and_never_rerun() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths(home.path());
     let mut child = worker(
@@ -192,11 +192,15 @@ fn a_run_killed_while_it_holds_the_slot_is_reclaimed_by_the_next_tick() {
     child.wait().unwrap();
     let after = tick(&paths, &hook(), &zoned("2026-11-10T08:32:00"), &Silent).unwrap();
 
-    let Ticked::Ran(ran) = after else {
-        panic!("the dead run's slot is reclaimed, got {after:?}");
+    let Ticked::Reported(record) = after else {
+        panic!("the dead run is reported, got {after:?}");
     };
-    assert_eq!(ran.record.outcome, RunOutcome::Ok);
-    assert_eq!(ok_records(&paths), 1);
+    assert!(
+        matches!(&record.outcome, RunOutcome::Failed(why) if why.contains("died before it finished; not rerun")),
+        "{record:?}"
+    );
+    assert_eq!(ok_records(&paths), 0);
+    assert_eq!(notes(&paths), 0, "the slot did not run a second time");
     let again = tick(&paths, &hook(), &zoned("2026-11-10T08:33:00"), &Silent).unwrap();
     assert!(matches!(again, Ticked::Idle));
 }

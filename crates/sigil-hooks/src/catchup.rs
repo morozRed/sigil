@@ -4,16 +4,16 @@
 //! them run it.
 
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
 use std::time::Duration;
 
 pub use jiff::Zoned;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
-use sigil_core::{HookId, Paths, Result};
+use sigil_core::writer::create_dir_durable;
+use sigil_core::{Error, HookId, Paths, Result};
 
 use crate::hook::{Action, Hook, MissedPolicy, Trigger};
+use crate::launchd::{Place, write_small};
 use crate::runlog::{Claim, FiredBy, RunId, RunLog, RunOutcome, RunRecord, SlotKey};
 use crate::runner::{self, Ran};
 use crate::schedule::{Schedule, Slot};
@@ -56,7 +56,8 @@ pub enum Ticked {
     Skipped(RunRecord),
     /// Another process claimed the slot first. This run's `skipped_duplicate` record is the proof.
     Duplicate(RunRecord),
-    /// A `running` record whose process is alive long past any run. Its slot is closed as failed.
+    /// A `running` record whose process died, or is alive long past any run. Its slot is closed
+    /// as failed and is never run again.
     Reported(RunRecord),
 }
 
@@ -79,25 +80,34 @@ pub enum Verdict {
 pub enum Due {
     Nothing,
     Owed(Owed),
-    Stuck(RunRecord),
 }
 
 /// Posts a notification. The posting side decides whether it can, so a hook process outside the
 /// app bundle says so and the run goes on.
 pub trait Notifier {
+    /// Whether a post from this process can reach the user. A slot's one notice is spent only on
+    /// a poster that can, so a `tick` run from a terminal leaves it for launchd's.
+    fn can_post(&self) -> bool {
+        true
+    }
+
     fn post(&self, id: &str, title: &str, body: &str) -> std::result::Result<(), String>;
 }
 
 pub struct Silent;
 
 impl Notifier for Silent {
+    fn can_post(&self) -> bool {
+        false
+    }
+
     fn post(&self, _: &str, _: &str, _: &str) -> std::result::Result<(), String> {
         Ok(())
     }
 }
 
 /// The latest due slot that has no record, within the hook's `missed` window. Reads the run log
-/// and nothing else, so a tick with nothing owed costs one file read.
+/// and nothing else. A `running` record that is stranded is [`tick`]'s to close, not owed.
 pub fn due(paths: &Paths, hook: &Hook, now: &Zoned) -> Result<Due> {
     let Trigger::Schedule(schedule) = &hook.trigger else {
         return Ok(Due::Nothing);
@@ -118,17 +128,12 @@ pub fn due(paths: &Paths, hook: &Hook, now: &Zoned) -> Result<Due> {
         hook: hook.id.clone(),
         slot: latest,
     };
-    match inspect(&log, hook, &key, now)? {
-        Slotted::Handled => return Ok(Due::Nothing),
-        Slotted::Stuck(record) => return Ok(Due::Stuck(*record)),
-        Slotted::Free => {}
+    if !matches!(inspect(&log, hook, &key, now)?, Slotted::Free) {
+        return Ok(Due::Nothing);
     }
     let missed_by = lateness(now, latest);
-    let earlier = log
-        .latest(&hook.id)
-        .and_then(|newest| newest.slot)
-        .map(|newest| unrecorded_before(schedule, tz, newest, armed, latest))
-        .unwrap_or_default();
+    let newest = log.latest(&hook.id).and_then(|newest| newest.slot);
+    let earlier = unrecorded_before(schedule, tz, newest, armed, latest);
     Ok(Due::Owed(Owed {
         verdict: verdict(hook.missed, missed_by, latest, tz),
         key,
@@ -136,12 +141,29 @@ pub fn due(paths: &Paths, hook: &Hook, now: &Zoned) -> Result<Due> {
     }))
 }
 
-/// Runs, skips or reports whatever slot is owed at `now`.
+/// Closes every stranded `running` record of the hook, on whatever slot, then runs or skips the
+/// slot that is owed at `now`. It returns what it did with the owed slot, or [`Ticked::Reported`]
+/// when closing a stranded record was all it did.
 pub fn tick(paths: &Paths, hook: &Hook, now: &Zoned, notifier: &dyn Notifier) -> Result<Ticked> {
-    match due(paths, hook, now)? {
-        Due::Nothing => Ok(Ticked::Idle),
-        Due::Stuck(record) => close_stuck(paths, hook, record, now, notifier),
-        Due::Owed(owed) => attempt(paths, hook, &owed, now, notifier),
+    let mut closed = Vec::new();
+    for record in RunLog::new(paths).running(&hook.id) {
+        if stranded(hook, &record, now) {
+            closed.extend(close(paths, hook, record, now, notifier)?);
+        }
+    }
+    let done = match due(paths, hook, now)? {
+        Due::Nothing => Ticked::Idle,
+        Due::Owed(owed) => attempt(paths, hook, &owed, now, notifier)?,
+    };
+    let mut closed = closed.into_iter();
+    match (done, closed.next()) {
+        (Ticked::Idle, Some(record)) => Ok(Ticked::Reported(record)),
+        (done, first) => {
+            for record in first.into_iter().chain(closed) {
+                eprintln!("sigil hooks: {}", record.row());
+            }
+            Ok(done)
+        }
     }
 }
 
@@ -160,7 +182,9 @@ pub fn fire(
     };
     match inspect(&RunLog::new(paths), hook, &key, now)? {
         Slotted::Handled => Ok(Ticked::Idle),
-        Slotted::Stuck(record) => close_stuck(paths, hook, *record, now, notifier),
+        Slotted::Stranded(record) => {
+            Ok(close(paths, hook, *record, now, notifier)?.map_or(Ticked::Idle, Ticked::Reported))
+        }
         Slotted::Free => {
             let owed = Owed {
                 key,
@@ -175,19 +199,25 @@ pub fn fire(
 enum Slotted {
     Free,
     Handled,
-    Stuck(Box<RunRecord>),
+    Stranded(Box<RunRecord>),
 }
 
-/// A slot is free when no record holds it or its record is a `running` one whose process died.
+/// A slot is free only when no record holds it. A record that holds it is handled, or stranded
+/// when it is `running` and its process died or has outlived any run.
 fn inspect(log: &RunLog, hook: &Hook, key: &SlotKey, now: &Zoned) -> Result<Slotted> {
     let Some(held) = log.for_slot(key)? else {
         return Ok(Slotted::Free);
     };
     Ok(match held.outcome {
-        RunOutcome::Running { .. } if held.is_abandoned() => Slotted::Free,
-        RunOutcome::Running { .. } if outlived(hook, &held, now) => Slotted::Stuck(Box::new(held)),
+        RunOutcome::Running { .. } if stranded(hook, &held, now) => {
+            Slotted::Stranded(Box::new(held))
+        }
         _ => Slotted::Handled,
     })
+}
+
+fn stranded(hook: &Hook, held: &RunRecord, now: &Zoned) -> bool {
+    held.is_abandoned() || outlived(hook, held, now)
 }
 
 pub fn stuck_after(hook: &Hook) -> Duration {
@@ -328,25 +358,36 @@ fn duplicate(log: &RunLog, key: &SlotKey, fired_by: FiredBy, now: &Zoned) -> Res
     Ok(record)
 }
 
-fn close_stuck(
+/// Ends a stranded record as failed and posts the failure once. A run whose process died is
+/// never run again, because its steps may have finished before it died. `None` when another
+/// process closed the record first.
+fn close(
     paths: &Paths,
     hook: &Hook,
-    mut record: RunRecord,
+    record: RunRecord,
     now: &Zoned,
     notifier: &dyn Notifier,
-) -> Result<Ticked> {
-    let pid = match record.outcome {
-        RunOutcome::Running { pid } => pid,
-        _ => 0,
+) -> Result<Option<RunRecord>> {
+    let RunOutcome::Running { pid } = record.outcome else {
+        return Ok(None);
     };
-    let age = friendly(lateness_since(now.timestamp(), record.started));
-    let why = format!("never finished: process {pid} was still alive {age} after it started");
-    record.outcome = RunOutcome::Failed(why.clone());
-    record.finished = Some(now.timestamp());
-    RunLog::new(paths).finish(&record)?;
+    let why = match record.is_abandoned() {
+        true => format!("its run (pid {pid}) died before it finished; not rerun"),
+        false => {
+            let age = friendly(lateness_since(now.timestamp(), record.started));
+            format!("never finished: process {pid} was still alive {age} after it started")
+        }
+    };
+    let Some(slot) = record.slot else {
+        return Ok(None);
+    };
+    let Some(closed) = RunLog::new(paths).close_running(&record, why.clone(), now.timestamp())?
+    else {
+        return Ok(None);
+    };
     let key = SlotKey {
         hook: hook.id.clone(),
-        slot: record.slot.expect("a stuck record holds a slot"),
+        slot,
     };
     notify_once(
         paths,
@@ -355,14 +396,18 @@ fn close_stuck(
         &format!("{} failed", hook.title),
         &why,
     );
-    Ok(Ticked::Reported(record))
+    Ok(Some(closed))
 }
 
 /// A notification for a slot goes out at most once, however many ticks retry it. The marker is
 /// created before the post, so a crash between the two loses the notification and never doubles
 /// it. A marker that cannot be created means no post, because posting without it could repeat.
-/// Nothing here can fail the run.
+/// A poster that cannot post makes no marker, and one that reports a refusal gives its marker
+/// back, because nothing was posted to repeat. Nothing here can fail the run.
 fn notify_once(paths: &Paths, key: &SlotKey, notifier: &dyn Notifier, title: &str, body: &str) {
+    if !notifier.can_post() {
+        return;
+    }
     let dir = paths.state.join("runs").join(key.hook.as_str());
     let marker = dir.join(format!(".notified-{}", key.slot.key()));
     let created = create_dir_durable(&dir)
@@ -387,20 +432,31 @@ fn notify_once(paths: &Paths, key: &SlotKey, notifier: &dyn Notifier, title: &st
     }
     let id = format!("hook-{}-{}", key.hook, key.slot.key());
     if let Err(error) = notifier.post(&id, title, body) {
+        let _ = std::fs::remove_file(&marker);
         eprintln!("sigil hooks: no notification for {}: {error}", key.hook);
     }
 }
 
+/// The slots no record holds between the hook's lower bound and `latest`. The bound is the newest
+/// recorded slot or the arming time, whichever is later, so a hook that never ran still records
+/// the slots it missed since it was armed. A hook with neither has no bound.
 fn unrecorded_before(
     schedule: &Schedule,
     tz: &TimeZone,
-    newest: Slot,
+    newest: Option<Slot>,
     armed: Option<Timestamp>,
     latest: Slot,
 ) -> Vec<Slot> {
-    let from = armed.map_or(newest.0, |armed| armed.max(newest.0));
+    let from = match (newest, armed) {
+        (Some(newest), Some(armed)) => armed.max(newest.0),
+        (Some(newest), None) => newest.0,
+        (None, Some(armed)) => armed
+            .checked_sub(SignedDuration::from_nanos(1))
+            .unwrap_or(armed),
+        (None, None) => return Vec::new(),
+    };
     let mut slots = schedule.slots_between(from, latest.0, tz);
-    slots.retain(|slot| *slot != latest && *slot != newest);
+    slots.retain(|slot| *slot != latest && Some(*slot) != newest);
     let drop = slots.len().saturating_sub(SUPERSEDED_LIMIT);
     slots.split_off(drop)
 }
@@ -440,12 +496,17 @@ pub fn armed(paths: &Paths, hook: &HookId) -> Option<Timestamp> {
 /// Records the arming time once. Later calls keep the first.
 pub fn arm(paths: &Paths, hook: &HookId, now: Timestamp) -> Result<()> {
     let file = armed_file(paths, hook);
-    create_dir_durable(file.parent().expect("a file path has a folder"))?;
-    match write_atomic(&file, format!("{now}\n").as_bytes(), Mode::CreateNew) {
-        Err(sigil_core::Error::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => {
-            Ok(())
-        }
-        written => written,
+    let dir = file.parent().expect("a file path has a folder");
+    create_dir_durable(dir)?;
+    match write_small(
+        &dir.join(".armed"),
+        &file,
+        format!("{now}\n").as_bytes(),
+        Place::CreateNew,
+    ) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(source) => Err(Error::Io { path: file, source }),
     }
 }
 

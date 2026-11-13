@@ -344,11 +344,22 @@ fn sync_writes_one_plist_per_scheduled_hook_and_converges() {
     let second = sync();
 
     assert!(first.status.success(), "{}", text(&first.stderr));
-    assert!(text(&first.stdout).contains("wrote io.github.morozred.sigil-lane.hook.daily-note"));
+    let plist = std::fs::read_dir(&agents)
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("one job was written")
+        .path();
+    let label = plist.file_stem().unwrap().to_str().unwrap().to_owned();
+    let scope = label
+        .strip_prefix("io.github.morozred.sigil-lane.hook.")
+        .and_then(|rest| rest.strip_suffix(".daily-note"))
+        .unwrap_or_else(|| panic!("a label scoped by the home: {label}"));
+    assert!(scope.len() == 8 && scope.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(text(&first.stdout).contains(&format!("wrote {label}")));
     assert!(
         text(&second.stdout).contains("1 unchanged") && !text(&second.stdout).contains("wrote")
     );
-    let plist = agents.join("io.github.morozred.sigil-lane.hook.daily-note.plist");
     let job = plist::Value::from_file(&plist).unwrap();
     let job = job.as_dictionary().unwrap();
     let args: Vec<&str> = job["ProgramArguments"]
@@ -366,7 +377,7 @@ fn sync_writes_one_plist_per_scheduled_hook_and_converges() {
 
     std::fs::remove_file(hooks_dir.join("daily-note.yaml")).unwrap();
     let third = sync();
-    assert!(text(&third.stdout).contains("removed io.github.morozred.sigil-lane.hook.daily-note"));
+    assert!(text(&third.stdout).contains(&format!("removed {label}")));
     assert_eq!(std::fs::read_dir(&agents).unwrap().flatten().count(), 0);
 }
 

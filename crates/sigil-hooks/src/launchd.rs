@@ -4,17 +4,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::ErrorKind;
+use std::fs::{File, OpenOptions, Permissions, TryLockError};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use plist::{Dictionary, Value};
-use sigil_core::writer::{Mode, write_atomic};
 use sigil_core::{HookId, Paths};
 
 use crate::catchup::{arm, disarm};
 use crate::hook::{Hooks, Trigger};
+use crate::runlog::alive;
 use crate::schedule::{Schedule, WeekdaySet};
 
 /// launchd, behind a trait so tests never touch the real one.
@@ -32,17 +36,80 @@ pub struct Agents<'a> {
     pub sigil_home: Option<&'a OsStr>,
 }
 
-/// `<bundle id>.hook.<id>`. `sigil uninstall` removes every label of this shape.
-pub fn label(bundle_id: &str, hook: &HookId) -> String {
-    format!("{bundle_id}.hook.{hook}")
+/// The longest file name macOS accepts, in bytes.
+const NAME_MAX: usize = 255;
+
+/// How long a sync waits for another sync's lock before it gives up.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// `<bundle id>.hook.<id>` for the default home, and `<bundle id>.hook.<8 hex>.<id>` when
+/// `SIGIL_HOME` is set, the hex being a hash of the absolute home. Two homes that share a bundle
+/// and an agents folder therefore never share a label. `sigil uninstall` removes every label that
+/// starts `<bundle id>.hook.`.
+pub fn label(bundle_id: &str, home: Option<&OsStr>, hook: &HookId) -> String {
+    match home {
+        None => format!("{bundle_id}.hook.{hook}"),
+        Some(home) => format!("{bundle_id}.hook.{}.{hook}", home_hash(home)),
+    }
 }
 
-fn hook_of(bundle_id: &str, label: &str) -> Option<HookId> {
-    label
-        .strip_prefix(bundle_id)?
-        .strip_prefix(".hook.")?
-        .parse()
-        .ok()
+/// FNV-1a over the absolute home, which stays the same from one build to the next.
+fn home_hash(home: &OsStr) -> String {
+    let home = std::path::absolute(home).unwrap_or_else(|_| home.into());
+    let hash = home
+        .as_os_str()
+        .as_bytes()
+        .iter()
+        .fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+        });
+    format!("{hash:08x}")
+}
+
+/// The home a plist carries: `Some(None)` for none, and `None` for a file that is not a plist.
+fn home_of(bytes: &[u8]) -> Option<Option<String>> {
+    let job = Value::from_reader(io::Cursor::new(bytes))
+        .ok()?
+        .into_dictionary()?;
+    let env = job
+        .get("EnvironmentVariables")
+        .and_then(Value::as_dictionary);
+    Some(
+        env.and_then(|env| env.get("SIGIL_HOME"))
+            .and_then(Value::as_string)
+            .map(str::to_owned),
+    )
+}
+
+/// The hook a label names in this home, by its shape.
+fn hook_of(agents: &Agents, label: &str) -> Option<HookId> {
+    let rest = label
+        .strip_prefix(agents.bundle_id)?
+        .strip_prefix(".hook.")?;
+    let rest = match agents.sigil_home {
+        None => rest,
+        Some(home) => rest.strip_prefix(&format!("{}.", home_hash(home)))?,
+    };
+    rest.parse().ok()
+}
+
+/// Whether the plist at `path` belongs to this home. A default home's label can read as another
+/// home's (an id may start with eight hex digits and a dot), so the home the plist carries decides
+/// when the file can be read, and the label's shape when it cannot.
+fn is_ours(agents: &Agents, label: &str, path: &Path) -> bool {
+    if hook_of(agents, label).is_none() {
+        return false;
+    }
+    let wanted = agents.sigil_home.map(|home| {
+        std::path::absolute(home)
+            .unwrap_or_else(|_| home.into())
+            .to_string_lossy()
+            .into_owned()
+    });
+    match std::fs::read(path).ok().as_deref().and_then(home_of) {
+        Some(carried) => carried == wanted,
+        None => true,
+    }
 }
 
 /// A relative `sigil_home` is made absolute, because launchd resolves it against its own working
@@ -140,8 +207,19 @@ pub fn sync(
     launchd: Option<&dyn Launchctl>,
     now: Timestamp,
 ) -> SyncReport {
+    sync_within(paths, hooks, agents, launchd, now, LOCK_WAIT)
+}
+
+fn sync_within(
+    paths: &Paths,
+    hooks: &Hooks,
+    agents: &Agents,
+    launchd: Option<&dyn Launchctl>,
+    now: Timestamp,
+    wait: Duration,
+) -> SyncReport {
     let mut report = SyncReport::default();
-    let _lock = match take_lock(&lock_file(paths)) {
+    let _lock = match take_lock(&lock_file(paths), wait) {
         Ok(lock) => lock,
         Err(why) => {
             report
@@ -156,7 +234,7 @@ pub fn sync(
         .filter(|hook| hook.enabled)
         .filter_map(|hook| match &hook.trigger {
             Trigger::Schedule(schedule) => {
-                let label = label(agents.bundle_id, &hook.id);
+                let label = label(agents.bundle_id, agents.sigil_home, &hook.id);
                 let bytes = plist(
                     &label,
                     agents.executable,
@@ -173,7 +251,7 @@ pub fn sync(
         .errors
         .iter()
         .filter_map(|error| error.path.file_stem()?.to_str()?.parse().ok())
-        .map(|id| label(agents.bundle_id, &id))
+        .map(|id| label(agents.bundle_id, agents.sigil_home, &id))
         .collect();
     if hooks.errors.iter().any(|error| error.path == paths.hooks()) {
         report.failed.push((
@@ -183,7 +261,7 @@ pub fn sync(
         return report;
     }
 
-    for stray in leftovers(agents) {
+    for stray in leftovers(paths, agents) {
         let _ = std::fs::remove_file(stray);
     }
     for (label, plist) in existing(agents) {
@@ -192,7 +270,7 @@ pub fn sync(
         }
         match remove(launchd, &label, &plist) {
             Ok(()) => {
-                if let Some(id) = hook_of(agents.bundle_id, &label) {
+                if let Some(id) = hook_of(agents, &label) {
                     disarm(paths, &id);
                 }
                 report.removed.push(label);
@@ -202,8 +280,15 @@ pub fn sync(
     }
     for (label, (id, bytes)) in &wanted {
         match install(paths, agents, launchd, label, id, bytes, now) {
-            Ok(true) => report.written.push(label.clone()),
-            Ok(false) => report.unchanged.push(label.clone()),
+            Ok((changed, unarmed)) => {
+                match changed {
+                    true => report.written.push(label.clone()),
+                    false => report.unchanged.push(label.clone()),
+                }
+                if let Some(why) = unarmed {
+                    report.failed.push((label.clone(), why));
+                }
+            }
             Err(why) => report.failed.push((label.clone(), why)),
         }
     }
@@ -215,8 +300,9 @@ pub fn lock_file(paths: &Paths) -> PathBuf {
     paths.state.join("launchd.lock")
 }
 
-/// Held until the returned file drops. The lock is the kernel's, so a killed sync frees it.
-fn take_lock(path: &Path) -> Result<File, String> {
+/// Held until the returned file drops. The lock is the kernel's, so a killed sync frees it. A
+/// sync that waits longer than `wait` gives up, so a wedged holder never wedges the app.
+fn take_lock(path: &Path, wait: Duration) -> Result<File, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
@@ -225,26 +311,104 @@ fn take_lock(path: &Path) -> Result<File, String> {
         .truncate(false)
         .write(true)
         .open(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    file.lock()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(file)
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "another sync held the lock for {} s, so this one gave up",
+                    wait.as_secs_f32()
+                ));
+            }
+            Err(TryLockError::Error(error)) => return Err(error.to_string()),
+        }
+    }
 }
 
-/// Temp files that a killed `write_atomic` left beside this bundle's hook plists.
-fn leftovers(agents: &Agents) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(agents.dir) else {
+/// How a small file is placed.
+#[derive(Clone, Copy)]
+pub(crate) enum Place {
+    Replace,
+    /// Fails with `AlreadyExists` when the file is there, and never shows a partial file.
+    CreateNew,
+}
+
+/// Writes `bytes` to `path` through a temp file beside it, readable by everyone (mode 0644)
+/// whatever the umask. The temp is `<temp>.<pid>-<n>.tmp`, so its name is as long as the caller's
+/// prefix and no longer, however long the file's own name is. A temp that a killed writer left is
+/// swept by [`leftovers`] once its pid is dead.
+pub(crate) fn write_small(temp: &Path, path: &Path, bytes: &[u8], place: Place) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut name = temp
+        .file_name()
+        .expect("a temp prefix names a file")
+        .to_owned();
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
+    let temp = temp.with_file_name(name);
+    let placed = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&temp)?;
+        file.set_permissions(Permissions::from_mode(0o644))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        match place {
+            Place::Replace => std::fs::rename(&temp, path),
+            Place::CreateNew => std::fs::hard_link(&temp, path),
+        }
+    })();
+    let _ = std::fs::remove_file(&temp);
+    placed?;
+    if let Some(dir) = path.parent() {
+        let _ = File::open(dir).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
+/// Temp files that a killed [`write_small`], or the `write_atomic` an earlier build used, left
+/// beside this bundle's hook plists or in the state folder's `launchd` folder. A temp whose
+/// pid is alive belongs to a sync that is writing it now, so it stays.
+fn leftovers(paths: &Paths, agents: &Agents) -> Vec<PathBuf> {
+    let prefix = format!(".{}.hook.", agents.bundle_id);
+    let mut found = strays(agents.dir, |name| name.starts_with(&prefix));
+    found.extend(strays(&paths.state.join("launchd"), |name| {
+        name.contains(".armed.")
+    }));
+    found
+}
+
+fn strays(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let prefix = format!(".{}.hook.", agents.bundle_id);
     entries
         .flatten()
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            name.starts_with(&prefix) && name.ends_with(".tmp")
+            name.starts_with('.') && wanted(&name) && writer_is_dead(&name)
         })
         .map(|entry| entry.path())
         .collect()
+}
+
+/// A temp ends `.<pid>-<n>.tmp`. A name that does not read that way is a leftover too.
+fn writer_is_dead(name: &str) -> bool {
+    let tag = name
+        .strip_suffix(".tmp")
+        .and_then(|name| name.rsplit_once('.'));
+    let pid = tag
+        .and_then(|(_, tag)| tag.split_once('-'))
+        .and_then(|(pid, _)| pid.parse::<u32>().ok());
+    name.ends_with(".tmp") && pid.is_none_or(|pid| !alive(pid))
 }
 
 /// The plists in the agents folder that belong to this bundle's hooks.
@@ -257,8 +421,8 @@ fn existing(agents: &Agents) -> Vec<(String, PathBuf)> {
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let label = name.strip_suffix(".plist")?;
-            hook_of(agents.bundle_id, label)?;
-            Some((label.to_owned(), entry.path()))
+            let path = entry.path();
+            is_ours(agents, label, &path).then(|| (label.to_owned(), path))
         })
         .collect();
     found.sort();
@@ -277,7 +441,9 @@ fn remove(launchd: Option<&dyn Launchctl>, label: &str, plist: &Path) -> Result<
     }
 }
 
-/// True when the plist was written or replaced.
+/// Whether the plist was written or replaced, and why the hook could not be armed, when it could
+/// not. A hook that is not armed still gets its job, and is loaded: with no arming time every due
+/// slot is owed.
 fn install(
     paths: &Paths,
     agents: &Agents,
@@ -286,15 +452,26 @@ fn install(
     id: &HookId,
     bytes: &[u8],
     now: Timestamp,
-) -> Result<bool, String> {
-    let path = agents.dir.join(format!("{label}.plist"));
+) -> Result<(bool, Option<String>), String> {
+    let file = format!("{label}.plist");
+    if file.len() > NAME_MAX {
+        return Err(format!(
+            "its job file name would be {} bytes, too long for a file name ({NAME_MAX}); shorten the hook id",
+            file.len()
+        ));
+    }
+    let path = agents.dir.join(file);
     let changed = std::fs::read(&path).ok().as_deref() != Some(bytes);
     if changed {
         std::fs::create_dir_all(agents.dir)
             .map_err(|error| format!("{}: {error}", agents.dir.display()))?;
-        write_atomic(&path, bytes, Mode::Replace).map_err(|error| error.to_string())?;
+        let temp = agents.dir.join(format!(".{}.hook", agents.bundle_id));
+        write_small(&temp, &path, bytes, Place::Replace)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    arm(paths, id, now).map_err(|error| error.to_string())?;
+    let unarmed = arm(paths, id, now).err().map(|error| {
+        format!("its arming time was not recorded, so every due slot stays owed: {error}")
+    });
     if let Some(launchd) = launchd {
         let mut loaded = launchd.loaded(label);
         if loaded && changed {
@@ -305,7 +482,7 @@ fn install(
             launchd.bootstrap(&path)?;
         }
     }
-    Ok(changed)
+    Ok((changed, unarmed))
 }
 
 #[cfg(test)]

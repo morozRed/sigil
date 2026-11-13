@@ -182,7 +182,7 @@ impl RunRecord {
     }
 }
 
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
@@ -230,17 +230,55 @@ impl RunLog {
     }
 
     /// Claims the slot under the hook's lock. A slot whose record exists belongs to that record,
-    /// unless the record is `running` and its process is dead, which this claim takes over.
+    /// whatever its state. A `running` record whose process died is never taken over, because the
+    /// run may have done its work before it died, and running a slot twice is worse than
+    /// reporting one that died. [`RunLog::close_running`] ends such a record.
     pub fn claim(&self, key: &SlotKey, fired_by: FiredBy, started: Timestamp) -> Result<Claim> {
         let lock = self.lock(&key.hook)?;
-        if let Some(held) = self.for_slot(key)?
-            && !held.is_abandoned()
-        {
+        if let Some(held) = self.for_slot(key)? {
             return Ok(Claim::SkippedDuplicate(held));
         }
         let record = RunRecord::running(key.hook.clone(), Some(key.slot), fired_by, started);
         self.write(&record, &lock)?;
         Ok(Claim::Claimed(record))
+    }
+
+    /// Ends a slot's `running` record as failed, under the hook's lock and only if the record on
+    /// disk is still that run and still `running`. `None` when another process closed it, or the
+    /// run finished, between the caller's read and this lock.
+    pub fn close_running(
+        &self,
+        held: &RunRecord,
+        why: String,
+        now: Timestamp,
+    ) -> Result<Option<RunRecord>> {
+        let Some(slot) = held.slot else {
+            return Ok(None);
+        };
+        let key = SlotKey {
+            hook: held.hook.clone(),
+            slot,
+        };
+        let lock = self.lock(&key.hook)?;
+        let Some(mut current) = self.for_slot(&key)? else {
+            return Ok(None);
+        };
+        if current.run != held.run || !matches!(current.outcome, RunOutcome::Running { .. }) {
+            return Ok(None);
+        }
+        current.outcome = RunOutcome::Failed(why);
+        current.finished = Some(now);
+        self.write(&current, &lock)?;
+        Ok(Some(current))
+    }
+
+    /// The hook's slot records that are still `running`, oldest first. Reads every record.
+    pub fn running(&self, hook: &HookId) -> Vec<RunRecord> {
+        let mut found = self.records(hook).records;
+        found.retain(|record| {
+            record.slot.is_some() && matches!(record.outcome, RunOutcome::Running { .. })
+        });
+        found
     }
 
     /// Writes the run's end over its `running` record. A `skipped_duplicate` record gets a file

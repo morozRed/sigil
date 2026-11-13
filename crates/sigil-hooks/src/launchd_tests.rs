@@ -88,6 +88,14 @@ impl Setup {
         names.sort();
         names
     }
+
+    fn job(&self, id: &str) -> String {
+        label(
+            BUNDLE,
+            Some(self.home.path().as_os_str()),
+            &id.parse().unwrap(),
+        )
+    }
 }
 
 const WEEKDAYS: &str = "{schedule: {weekdays: [mon, tue, wed, thu, fri], at: \"08:30\"}}";
@@ -117,7 +125,7 @@ fn plist_round_trips_through_plutil() {
         &Fake::default(),
     );
 
-    let brief = setup.agents.join(format!("{BUNDLE}.hook.brief.plist"));
+    let brief = setup.agents.join(format!("{}.plist", setup.job("brief")));
     let lint = Command::new("/usr/bin/plutil")
         .arg("-lint")
         .arg(&brief)
@@ -129,7 +137,7 @@ fn plist_round_trips_through_plutil() {
         String::from_utf8_lossy(&lint.stdout)
     );
     let json = json_of(&brief);
-    assert_eq!(json["Label"], format!("{BUNDLE}.hook.brief"));
+    assert_eq!(json["Label"], setup.job("brief"));
     assert_eq!(json["RunAtLoad"], true);
     assert_eq!(
         json["ProgramArguments"],
@@ -158,7 +166,7 @@ fn plist_round_trips_through_plutil() {
         setup.home.path().to_str().unwrap()
     );
 
-    let night = json_of(&setup.agents.join(format!("{BUNDLE}.hook.night.plist")));
+    let night = json_of(&setup.agents.join(format!("{}.plist", setup.job("night"))));
     assert_eq!(
         night["StartCalendarInterval"],
         serde_json::json!({"Hour": 21, "Minute": 5}),
@@ -172,7 +180,7 @@ fn sunday_is_seven() {
     setup.hook("weekly", "{schedule: {weekdays: [sun], at: \"09:00\"}}");
     setup.sync("/x/sigil", &Fake::default());
 
-    let json = json_of(&setup.agents.join(format!("{BUNDLE}.hook.weekly.plist")));
+    let json = json_of(&setup.agents.join(format!("{}.plist", setup.job("weekly"))));
 
     assert_eq!(json["StartCalendarInterval"][0]["Weekday"], 7);
 }
@@ -187,16 +195,16 @@ fn sync_twice_changes_nothing() {
     let first = setup.sync("/x/sigil", &launchd);
     let second = setup.sync("/x/sigil", &launchd);
 
-    assert_eq!(first.written, [format!("{BUNDLE}.hook.brief")]);
-    assert_eq!(second.unchanged, [format!("{BUNDLE}.hook.brief")]);
+    assert_eq!(first.written, [setup.job("brief")]);
+    assert_eq!(second.unchanged, [setup.job("brief")]);
     assert!(second.written.is_empty() && second.removed.is_empty());
     assert_eq!(
         *launchd.calls.borrow(),
-        [format!("bootstrap {BUNDLE}.hook.brief")]
+        [format!("bootstrap {}", setup.job("brief"))]
     );
     assert_eq!(
         setup.plists(),
-        [format!("{BUNDLE}.hook.brief.plist")],
+        [format!("{}.plist", setup.job("brief"))],
         "manual hooks get no job"
     );
 }
@@ -212,20 +220,10 @@ fn sync_removes_deleted_hook_label() {
 
     let report = setup.sync("/x/sigil", &launchd);
 
-    assert_eq!(report.removed, [format!("{BUNDLE}.hook.night")]);
-    assert_eq!(setup.plists(), [format!("{BUNDLE}.hook.brief.plist")]);
-    assert!(
-        launchd
-            .loaded
-            .borrow()
-            .contains(&format!("{BUNDLE}.hook.brief"))
-    );
-    assert!(
-        !launchd
-            .loaded
-            .borrow()
-            .contains(&format!("{BUNDLE}.hook.night"))
-    );
+    assert_eq!(report.removed, [setup.job("night")]);
+    assert_eq!(setup.plists(), [format!("{}.plist", setup.job("brief"))]);
+    assert!(launchd.loaded.borrow().contains(&setup.job("brief")));
+    assert!(!launchd.loaded.borrow().contains(&setup.job("night")));
     assert_eq!(armed(&setup.paths, &"night".parse().unwrap()), None);
     assert!(armed(&setup.paths, &"brief".parse().unwrap()).is_some());
 }
@@ -256,7 +254,7 @@ fn a_moved_bundle_rewrites_the_plist_and_reloads_the_job() {
     let report = setup.sync("/new/Sigil Notes.app/Contents/MacOS/sigil", &launchd);
 
     assert_eq!(report.written.len(), 1);
-    let json = json_of(&setup.agents.join(format!("{BUNDLE}.hook.brief.plist")));
+    let json = json_of(&setup.agents.join(format!("{}.plist", setup.job("brief"))));
     assert_eq!(
         json["ProgramArguments"][0],
         "/new/Sigil Notes.app/Contents/MacOS/sigil"
@@ -265,8 +263,8 @@ fn a_moved_bundle_rewrites_the_plist_and_reloads_the_job() {
     assert_eq!(
         calls[1..],
         [
-            format!("bootout {BUNDLE}.hook.brief"),
-            format!("bootstrap {BUNDLE}.hook.brief")
+            format!("bootout {}", setup.job("brief")),
+            format!("bootstrap {}", setup.job("brief"))
         ]
     );
 }
@@ -347,7 +345,7 @@ fn removing_a_hook_never_touches_a_foreign_plist_or_a_lane_bundles_label() {
 
     let report = setup.sync("/x/sigil", &fake);
 
-    assert_eq!(report.removed, [label(BUNDLE, &"eod".parse().unwrap())]);
+    assert_eq!(report.removed, [setup.job("eod")]);
     let left = setup.plists();
     for label in &foreign {
         assert!(
@@ -368,28 +366,278 @@ fn removing_a_hook_never_touches_a_foreign_plist_or_a_lane_bundles_label() {
     );
 }
 
+fn dead_pid() -> u32 {
+    let mut child = Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
 #[test]
 fn a_temp_file_from_a_killed_plist_write_is_swept_and_a_stranger_temp_file_is_not() {
     let setup = setup();
     setup.hook("brief", WEEKDAYS);
     std::fs::create_dir_all(&setup.agents).unwrap();
+    let dead = dead_pid();
     let stray = setup
         .agents
-        .join(format!(".{BUNDLE}.hook.brief.plist.4242-0.tmp"));
-    let login = setup.agents.join(format!(".{BUNDLE}.plist.4242-1.tmp"));
+        .join(format!(".{BUNDLE}.hook.brief.plist.{dead}-0.tmp"));
+    let current = setup.agents.join(format!(".{BUNDLE}.hook.{dead}-3.tmp"));
+    let writing = setup
+        .agents
+        .join(format!(".{BUNDLE}.hook.{}-9.tmp", std::process::id()));
+    let login = setup.agents.join(format!(".{BUNDLE}.plist.{dead}-1.tmp"));
     let other = setup.agents.join(".com.example.other.plist.1-0.tmp");
-    for file in [&stray, &login, &other] {
+    for file in [&stray, &current, &writing, &login, &other] {
         std::fs::write(file, "half a plist").unwrap();
     }
 
     setup.sync("/x/sigil", &Fake::default());
 
     assert!(!stray.exists());
+    assert!(!current.exists());
+    assert!(writing.exists(), "a live writer's temp file stays");
     assert!(
         login.exists(),
         "the login agent's own write is not this sync's"
     );
     assert!(other.exists());
+}
+
+#[test]
+fn an_armed_temp_file_from_a_killed_write_is_swept() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    let dir = setup.paths.state.join("launchd");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dead = dead_pid();
+    let old = dir.join(format!(".brief.armed.{dead}-0.tmp"));
+    let new = dir.join(format!(".armed.{dead}-4.tmp"));
+    let writing = dir.join(format!(".armed.{}-5.tmp", std::process::id()));
+    for file in [&old, &new, &writing] {
+        std::fs::write(file, "2026-11-10T10:00:00Z").unwrap();
+    }
+
+    setup.sync("/x/sigil", &Fake::default());
+
+    assert!(!old.exists() && !new.exists());
+    assert!(writing.exists());
+    assert!(armed(&setup.paths, &"brief".parse().unwrap()).is_some());
+}
+
+#[test]
+fn a_hook_that_cannot_be_armed_still_gets_its_job_loaded() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    std::fs::write(
+        setup.paths.state.join("launchd"),
+        "a file where the folder should be",
+    )
+    .unwrap();
+    let fake = Fake::default();
+
+    let report = setup.sync("/x/sigil", &fake);
+
+    assert_eq!(report.written, [setup.job("brief")]);
+    assert!(fake.loaded.borrow().contains(&setup.job("brief")));
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("arming time"), "{report:?}");
+    assert!(!report.is_clean());
+}
+
+fn sync_home(
+    home: &Path,
+    agents_dir: &Path,
+    sigil_home: Option<&OsStr>,
+    launchd: &Fake,
+) -> SyncReport {
+    let paths = Paths::new(home.to_owned(), &Config::default());
+    paths.ensure().unwrap();
+    std::fs::create_dir_all(paths.hooks()).unwrap();
+    let agents = Agents {
+        dir: agents_dir,
+        bundle_id: BUNDLE,
+        executable: Path::new("/x/sigil"),
+        sigil_home,
+    };
+    let hooks = Hooks::load(&paths.hooks());
+    sync(
+        &paths,
+        &hooks,
+        &agents,
+        Some(launchd),
+        "2026-11-10T10:00:00Z".parse().unwrap(),
+    )
+}
+
+fn hook_in(home: &Path, id: &str) {
+    let hooks = home.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let yaml = format!("title: {id}\ntrigger: {DAILY}\nsteps:\n  - notify: {{title: hi}}\n");
+    std::fs::write(hooks.join(format!("{id}.yaml")), yaml).unwrap();
+}
+
+#[test]
+fn a_home_syncs_only_its_own_jobs_and_never_unschedules_another_homes() {
+    let shared = tempfile::tempdir().unwrap();
+    let agents = shared.path().join("LaunchAgents");
+    let (a, b) = (shared.path().join("a"), shared.path().join("b"));
+    let default = shared.path().join("default");
+    let fake = Fake::default();
+    hook_in(&a, "daily");
+    hook_in(&a, "20261113.review");
+    hook_in(&default, "20261113.review");
+
+    let first = sync_home(&a, &agents, Some(a.as_os_str()), &fake);
+    let second = sync_home(&default, &agents, None, &fake);
+    assert!(
+        first.is_clean() && second.is_clean(),
+        "{first:?} {second:?}"
+    );
+    let before = fake.loaded.borrow().clone();
+    assert_eq!(before.len(), 3, "{before:?}");
+
+    let from_b = sync_home(&b, &agents, Some(b.as_os_str()), &fake);
+    let from_default = sync_home(&default, &agents, None, &fake);
+    std::fs::remove_file(default.join("hooks/20261113.review.yaml")).unwrap();
+    let default_without = sync_home(&default, &agents, None, &fake);
+
+    assert!(from_b.removed.is_empty() && from_default.removed.is_empty());
+    assert_eq!(
+        default_without.removed,
+        [label(BUNDLE, None, &"20261113.review".parse().unwrap())],
+        "the default home removes its own job and not a home whose id looks the same"
+    );
+    let left = fake.loaded.borrow().clone();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&label(
+        BUNDLE,
+        Some(a.as_os_str()),
+        &"20261113.review".parse().unwrap()
+    )));
+    assert!(left.contains(&label(
+        BUNDLE,
+        Some(a.as_os_str()),
+        &"daily".parse().unwrap()
+    )));
+}
+
+#[test]
+fn a_label_is_scoped_by_the_absolute_home_and_only_when_one_is_set() {
+    let id: HookId = "daily".parse().unwrap();
+    assert_eq!(label(BUNDLE, None, &id), format!("{BUNDLE}.hook.daily"));
+    let a = label(BUNDLE, Some(OsStr::new("/tmp/a")), &id);
+    let b = label(BUNDLE, Some(OsStr::new("/tmp/b")), &id);
+    let scoped = a
+        .strip_prefix(&format!("{BUNDLE}.hook."))
+        .and_then(|rest| rest.strip_suffix(".daily"))
+        .expect("scope sits between the prefix and the id");
+    assert_eq!(scoped.len(), 8);
+    assert!(scoped.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_ne!(a, b);
+    assert_eq!(a, label(BUNDLE, Some(OsStr::new("/tmp/a")), &id));
+}
+
+#[test]
+fn a_sync_gives_up_on_a_lock_another_holds() {
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    let held = take_lock(&lock_file(&setup.paths), Duration::from_secs(1)).unwrap();
+    let began = Instant::now();
+
+    let error = take_lock(&lock_file(&setup.paths), Duration::from_millis(150)).unwrap_err();
+    let report = {
+        let agents = Agents {
+            dir: &setup.agents,
+            bundle_id: BUNDLE,
+            executable: Path::new("/x/sigil"),
+            sigil_home: None,
+        };
+        let hooks = Hooks::load(&setup.paths.hooks());
+        sync_within(
+            &setup.paths,
+            &hooks,
+            &agents,
+            Some(&Fake::default()),
+            "2026-11-10T10:00:00Z".parse().unwrap(),
+            Duration::from_millis(150),
+        )
+    };
+
+    assert!(error.contains("gave up"), "{error}");
+    assert!(
+        !report.is_clean() && report.written.is_empty(),
+        "{report:?}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(3));
+    drop(held);
+    assert!(take_lock(&lock_file(&setup.paths), Duration::from_millis(150)).is_ok());
+}
+
+#[test]
+fn the_default_lock_wait_is_a_few_seconds() {
+    assert!(LOCK_WAIT >= Duration::from_secs(2) && LOCK_WAIT <= Duration::from_secs(10));
+}
+
+#[test]
+fn a_hook_id_near_the_name_limit_gets_a_job_and_a_longer_one_a_clear_failure() {
+    let setup = setup();
+    let long = "z".repeat(200);
+    let too_long = "y".repeat(235);
+    setup.hook(&long, DAILY);
+    setup.hook(&too_long, DAILY);
+
+    let report = setup.sync("/x/sigil", &Fake::default());
+
+    assert_eq!(report.written, [setup.job(&long)], "{report:?}");
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert_eq!(report.failed[0].0, setup.job(&too_long));
+    assert!(report.failed[0].1.contains("too long"), "{report:?}");
+    assert!(
+        setup
+            .plists()
+            .iter()
+            .all(|name| name.len() <= 255 && !name.ends_with(".tmp")),
+        "{:?}",
+        setup.plists()
+    );
+}
+
+#[test]
+fn plists_and_arming_times_are_world_readable_whatever_the_umask() {
+    let me = std::env::current_exe().unwrap();
+    let out = Command::new(me)
+        .args(["--exact", "launchd::tests::umask_child", "--nocapture"])
+        .env("SIGIL_UMASK_CHILD", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("umask_child ... ok"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Runs in a child of the test above, because the umask is the whole process's.
+#[test]
+fn umask_child() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("SIGIL_UMASK_CHILD").is_none() {
+        return;
+    }
+    let setup = setup();
+    setup.hook("brief", WEEKDAYS);
+    // SAFETY: umask has no preconditions.
+    unsafe { libc::umask(0o077) };
+    setup.sync("/x/sigil", &Fake::default());
+
+    let plist = setup.agents.join(format!("{}.plist", setup.job("brief")));
+    let armed = setup.paths.state.join("launchd/brief.armed");
+    for file in [plist, armed] {
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "{}", file.display());
+    }
 }
 
 #[test]

@@ -240,6 +240,10 @@ fn finish(ticked: sigil_core::Result<Ticked>) -> ExitCode {
 struct Poster;
 
 impl Notifier for Poster {
+    fn can_post(&self) -> bool {
+        Bundle::current().is_ok()
+    }
+
     fn post(&self, id: &str, title: &str, body: &str) -> Result<(), String> {
         Bundle::current().map_err(|_| "only the app bundle can post".to_owned())?;
         match notify::post(&Notification::new(id, title).body(body)) {

@@ -2,7 +2,9 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use jiff::{Timestamp, Zoned};
+use std::time::Instant;
+
+use jiff::{SignedDuration, Zoned};
 use sigil_core::writer::{Mode, create_dirs_synced, write_atomic};
 use sigil_core::{Error, Note, NoteId, NoteKind, Paths, Source, frontmatter};
 
@@ -45,7 +47,8 @@ pub fn run_manual_at(paths: &Paths, hook: &Hook, now: &Zoned) -> sigil_core::Res
 }
 
 /// Runs the steps in order and stops at the first that fails. `now` is the local time the
-/// templates see. The error is only for a record that cannot be written.
+/// templates see. A run ends at its start plus the time it took, so under `SIGIL_NOW` both ends
+/// come from the one clock. The error is only for a record that cannot be written.
 pub fn execute(
     paths: &Paths,
     log: &RunLog,
@@ -53,6 +56,7 @@ pub fn execute(
     mut record: RunRecord,
     now: &Zoned,
 ) -> sigil_core::Result<Ran> {
+    let began = Instant::now();
     let run = record.run.to_string();
     let lookup = |name: &str| match name {
         "date" => Some(now.strftime("%Y-%m-%d").to_string()),
@@ -88,7 +92,8 @@ pub fn execute(
         }
     }
     record.outcome = outcome;
-    record.finished = Some(Timestamp::now());
+    let took = SignedDuration::try_from(began.elapsed()).unwrap_or_default();
+    record.finished = Some(record.started.checked_add(took).unwrap_or(record.started));
     log.finish(&record)?;
     Ok(Ran { record, notes })
 }

@@ -104,7 +104,7 @@ fn concurrent_claims_of_one_slot_run_once() {
 }
 
 #[test]
-fn dead_pid_claim_is_reclaimed() {
+fn dead_pid_claim_is_not_taken_over_and_close_running_ends_it_once() {
     let home = tempfile::tempdir().unwrap();
     let mut child = std::process::Command::new("true").spawn().unwrap();
     let dead = child.id();
@@ -117,18 +117,47 @@ fn dead_pid_claim_is_reclaimed() {
     crashed.outcome = RunOutcome::Running { pid: dead };
     log.finish(&crashed).unwrap();
     assert!(log.records(&key().hook).records[0].is_abandoned());
+    assert_eq!(log.running(&key().hook).len(), 1);
 
-    let Claim::Claimed(taken) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
-        panic!("a running record whose process is dead is stale and reclaimed");
+    let Claim::SkippedDuplicate(held) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
+        panic!("a dead run's slot is never claimed again: it may have done its work");
     };
-    assert_ne!(taken.run, crashed.run);
-    assert_eq!(
-        taken.outcome,
-        RunOutcome::Running {
-            pid: std::process::id()
-        }
+    assert_eq!(held.run, crashed.run);
+
+    let at = now();
+    let closed = log
+        .close_running(&crashed, "died".to_owned(), at)
+        .unwrap()
+        .expect("the record was still running");
+    assert_eq!(closed.outcome, RunOutcome::Failed("died".to_owned()));
+    assert_eq!(closed.finished, Some(at));
+    assert!(log.running(&key().hook).is_empty());
+    assert!(
+        log.close_running(&crashed, "again".to_owned(), now())
+            .unwrap()
+            .is_none(),
+        "a second close finds the record already ended"
     );
-    assert_eq!(log.records(&key().hook).records, [taken]);
+    let on_disk = log.for_slot(&key()).unwrap().unwrap();
+    assert_eq!(on_disk.outcome, RunOutcome::Failed("died".to_owned()));
+}
+
+#[test]
+fn close_running_leaves_a_record_that_another_run_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let log = log_in(home.path());
+    let Claim::Claimed(claimed) = log.claim(&key(), FiredBy::Launchd, now()).unwrap() else {
+        panic!("first claim");
+    };
+    let mut stranger = claimed.clone();
+    stranger.run = RunId::generate();
+
+    let closed = log
+        .close_running(&stranger, "no".to_owned(), now())
+        .unwrap();
+
+    assert!(closed.is_none());
+    assert_eq!(log.for_slot(&key()).unwrap().unwrap().run, claimed.run);
 }
 
 #[test]

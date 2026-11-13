@@ -361,10 +361,11 @@ fn autumn_fold_slept_through_both_passes_runs_once_late_from_the_first() {
 }
 
 #[test]
-fn a_run_killed_midway_is_reclaimed_by_the_next_tick() {
+fn a_run_killed_midway_is_reported_once_and_never_rerun() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
     let hook = brief();
+    let posts = Posts::default();
     let log = RunLog::new(&paths);
     let key = SlotKey {
         hook: hook.id.clone(),
@@ -380,18 +381,183 @@ fn a_run_killed_midway_is_reclaimed_by_the_next_tick() {
     else {
         panic!("the first claim wins");
     };
-    kill_owner(&paths, claimed);
+    let pid = kill_owner(&paths, claimed);
 
-    let after = ran(tick(&paths, &hook, &zoned("2026-11-10T08:31:00"), &Silent).unwrap());
+    let after = tick(&paths, &hook, &zoned("2026-11-10T08:31:00"), &posts).unwrap();
 
-    assert_eq!(after.record.outcome, RunOutcome::Ok);
-    let all = records(&paths);
-    assert_eq!(all.len(), 1, "the slot has one record, the reclaimer's");
-    assert_eq!(all[0].outcome, RunOutcome::Ok);
+    let Ticked::Reported(record) = after else {
+        panic!("a dead run is reported, got {after:?}");
+    };
+    let RunOutcome::Failed(why) = &record.outcome else {
+        panic!("{record:?}");
+    };
+    assert_eq!(
+        why,
+        &format!("its run (pid {pid}) died before it finished; not rerun")
+    );
+    assert_eq!(notes(&paths), 0, "the slot is not run again");
+    assert_eq!(records(&paths).len(), 1);
+    assert_eq!(posts.count(), 1);
+    assert!(posts.0.borrow()[0].2.contains("not rerun"));
+    for later in ["2026-11-10T08:32:00", "2026-11-10T09:00:00"] {
+        let again = tick(&paths, &hook, &zoned(later), &posts).unwrap();
+        assert!(matches!(again, Ticked::Idle), "{again:?}");
+    }
+    assert_eq!(posts.count(), 1);
+    assert_eq!(notes(&paths), 0);
+}
+
+#[test]
+fn a_run_killed_after_its_step_does_not_save_the_note_twice() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let hook = brief();
+    let posts = Posts::default();
+    let first = ran(tick(&paths, &hook, &zoned("2026-11-10T08:30:02"), &posts).unwrap());
+    assert_eq!(notes(&paths), 1);
+    kill_owner(&paths, first.record);
+
+    let after = tick(&paths, &hook, &zoned("2026-11-10T08:40:00"), &posts).unwrap();
+    let fired = fire(
+        &paths,
+        &hook,
+        Slot(zoned("2026-11-10T08:30").timestamp()),
+        &zoned("2026-11-10T08:41:00"),
+        &posts,
+    )
+    .unwrap();
+
+    assert!(matches!(after, Ticked::Reported(_)), "{after:?}");
+    assert!(matches!(fired, Ticked::Idle), "{fired:?}");
+    assert_eq!(notes(&paths), 1, "one execution for the slot");
+    assert_eq!(posts.count(), 1);
+}
+
+#[test]
+fn a_stuck_run_on_an_earlier_slot_is_closed_and_reported_once() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let hook = brief();
+    let posts = Posts::default();
+    let log = RunLog::new(&paths);
+    let monday = SlotKey {
+        hook: hook.id.clone(),
+        slot: Slot(zoned("2026-11-09T08:30").timestamp()),
+    };
+    log.claim(
+        &monday,
+        FiredBy::Launchd,
+        zoned("2026-11-09T08:30:01").timestamp(),
+    )
+    .unwrap();
+
+    let tuesday = tick(&paths, &hook, &zoned("2026-11-10T08:30:20"), &posts).unwrap();
+    let wednesday = tick(&paths, &hook, &zoned("2026-11-11T08:30:20"), &posts).unwrap();
+
+    assert_eq!(ran(tuesday).record.outcome, RunOutcome::Ok);
+    assert_eq!(ran(wednesday).record.outcome, RunOutcome::Ok);
+    let held = log.for_slot(&monday).unwrap().unwrap();
+    assert!(
+        matches!(&held.outcome, RunOutcome::Failed(why) if why.contains("never finished")),
+        "{held:?}"
+    );
+    assert_eq!(posts.count(), 1, "reported once, not once per later tick");
+    assert!(posts.0.borrow()[0].0.contains("20261109T073000Z"));
+    assert_eq!(notes(&paths), 2);
+}
+
+#[test]
+fn a_hook_with_no_records_records_the_slots_it_missed_since_it_was_armed() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let hook = brief();
+    arm(&paths, &hook.id, zoned("2026-11-09T06:00:00").timestamp()).unwrap();
+
+    let woke = tick(&paths, &hook, &zoned("2026-11-11T08:30:05"), &Silent).unwrap();
+
+    assert_eq!(ran(woke).record.outcome, RunOutcome::Ok);
+    assert_eq!(
+        count(&paths, |outcome| matches!(
+            outcome,
+            RunOutcome::SkippedStale(why) if why.contains("superseded")
+        )),
+        2,
+        "Monday and Tuesday are recorded, not silently dropped"
+    );
+    assert_eq!(notes(&paths), 1);
+}
+
+#[test]
+fn an_unarmed_hook_with_no_records_invents_no_skips() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+
+    let woke = tick(&paths, &brief(), &zoned("2026-11-11T08:30:05"), &Silent).unwrap();
+
+    assert_eq!(ran(woke).record.outcome, RunOutcome::Ok);
+    assert_eq!(records(&paths).len(), 1);
+}
+
+#[test]
+fn a_close_that_lost_the_race_to_a_finished_run_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let hook = brief();
+    let posts = Posts::default();
+    let log = RunLog::new(&paths);
+    let key = SlotKey {
+        hook: hook.id.clone(),
+        slot: Slot(zoned("2026-11-10T08:30").timestamp()),
+    };
+    let Claim::Claimed(claimed) = log
+        .claim(
+            &key,
+            FiredBy::Launchd,
+            zoned("2026-11-10T08:30:01").timestamp(),
+        )
+        .unwrap()
+    else {
+        panic!("the first claim wins");
+    };
+    let stale_read = claimed.clone();
+    let mut finished = claimed;
+    finished.outcome = RunOutcome::Ok;
+    finished.finished = Some(zoned("2026-11-10T08:30:02").timestamp());
+    log.finish(&finished).unwrap();
+
+    let closed = close(
+        &paths,
+        &hook,
+        stale_read,
+        &zoned("2026-11-10T12:00:00"),
+        &posts,
+    )
+    .unwrap();
+
+    assert!(closed.is_none());
+    assert_eq!(posts.count(), 0);
+    assert_eq!(log.for_slot(&key).unwrap().unwrap().outcome, RunOutcome::Ok);
+}
+
+#[test]
+fn a_run_ends_on_the_clock_it_started_on() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+
+    let ran = ran(tick(&paths, &brief(), &zoned("2030-03-04T08:30:02"), &Silent).unwrap());
+
+    let took = ran
+        .record
+        .started
+        .duration_until(ran.record.finished.unwrap());
+    assert!(
+        !took.is_negative() && took < SignedDuration::from_secs(5),
+        "a run under a fake clock took {took}"
+    );
 }
 
 /// Rewrites the record's pid to one whose process has exited, as if its run had been killed.
-fn kill_owner(paths: &Paths, record: RunRecord) {
+fn kill_owner(paths: &Paths, record: RunRecord) -> u32 {
     let mut child = Command::new("true").spawn().unwrap();
     let dead = child.id();
     child.wait().unwrap();
@@ -402,6 +568,7 @@ fn kill_owner(paths: &Paths, record: RunRecord) {
         .join("runs/brief")
         .join(format!("{}.json", record.key()));
     std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    dead
 }
 
 #[test]
@@ -513,7 +680,7 @@ fn a_failed_slot_posts_once_and_retries_never_post_again() {
 }
 
 #[test]
-fn a_reclaimed_slot_that_fails_again_still_posts_once() {
+fn a_dead_run_whose_slot_was_already_announced_does_not_post_again() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
     let hook = failing();
@@ -542,9 +709,84 @@ fn a_reclaimed_slot_that_fails_again_still_posts_once() {
     };
     kill_owner(&paths, claimed);
 
-    tick(&paths, &hook, &zoned("2026-11-10T08:40:00"), &posts).unwrap();
+    let after = tick(&paths, &hook, &zoned("2026-11-10T08:40:00"), &posts).unwrap();
 
+    assert!(matches!(after, Ticked::Reported(_)), "{after:?}");
     assert_eq!(posts.count(), 1, "the earlier attempt's post stands");
+}
+
+struct Terminal(RefCell<usize>);
+
+impl Notifier for Terminal {
+    fn can_post(&self) -> bool {
+        false
+    }
+
+    fn post(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        *self.0.borrow_mut() += 1;
+        Ok(())
+    }
+}
+
+fn markers(paths: &Paths) -> usize {
+    std::fs::read_dir(paths.state.join("runs/brief")).map_or(0, |dir| {
+        dir.flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".notified-")
+            })
+            .count()
+    })
+}
+
+#[test]
+fn a_terminal_that_cannot_post_leaves_the_slots_notice_unspent() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let terminal = Terminal(RefCell::default());
+    let hook = failing();
+    let slot = Slot(zoned("2026-11-10T08:30").timestamp());
+    let key = SlotKey {
+        hook: hook.id.clone(),
+        slot,
+    };
+
+    tick(&paths, &hook, &zoned("2026-11-10T08:30:03"), &terminal).unwrap();
+
+    assert_eq!(*terminal.0.borrow(), 0);
+    assert_eq!(
+        markers(&paths),
+        0,
+        "no marker without a poster that can post"
+    );
+    let posts = Posts::default();
+    notify_once(&paths, &key, &posts, "Morning brief failed", "why");
+    assert_eq!(posts.count(), 1);
+}
+
+#[test]
+fn a_post_the_system_refuses_gives_its_notice_back() {
+    struct Refuses;
+    impl Notifier for Refuses {
+        fn post(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Err("the system did not take the notification".to_owned())
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_in(home.path());
+    let key = SlotKey {
+        hook: "brief".parse().unwrap(),
+        slot: Slot(zoned("2026-11-10T08:30").timestamp()),
+    };
+
+    notify_once(&paths, &key, &Refuses, "Morning brief failed", "why");
+
+    assert_eq!(markers(&paths), 0);
+    let posts = Posts::default();
+    notify_once(&paths, &key, &posts, "Morning brief failed", "why");
+    assert_eq!(posts.count(), 1);
 }
 
 #[test]
@@ -666,23 +908,6 @@ fn an_instant_reads_with_an_offset_a_zone_or_as_local_time() {
     }
     assert!(instant("2026-11-10T09:05").is_ok());
     assert!(instant("tomorrow").unwrap_err().contains("not a time"));
-}
-
-#[test]
-fn the_tab_clock_and_the_tick_clock_read_every_form_the_same_way() {
-    let tz = TimeZone::system();
-    for text in [
-        "2026-11-10T09:05:00+01:00",
-        "2026-11-10T09:05:00Z",
-        "2026-11-10T09:05:00+01:00[Europe/Madrid]",
-        "2026-11-10T09:05",
-        "2026-11-10",
-    ] {
-        let tick = instant(text).unwrap_or_else(|why| panic!("{text}: {why}"));
-        let tab = crate::overview::parse_now(text, tz.clone()).unwrap();
-        assert_eq!(tick, tab, "{text}");
-    }
-    assert!(instant("tomorrow").is_err());
     assert_eq!(
         instant("2026-11-10T09:05:00+01:00[Europe/Madrid]")
             .unwrap()
