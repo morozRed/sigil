@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser};
+use install::Uninstall;
 
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)");
 
@@ -43,6 +44,7 @@ commands! {
     Search in search,
     Index in index,
     Ingest in ingest, Sessions in sessions,
+    Install in install, Uninstall, Quit in quit, Notify in notify,
 }
 
 /// Run the capture panel. Everything after `panel` goes to Rune (--snap, --tree, --script; --help lists them).
