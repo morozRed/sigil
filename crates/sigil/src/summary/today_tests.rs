@@ -95,3 +95,36 @@ fn an_emphasized_outcome_and_a_waiting_line_keep_their_colors() {
     assert_eq!(lines[1].text, "codex needs one answer from you.");
     assert_eq!(lines[1].spans[1].1, Tone::Waiting);
 }
+
+#[test]
+fn changing_profiles_hides_the_old_summary_while_the_attempt_is_throttled() {
+    let (_home, paths, mut config, now) = setup();
+    note(&paths, &now, "An outcome for the first provider.");
+    refresh(&paths, &config, &now, &|_| {}, |_, _| {
+        Ok("The first summary.".into())
+    })
+    .unwrap();
+
+    config.summary.agent = Some("other".parse().unwrap());
+    let publish = |lines: Vec<Line>| {
+        assert!(!lines.iter().any(|line| line.text == "The first summary."));
+    };
+    refresh(&paths, &config, &now, &publish, |_, _| {
+        panic!("changing profiles does not bypass the interval")
+    })
+    .unwrap();
+    let later = "2026-11-13T09:10:00+00:00[UTC]".parse().unwrap();
+    let results = RefCell::new(Vec::new());
+    refresh(
+        &paths,
+        &config,
+        &later,
+        &|lines| {
+            publish(lines.clone());
+            results.replace(lines);
+        },
+        |_, _| Ok("The other summary.".into()),
+    )
+    .unwrap();
+    assert_eq!(*results.borrow(), [Line::plain("The other summary.")]);
+}

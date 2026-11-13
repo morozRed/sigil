@@ -105,6 +105,7 @@ pub struct TabsState {
     hold: Option<Instant>,
     pub today: Today,
     pub today_summary: TodaySummary,
+    summary_on_summon: bool,
     pub agents: Agents,
     pub brief: BriefTab,
     brief_on_summon: bool,
@@ -120,6 +121,7 @@ impl TabsState {
             self.tab = Tab::Today;
         }
         self.brief_pending = self.brief_on_summon;
+        self.summary_on_summon = true;
         self.picked = None;
         self.hold = None;
         self.mods_held = false;
@@ -158,7 +160,11 @@ impl TabsState {
 
     pub fn take_brief(&mut self, shown: bool) -> bool {
         let landed = self.brief.take();
-        if shown && landed.is_some() && self.brief_pending && self.brief.unread() {
+        if shown
+            && landed.is_some()
+            && std::mem::take(&mut self.brief_pending)
+            && self.brief.unread()
+        {
             self.show_brief();
             self.brief.mark_shown();
             return true;
@@ -167,6 +173,12 @@ impl TabsState {
             self.brief.mark_shown();
         }
         landed.unwrap_or(false)
+    }
+
+    pub fn request_summon_summary(&mut self, shown: bool) {
+        if shown && !self.brief_pending && std::mem::take(&mut self.summary_on_summon) {
+            self.request_summary();
+        }
     }
 
     pub fn attach(&mut self, paths: sigil_core::Paths) {
@@ -190,7 +202,6 @@ impl TabsState {
     pub fn refresh(&self) {
         self.brief.request();
         self.today.request();
-        self.request_summary();
         self.agents.request();
         if self.tab == Tab::Hooks {
             self.hooks.request();

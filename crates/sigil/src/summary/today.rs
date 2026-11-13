@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures_channel::oneshot;
 use serde::{Deserialize, Serialize};
-use sigil_agents::{AgentState, LiveStore, Timestamp};
+use sigil_agents::{LiveStore, Timestamp};
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
 use sigil_core::{Config, Paths, frontmatter};
 use sigil_hooks::overview::Zoned;
@@ -350,12 +350,12 @@ fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<Cont
         .into_iter()
         .filter(|live| live.last_event >= start && live.last_event <= end)
     {
-        let state = match live.state {
-            AgentState::Running => "running",
-            AgentState::WaitingOnYou => "waiting on you",
-            AgentState::Done { .. } => "done",
-        };
-        let entry = format!("{} in {} is {state}", live.tool.as_str(), live.project());
+        let entry = format!(
+            "{} in {} is {}",
+            live.tool.as_str(),
+            live.project(),
+            live.state
+        );
         hash_field(&mut hash, live.session.as_str().as_bytes());
         hash_field(&mut hash, entry.as_bytes());
         hash_field(&mut hash, &live.last_event.as_nanosecond().to_le_bytes());

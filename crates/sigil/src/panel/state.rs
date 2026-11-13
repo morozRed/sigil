@@ -225,6 +225,7 @@ impl Panel {
     /// reread.
     pub fn on_tabs_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
         let landed = self.tabs.take_landed() | self.tabs.take_brief(self.shown);
+        self.tabs.request_summon_summary(self.shown);
         let (revealed, wait) = self.tabs.on_due(now);
         let watching = self.shown && self.tabs.tab == Tab::Agents;
         let mut effects: Vec<_> = wait.into_iter().map(Effect::Wake).collect();
