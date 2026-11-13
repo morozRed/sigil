@@ -70,6 +70,18 @@ fn tilde_in_notes_dir_expands() {
     assert_eq!(resolved.state, lane.join("state"));
 }
 
+#[test]
+fn path_resolution_ignores_invalid_agent_settings_but_rejects_an_invalid_notes_dir() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = root.path().join("config.yaml");
+    std::fs::write(&config, "notes_dir: visible\nagents: invalid\n").expect("config");
+    let resolved = resolve_with(Some(root.path()), root.path()).expect("paths resolve");
+    assert_eq!(resolved.notes, root.path().join("visible"));
+    assert!(Config::load(&config).is_err());
+    std::fs::write(&config, "notes_dir: [invalid]\n").expect("config");
+    assert!(resolve_with(Some(root.path()), root.path()).is_err());
+}
+
 const RESOLVE: &str = "SIGIL_TEST_RESOLVE";
 
 /// `Paths::resolve` reads the process environment, so it runs in a child test process.

@@ -38,14 +38,13 @@ impl Ask {
     }
 
     fn ask(self) -> Result<ExitCode, Box<dyn Error>> {
-        let paths = Paths::resolve()?;
+        let (paths, config) = Paths::resolve_with_config()?;
         paths.ensure()?;
-        self.ask_in(&paths)
+        self.ask_in(&paths, &config)
     }
 
-    fn ask_in(self, paths: &Paths) -> Result<ExitCode, Box<dyn Error>> {
-        let config = Config::load(&paths.config_file())?;
-        let profile = sigil_acp::find(&config, self.agent.as_ref())?;
+    fn ask_in(self, paths: &Paths, config: &Config) -> Result<ExitCode, Box<dyn Error>> {
+        let profile = sigil_acp::find(config, self.agent.as_ref())?;
         let cwd = match self.cwd {
             Some(cwd) => cwd,
             None => std::env::current_dir()?,
@@ -62,7 +61,7 @@ impl Ask {
 
         let session = &finished.session;
         if !session.reply.is_empty() && !session.reply.ends_with('\n') {
-            println!();
+            let _ = writeln!(std::io::stdout().lock());
         }
         let (code, said) = match &session.outcome {
             Some(Outcome::Stopped(StopReason::Cancelled)) => (ExitCode::from(130), "cancelled"),
@@ -75,7 +74,10 @@ impl Ask {
             None => (ExitCode::FAILURE, "unfinished"),
         };
         if let Some(path) = &finished.path {
-            say(&format!("{said}, {}", path.strip_prefix(&paths.home).unwrap_or(path).display()));
+            say(&format!(
+                "{said}, {}",
+                path.strip_prefix(&paths.home).unwrap_or(path).display()
+            ));
         }
         Ok(code)
     }
@@ -155,6 +157,7 @@ mod tests {
              {{ service: {service}, account: nobody }} }}\n"
         );
         std::fs::write(paths.config_file(), config).unwrap();
+        let config = Config::load(&paths.config_file()).unwrap();
         let ask = |note: Option<&str>, cwd: &Path| Ask {
             prompt: vec!["ping".into()],
             agent: Some("vault".parse().unwrap()),
@@ -163,16 +166,19 @@ mod tests {
         };
 
         let said = ask(Some("missing-note.md"), &dir)
-            .ask_in(&paths)
+            .ask_in(&paths, &config)
             .unwrap_err()
             .to_string();
         assert!(said.contains("missing-note.md"), "{said}");
         let said = ask(None, &dir.join("no-such-dir"))
-            .ask_in(&paths)
+            .ask_in(&paths, &config)
             .unwrap_err()
             .to_string();
         assert!(said.contains("no-such-dir"), "{said}");
-        let said = ask(None, &dir).ask_in(&paths).unwrap_err().to_string();
+        let said = ask(None, &dir)
+            .ask_in(&paths, &config)
+            .unwrap_err()
+            .to_string();
         assert!(said.contains("Keychain"), "{said}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -191,7 +197,11 @@ mod tests {
         let root = Path::new("/");
 
         for cwd in [&home, &dir.join("Users"), &dir, root, &link] {
-            assert!(home_warning(cwd, Some(&home)).is_some(), "{}", cwd.display());
+            assert!(
+                home_warning(cwd, Some(&home)).is_some(),
+                "{}",
+                cwd.display()
+            );
         }
         let linked_home = link.join("me");
         assert!(home_warning(&home, Some(&linked_home)).is_some());

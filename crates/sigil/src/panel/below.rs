@@ -45,11 +45,6 @@ pub fn view(state: &TabsState) -> Option<El> {
     )
 }
 
-/// Called for keys the field leaves alone. True takes the key.
-pub fn on_key(state: &mut TabsState, event: &rune::KeyEvent) -> bool {
-    state.on_key(event, false) != super::tabs::Keyed::Ignored
-}
-
 fn tabs_row(state: &TabsState) -> El {
     row()
         .key("tabs")
@@ -84,7 +79,8 @@ fn tab_button(state: &TabsState, tab: Tab) -> El {
         .py(TAB_PAD)
         .radius(TAB_RADIUS)
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
-            s.panel.tabs.select(tab);
+            let refresh = s.panel.select_tab(tab);
+            s.run(refresh, tx);
             tx.focus("field", false);
         })
         .child(name)

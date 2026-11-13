@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use jiff::Timestamp;
@@ -266,6 +267,21 @@ pub struct Note {
 }
 
 impl Note {
+    pub fn agent_location(&self) -> (Option<&str>, Option<&str>) {
+        let get = |key| self.extra.get(key).and_then(serde_yaml_ng::Value::as_str);
+        (get("cwd"), get("branch"))
+    }
+
+    pub fn set_agent_location(&mut self, cwd: &Path, branch: Option<&str>) {
+        self.extra
+            .insert("cwd".into(), cwd.display().to_string().into());
+        if let Some(branch) = branch {
+            self.extra.insert("branch".into(), branch.into());
+        } else {
+            self.extra.remove("branch");
+        }
+    }
+
     pub fn new(body: impl Into<String>, source: Source) -> Note {
         Note::with_id(NoteId::generate(), body, source)
     }

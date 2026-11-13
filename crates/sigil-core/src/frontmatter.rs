@@ -207,7 +207,7 @@ fn mapping(yaml: &str) -> Result<Mapping, String> {
 
 /// The first `---` line after the opening one closes the frontmatter. Sigil's YAML never holds
 /// such a line, since block strings are indented, so everything after it is body, `---` or not.
-fn split(text: &str) -> Result<Option<(&str, &str)>, String> {
+pub fn split(text: &str) -> Result<Option<(&str, &str)>, String> {
     let Some(rest) = text
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))
