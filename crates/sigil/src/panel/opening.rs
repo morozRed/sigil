@@ -2,6 +2,8 @@
 //! frame's time, so a headless script and the app draw the same frame. The only per-frame work
 //! is `tick`, and it stops when the plate has settled, so a key typed after that pays nothing.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use rune::{Anim, CubicBezier, Easing, El, Spring, Transition, Tx, el};
@@ -29,6 +31,9 @@ const STAR_SCALE_FROM: f32 = 0.7;
 /// (spike A7). Rune does not ask again once the plate shows, so the first frame must already
 /// let the field hold it.
 const HIDDEN: f32 = 0.01;
+/// How long a summon waits for its first visible frame before the clock starts anyway, so a
+/// frame hook that never reports one leaves a late opening and not a blank panel.
+const STALL_LIMIT: f32 = 1.0;
 
 const DRAW: CubicBezier = CubicBezier::new(0.45, 0.0, 0.2, 1.0);
 /// CSS `ease-out`, the curve `.r-input > *` fades on.
@@ -61,8 +66,9 @@ pub struct OpeningState {
     pub stage: Stage,
     pub started: Instant,
     pub snapped: bool,
-    /// The clock starts at the first frame after the summon, so the stall before it (risk 24)
-    /// does not use up the opening.
+    /// The clock runs. It starts at the first frame drawn on the shown window (`arrive`), so
+    /// neither the hidden pre-render nor the occluded wait after the summon (risk 24) uses up
+    /// the opening. Until then the pose is the opening's first, and `started` is the summon.
     anchored: bool,
     /// Stages 1 to 3 have finished drawing.
     rested: bool,
@@ -82,12 +88,21 @@ impl OpeningState {
         }
     }
 
+    /// True until the first visible frame starts the clock.
+    pub fn expects_frame(&self) -> bool {
+        !self.anchored
+    }
+
     fn elapsed(&self, now: Instant) -> f32 {
+        if !self.anchored {
+            return 0.0;
+        }
         now.saturating_duration_since(self.started).as_secs_f32()
     }
 
     /// Advance to the frame at `now`. `redraw` says the pose changed, and `wake` when the next
-    /// frame is due. Both are empty once a key snapped the opening or stage 4 began.
+    /// frame is due. Before the first visible frame only the stall limit is asked for. Both are
+    /// empty once a key snapped the opening and once stage 4 began.
     fn step(&mut self, now: Instant) -> Step {
         if self.snapped {
             return Step {
@@ -96,6 +111,13 @@ impl OpeningState {
             };
         }
         if !self.anchored {
+            let waited = now.saturating_duration_since(self.started).as_secs_f32();
+            if waited < STALL_LIMIT {
+                return Step {
+                    redraw: false,
+                    wake: Some(Duration::from_secs_f32(STALL_LIMIT - waited)),
+                };
+            }
             self.started = now;
             self.anchored = true;
         }
@@ -123,9 +145,48 @@ struct Step {
     wake: Option<Duration>,
 }
 
+const IDLE: u8 = 0;
+const WAITING: u8 = 1;
+const SEEN: u8 = 2;
+
+/// Carries "a frame is on screen" from Rune's frame hook to `poll`. Rune also draws a hidden
+/// launcher's frames and keeps polling a shown window it cannot yet draw, so neither the summon
+/// nor the first poll is the moment the user sees the panel.
+#[derive(Clone, Default)]
+pub struct Arrival(Arc<AtomicU8>);
+
+impl Arrival {
+    /// A summon started an opening that waits for its first visible frame.
+    pub fn expect(&self) {
+        self.0.store(WAITING, Ordering::Release);
+    }
+
+    /// A frame was drawn on a shown window. True when an opening was waiting for it.
+    pub fn arrived(&self) -> bool {
+        self.0
+            .compare_exchange(WAITING, SEEN, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn take(&self) -> bool {
+        self.0
+            .compare_exchange(SEEN, IDLE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 /// Called once per summon. The opening begins at `now`.
 pub fn start(now: Instant) -> OpeningState {
     OpeningState::new(now, reduces_motion())
+}
+
+/// Starts the clock at `drawn`, the time of the first frame on screen, once `arrival` says it
+/// came. That frame was built at the opening's first pose, so it is the opening's time 0.
+pub fn arrive(state: &mut OpeningState, arrival: &Arrival, drawn: Instant) {
+    if arrival.take() && !state.anchored {
+        state.started = drawn;
+        state.anchored = true;
+    }
 }
 
 /// Called from `poll` before each frame. True when the pose changed, so the view is rebuilt.
@@ -133,6 +194,11 @@ pub fn tick(state: &mut OpeningState, now: Instant, tx: &mut Tx) -> bool {
     let step = state.step(now);
     if let Some(after) = step.wake {
         tx.wake_after(after);
+    }
+    if step.redraw {
+        // The window asks for its height on the commit's spring, which would trail the
+        // plate's bottom edge past 48 pt. Every element of the opening is already instant.
+        tx.instant();
     }
     step.redraw
 }
@@ -228,7 +294,9 @@ impl Pose {
                 height: lerp(MARK, FIELD_ROW, curve(EASE, FIELD_AT, ms(340.0))),
                 top: lerp(MARK_TOP, 0.0, roll),
                 radius: lerp(MARK_CORNER, CORNER, curve(ROLL, FIELD_AT, ms(300.0))),
-                opacity: linear(0.0, ms(90.0)).max(HIDDEN),
+                // `#shell` is at opacity 0 until `data-stage` reaches `field`, so stage 1 shows the
+                // star alone.
+                opacity: linear(FIELD_AT, ms(90.0)).max(HIDDEN),
             },
             field: lerp(
                 HIDDEN,
@@ -299,15 +367,23 @@ impl Pose {
                 .opacity(self.star.opacity)
                 .opacity_motion(Anim::INSTANT)
                 .scale(self.star.scale)
-                .scale_motion(Anim::INSTANT),
+                .scale_motion(Anim::INSTANT)
+                .inert(),
         )
         .child(badge::star(self.star.drawn, self.star.turn));
 
         // The window is as tall as the root's in-flow children, and the shell is out of flow
         // until it lands, so a strut keeps the window at the settled field row meanwhile.
+        // The design's plate reaches past 48 pt while it rolls, because its top moves up more
+        // slowly than its height grows, so the strut and with it the window follow the plate's
+        // bottom edge until the plate rests, and no taller window outlives the opening.
         let strut = el()
             .key("strut")
-            .h(if self.extended { 0.0 } else { FIELD_ROW })
+            .h(if self.extended {
+                0.0
+            } else {
+                FIELD_ROW.max(s.top + s.height)
+            })
             .motion(Spring::NONE);
         owned(el().key("stage").w(WIDTH))
             .child(strut)

@@ -15,8 +15,18 @@ fn at(t0: Instant, seconds: f32) -> Instant {
     t0 + Duration::from_secs_f32(seconds)
 }
 
-fn playing(t0: Instant) -> OpeningState {
+fn waiting(t0: Instant) -> OpeningState {
     OpeningState::new(t0, false)
+}
+
+/// An opening whose clock started at `t0`, the first visible frame.
+fn playing(t0: Instant) -> OpeningState {
+    let arrival = Arrival::default();
+    arrival.expect();
+    assert!(arrival.arrived());
+    let mut state = waiting(t0 - Duration::from_secs(1));
+    arrive(&mut state, &arrival, t0);
+    state
 }
 
 /// Every `later(N` or `later(A + B` delay in `summon()`, in the order the design waits them.
@@ -209,17 +219,86 @@ fn no_key_plays_all_four_stages() {
 }
 
 #[test]
-fn the_clock_starts_at_the_first_frame_after_the_summon() {
-    let t0 = Instant::now();
-    let mut state = playing(t0);
-    let first = at(t0, 0.255);
-    state.step(first);
-    assert_eq!(
-        pose(&state, first),
-        pose(&playing(first), first),
-        "a 255 ms stall before frame 0 is not opening time"
+fn stage_1_shows_the_star_alone() {
+    for ms in 0..(FIELD_AT * 1000.0) as u32 {
+        let pose = Pose::at(ms as f32 / 1000.0);
+        assert_eq!(
+            pose.shell.opacity, HIDDEN,
+            "the plate waits for stage 2 as summon.html's #shell does, at {ms} ms"
+        );
+    }
+    assert!(Pose::at(FIELD_AT - 0.001).star.opacity > 0.99);
+    let half = Pose::at(FIELD_AT + ms(45.0)).shell.opacity;
+    assert!(
+        (half - 0.5).abs() < 0.02,
+        "linear over 90 ms from stage 2: {half}"
     );
-    assert_eq!(state.started, first);
+    assert_eq!(Pose::at(FIELD_AT + ms(90.0)).shell.opacity, 1.0);
+}
+
+#[test]
+fn a_stall_before_the_first_visible_frame_is_not_opening_time() {
+    let t0 = Instant::now();
+    let mut state = waiting(t0);
+    for seconds in [0.0, 0.1, 0.255, 0.6] {
+        let now = at(t0, seconds);
+        let step = state.step(now);
+        assert!(!step.redraw, "nothing is drawn yet at {seconds}");
+        assert_eq!(pose(&state, now), Pose::at(0.0), "{seconds}");
+    }
+    let unseen = Arrival::default();
+    unseen.expect();
+    arrive(&mut state, &unseen, at(t0, 0.6));
+    assert_eq!(
+        pose(&state, at(t0, 0.9)),
+        Pose::at(0.0),
+        "a frame that has not been drawn starts no clock"
+    );
+
+    let first = at(t0, 0.255);
+    let state = playing(first);
+    for seconds in [0.0, 0.05, 0.2, FIELD_AT - 0.001] {
+        assert_eq!(
+            pose(&state, at(first, seconds)),
+            Pose::at(seconds),
+            "{seconds} s after the first visible frame"
+        );
+    }
+    assert_eq!(
+        pose(&state, at(first, FIELD_AT - 0.001)).stage,
+        Stage::Sigil
+    );
+    assert_eq!(pose(&state, at(first, FIELD_AT)).stage, Stage::Field);
+}
+
+#[test]
+fn a_summon_no_frame_ever_answers_opens_after_the_stall_limit() {
+    let t0 = Instant::now();
+    let mut state = waiting(t0);
+    let step = state.step(at(t0, STALL_LIMIT - 0.01));
+    assert!(!step.redraw && step.wake.is_some_and(|w| w.as_secs_f32() < 0.02));
+    let late = at(t0, STALL_LIMIT + 0.01);
+    assert!(state.step(late).redraw, "the clock starts and draws");
+    assert_eq!(pose(&state, late), Pose::at(0.0));
+    assert_eq!(state.started, late);
+    assert_eq!(pose(&state, at(late, 0.1)), Pose::at(0.1));
+}
+
+#[test]
+fn an_arrival_is_taken_once_and_only_when_expected() {
+    let arrival = Arrival::default();
+    assert!(
+        !arrival.arrived(),
+        "a hidden launcher's frame is not awaited"
+    );
+    arrival.expect();
+    assert!(arrival.arrived());
+    assert!(!arrival.arrived(), "later frames are not the first");
+    let t0 = Instant::now();
+    let mut state = waiting(t0);
+    arrive(&mut state, &arrival, t0);
+    arrive(&mut state, &arrival, at(t0, 5.0));
+    assert_eq!(state.started, t0, "the clock starts once");
 }
 
 #[test]
@@ -238,7 +317,7 @@ fn escape_mid_opening_hides_and_keeps_draft() {
     panel.on_hotkey();
     panel.on_summon(t0, None);
     panel.on_focus(true);
-    panel.opening.step(t0);
+    panel.opening = playing(t0);
     let mid = at(t0, 0.2);
     assert!(!pose(&panel.opening, mid).extended);
     panel.edit.insert("half a thou");
@@ -285,11 +364,14 @@ fn host(home: &std::path::Path) -> Host {
         perf: Default::default(),
         origin,
         frame_now: origin,
+        arrival: Default::default(),
     }
 }
 
 fn summoned(home: &std::path::Path) -> Run<Host> {
-    summoned_as(home, false)
+    let mut run = summoned_as(home, false);
+    first_frame(&mut run);
+    run
 }
 
 /// `reduced` is what `start` decides under Reduce Motion, in place before the first frame.
@@ -415,23 +497,160 @@ fn a_settled_panel_asks_for_no_more_frames() {
     }
 }
 
+/// What `on_frame_encoded` does for the first frame drawn on a shown window.
+fn first_frame(run: &mut Run<Host>) {
+    run.rt
+        .update(|s, _| assert!(s.arrival.arrived(), "an opening awaits its first frame"));
+}
+
+/// The height `fit_content_height` asks the window for: the root's in-flow content, which is
+/// the strut until stage 4 and the plate after it.
+fn window_height(run: &Run<Host>) -> f32 {
+    let height = |key: &str| run.rt.presented(key).expect("drawn").0[3];
+    match height("strut") {
+        0.0 => height("shell"),
+        strut => strut,
+    }
+}
+
+#[test]
+fn the_opening_waits_for_the_first_visible_frame() {
+    let home = scratch_home();
+    let mut run = summoned_as(&home, false);
+    run.play(0.5);
+    let waiting = shell_width(&run);
+    first_frame(&mut run);
+    run.play(0.25);
+    let early = shell_width(&run);
+    run.play(0.4);
+    let rolling = shell_width(&run);
+    run.play(2.0);
+    let settled = shell_width(&run);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(waiting, 28.0, "half a second of stall used none of stage 1");
+    assert_eq!(early, 28.0, "stage 1 plays its full {FIELD_AT} s after it");
+    assert!(rolling > 28.0 && rolling < 720.0, "{rolling}");
+    assert_eq!(settled, 720.0);
+}
+
+#[test]
+fn a_panel_no_frame_report_reaches_still_opens() {
+    let home = scratch_home();
+    let mut run = summoned_as(&home, false);
+    run.play(STALL_LIMIT as f64 + 0.15);
+    let early = shell_width(&run);
+    run.play(2.0);
+    let settled = shell_width(&run);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(early, 28.0, "the late opening starts at stage 1");
+    assert_eq!(settled, 720.0, "and ends settled, not blank");
+}
+
+#[test]
+fn the_window_is_as_tall_as_the_plate_while_it_overshoots() {
+    let home = scratch_home();
+    let mut run = summoned(&home);
+    let (mut bottom, mut rest) = (0.0f32, vec![]);
+    for frame in 0..240 {
+        run.step();
+        let (shell, _) = run.rt.presented("shell").expect("the shell is drawn");
+        let reach = shell[1] + shell[3];
+        bottom = bottom.max(reach);
+        let window = window_height(&run);
+        assert!(
+            window + 0.05 >= reach,
+            "frame {frame}: the window ends at {window} and the plate at {reach}"
+        );
+        if frame as f32 / 120.0 > REST_AT + 0.05 {
+            rest.push(window);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(
+        bottom > 51.0,
+        "the design's plate reaches {bottom}, past 48"
+    );
+    assert!(
+        rest.iter().all(|h| *h == 48.0),
+        "no taller window outlives the opening: {rest:?}"
+    );
+}
+
+#[test]
+fn a_snapped_panel_has_no_taller_window() {
+    let home = scratch_home();
+    let mut run = summoned(&home);
+    run.play(0.45);
+    type_a(&mut run);
+    let height = window_height(&run);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(height, 48.0);
+}
+
+#[test]
+fn the_star_takes_no_input() {
+    let home = scratch_home();
+    let mut run = summoned(&home);
+    for seconds in [0.1, 0.6] {
+        run.play(seconds);
+        let star = run
+            .rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("star"))
+            .expect("the star is drawn");
+        assert!(star.inert, "inert {seconds} s into the opening");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The orange segments the star's outline is drawn as, from the instances of the last frame.
+fn star_segments(run: &Run<Host>) -> usize {
+    let (star, _) = run.rt.presented("star").expect("the star is drawn");
+    run.rt
+        .instances
+        .iter()
+        .filter(|i| {
+            let [x, y, w, h] = i.rect;
+            let orange =
+                i.fill[3] > 0.05 && i.fill[0] > 0.9 * i.fill[3] && i.fill[2] < 0.1 * i.fill[3];
+            orange
+                && x >= star[0] - 2.0
+                && y >= star[1] - 2.0
+                && x + w <= star[0] + star[2] + 2.0
+                && y + h <= star[1] + star[3] + 2.0
+        })
+        .count()
+}
+
+#[test]
+fn the_star_is_drawn_on_in_step_with_the_opening() {
+    let home = scratch_home();
+    let mut run = summoned(&home);
+    run.play(0.05);
+    let begun = star_segments(&run);
+    run.play(0.05);
+    let early = star_segments(&run);
+    run.play(0.5);
+    let full = star_segments(&run);
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(0 < begun && begun < early, "{begun} then {early} segments");
+    assert!(
+        early < full,
+        "{early} segments 100 ms in, {full} once it is drawn"
+    );
+}
+
 /// The no-key opening raises no finding, so the plate's morph, the star's draw and slide and the
 /// field row's fade need no row. The first key moves the plate and the star, and lands the field
 /// row, in one frame, which is the snap the operator asked for, and the rows say so and nothing
 /// else.
 const ALLOW: &[AllowRow] = &[
     AllowRow::new(
-        "jump",
+        "fade-snap",
         "shell",
         "key-at-100ms",
-        "the first key snaps the plate to its settled size",
-    )
-    .max(6),
-    AllowRow::new(
-        "fade-snap",
-        "plate",
-        "key-at-100ms",
-        "the first key lands the field row at full opacity",
+        "the first key lands the plate, hidden through stage 1, at full opacity",
     )
     .max(1),
     AllowRow::new(

@@ -15,8 +15,18 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
+    tree_with(script, home, mark, out, &[])
+}
+
+/// The tree at `mark` with the opening skipped, so the window already has its settled height.
+fn settled_tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
+    tree_with(script, home, mark, out, &[("SIGIL_REDUCE_MOTION", "1")])
+}
+
+fn tree_with(script: &Path, home: &Path, mark: &str, out: &Path, env: &[(&str, &str)]) -> Value {
     let status = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .env("SIGIL_HOME", home)
+        .envs(env.iter().copied())
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
         .arg(script)
@@ -287,7 +297,8 @@ fn list_rows(tree: &Value) -> Vec<&Value> {
         .iter()
         .filter(|e| {
             let path = e["path"].as_str().unwrap_or_default();
-            path.contains("/list/rows/") && path.matches('/').count() == 6
+            path.split_once("/list/rows/")
+                .is_some_and(|(_, row)| !row.is_empty() && !row.contains('/'))
         })
         .collect()
 }
@@ -307,8 +318,16 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
     let home = dir.join("home");
     seed_today(&home, 12);
     let at = |mark: &str| tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
+    let settled = |mark: &str| {
+        settled_tree(
+            &script,
+            &home,
+            mark,
+            &dir.join(format!("{mark}-settled.json")),
+        )
+    };
 
-    let today = at("today");
+    let today = settled("today");
     assert_eq!(selected(&today), ["tab-today"]);
     assert_eq!(text_of(&today, "label").as_deref(), Some("Today so far"));
     let rows = list_rows(&today);
@@ -372,4 +391,71 @@ fn an_empty_day_says_so() {
         Some("Nothing captured today yet.")
     );
     assert!(list_rows(&today).is_empty());
+}
+
+fn opening_at(dir: &Path, mark: &str) -> Value {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/opening.json");
+    let out = dir.join(format!("{mark}.json"));
+    let status = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_HOME", dir.join("home"))
+        .env_remove("SIGIL_PERF")
+        .env_remove("SIGIL_REDUCE_MOTION")
+        .args(["panel", "--fps", "120", "--script"])
+        .arg(script)
+        .arg("--tree")
+        .arg(&out)
+        .args(["--at", &format!("mark:{mark}")])
+        .output()
+        .expect("sigil starts");
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    serde_json::from_slice(&fs::read(out).expect("tree written")).expect("tree is JSON")
+}
+
+fn opacity_of(tree: &Value, key: &str) -> f64 {
+    let element = tree["elements"]
+        .as_array()
+        .expect("elements")
+        .iter()
+        .find(|e| e["key"] == key)
+        .unwrap_or_else(|| panic!("{key} is in the tree"));
+    element["opacity"].as_f64().expect("opacity")
+}
+
+#[test]
+fn a_scripted_opening_starts_with_the_star_alone_and_its_window_follows_the_plate() {
+    let dir = scratch("panel-tree-opening");
+    let early = opening_at(&dir, "t200");
+    assert!(
+        opacity_of(&early, "star") > 0.99,
+        "the star is drawn 200 ms after the summon"
+    );
+    assert!(
+        opacity_of(&early, "shell") < 0.02,
+        "the plate waits for stage 2: {}",
+        opacity_of(&early, "shell")
+    );
+    for mark in ["t495", "t600", "t900", "t1600"] {
+        let tree = opening_at(&dir, mark);
+        let shell = rect_of(&tree, "shell");
+        let viewport = tree["viewport"][1].as_f64().expect("viewport height");
+        assert!(
+            viewport + 0.5 >= shell[1] + shell[3],
+            "{mark}: the window is {viewport} tall and the plate ends at {}",
+            shell[1] + shell[3]
+        );
+        if mark == "t495" {
+            assert!(shell[1] + shell[3] > 51.0, "the plate overshoots 48 here");
+        }
+        if mark == "t1600" {
+            assert_eq!(
+                viewport,
+                shell[1] + shell[3],
+                "{mark}: the settled window is the plate's height"
+            );
+        }
+    }
 }
