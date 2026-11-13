@@ -1,5 +1,6 @@
 //! What only makes sense inside the bundled app: its identity, its links and its notifications.
 
+pub mod brief;
 pub mod launch_services;
 pub mod notify;
 #[cfg(test)]

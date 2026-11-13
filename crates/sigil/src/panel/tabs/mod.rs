@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Mods};
 
 pub use agents::Agents;
+pub use brief::BriefTab;
 pub use hooks::HookList;
 pub use today::Today;
 
@@ -103,18 +104,26 @@ pub struct TabsState {
     hold: Option<Instant>,
     pub today: Today,
     pub agents: Agents,
+    pub brief: BriefTab,
+    brief_on_summon: bool,
+    brief_pending: bool,
     pub hooks: HookList,
 }
 
 impl TabsState {
     /// A fresh summon starts on whichever tab was last open, with nothing picked and no key held.
     pub fn on_summon(&mut self) {
+        if self.tab == Tab::Brief {
+            self.tab = Tab::Today;
+        }
+        self.brief_pending = self.brief_on_summon;
         self.picked = None;
         self.hold = None;
         self.mods_held = false;
     }
 
     pub fn select(&mut self, tab: Tab) -> Keyed {
+        self.brief_pending = false;
         let changed = self.tab != tab;
         if changed {
             self.picked = None;
@@ -128,13 +137,32 @@ impl TabsState {
         }
     }
 
+    pub fn enable_brief_on_summon(&mut self, enabled: bool) {
+        self.brief_on_summon = enabled;
+    }
+
+    pub fn take_brief(&mut self, shown: bool) -> bool {
+        let changed = self.brief.take();
+        if shown && self.brief_pending && self.brief.unread() {
+            self.select(Tab::Brief);
+            self.brief.mark_shown();
+            return true;
+        }
+        if shown && self.tab == Tab::Brief {
+            self.brief.mark_shown();
+        }
+        changed
+    }
+
     pub fn attach(&mut self, paths: sigil_core::Paths) {
+        self.brief.attach(paths.clone());
         self.hooks.attach(paths.clone());
         self.agents.attach(paths.clone());
         self.today.attach(paths);
     }
 
     pub fn set_waker(&self, waker: rune::Waker) {
+        self.brief.set_waker(waker.clone());
         self.hooks.set_waker(waker.clone());
         self.agents.set_waker(waker.clone());
         self.today.set_waker(waker);
@@ -144,6 +172,7 @@ impl TabsState {
     /// on them or a switch to their tab should find them ready, and the hooks only while their
     /// tab shows. Selecting the Hooks tab asks for them itself.
     pub fn refresh(&self) {
+        self.brief.request();
         self.today.request();
         self.agents.request();
         if self.tab == Tab::Hooks {
