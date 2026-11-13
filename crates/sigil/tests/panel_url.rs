@@ -9,7 +9,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn run(dir: &Path, events: &str) -> Output {
+fn run(dir: &Path, events: &str, args: &[&str]) -> Output {
     let script = dir.join("links.json");
     let events = format!(
         r#"{{"displays": [{{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}}], "events": [{events}]}}"#
@@ -20,6 +20,7 @@ fn run(dir: &Path, events: &str) -> Output {
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
         .arg(&script)
+        .args(args)
         .output()
         .expect("sigil starts")
 }
@@ -45,6 +46,7 @@ fn a_summon_link_places_the_panel_once_and_a_second_link_does_not_toggle_it() {
            {"t": 0.7, "open_url": "sigil://summon"},
            {"t": 0.9, "open_url": "sigil://summon"},
            {"t": 1.2, "type": "mark", "name": "end"}"#,
+        &[],
     );
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(placed(&out), 1, "{}", String::from_utf8_lossy(&out.stdout));
@@ -58,6 +60,7 @@ fn a_bad_link_is_logged_with_its_reason_and_changes_nothing() {
         r#"{"t": 0.3, "open_url": "sigil://open?note=../../etc/passwd"},
            {"t": 0.5, "open_url": "sigil://elsewhere"},
            {"t": 0.9, "type": "mark", "name": "end"}"#,
+        &[],
     );
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(placed(&out), 0, "a rejected link must not summon the panel");
@@ -79,6 +82,7 @@ fn an_oversized_link_is_logged_once_and_clipped_with_its_size() {
             r#"{{"t": 0.3, "open_url": "{huge}"}},
                {{"t": 0.9, "type": "mark", "name": "end"}}"#
         ),
+        &[],
     );
     assert!(out.status.success(), "{}", stderr(&out));
     let log = stderr(&out);
@@ -86,4 +90,21 @@ fn an_oversized_link_is_logged_once_and_clipped_with_its_size() {
     assert_eq!(ignored.len(), 1, "{log}");
     assert!(ignored[0].len() < 500, "{} bytes logged", ignored[0].len());
     assert!(ignored[0].contains("100018 bytes"), "{}", ignored[0]);
+}
+
+#[test]
+fn a_summon_link_lands_at_the_field_row_when_reopening() {
+    let dir = scratch("panel-url-reopen");
+    let tree = dir.join("tree.json");
+    let out = run(
+        &dir,
+        r#"{"t": 0.1, "open_url": "sigil://summon"},
+           {"t": 1.8, "type": "key", "name": "Escape"},
+           {"t": 2.5, "open_url": "sigil://summon"},
+           {"t": 2.567, "type": "mark", "name": "reopened"}"#,
+        &["--tree", tree.to_str().unwrap(), "--at", "mark:reopened"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let rendered: serde_json::Value = serde_json::from_slice(&fs::read(tree).unwrap()).unwrap();
+    assert_eq!(rendered["viewport"][1], 48.0);
 }

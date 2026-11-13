@@ -50,3 +50,7 @@ fn field(s: &Host) -> El {
         .on_input_key(keys::on_field_key)
         .on_submit(keys::on_submit)
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

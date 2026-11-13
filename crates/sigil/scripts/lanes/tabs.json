@@ -29,8 +29,8 @@
   {"t": 4.60, "type": "key", "name": "1", "cmd": true},
   {"t": 4.80, "type": "key", "name": "Down"},
   {"t": 4.90, "type": "key", "name": "Down"},
-  {"t": 5.40, "type": "mark", "name": "picked"},
-  {"t": 5.50, "type": "key", "name": "Up"},
-  {"t": 5.60, "type": "key", "name": "Up"},
-  {"t": 6.10, "type": "mark", "name": "wrapped"}
+  {"t": 5.90, "type": "mark", "name": "picked"},
+  {"t": 6.00, "type": "key", "name": "Up"},
+  {"t": 6.10, "type": "key", "name": "Up"},
+  {"t": 7.10, "type": "mark", "name": "wrapped"}
 ]}
