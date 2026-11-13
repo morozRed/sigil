@@ -4,6 +4,23 @@ use sigil_core::{Note, Source, Store};
 
 use super::*;
 
+fn refresh(
+    paths: &Paths,
+    config: &Config,
+    now: &Zoned,
+    publish: &impl Fn(Vec<Line>),
+    ask: impl FnOnce(String, Duration) -> Result<String, String>,
+) -> Result<(), String> {
+    super::refresh(
+        paths,
+        config,
+        now,
+        publish,
+        || false,
+        |prompt, timeout| Some(ask(prompt, timeout)),
+    )
+}
+
 fn setup() -> (tempfile::TempDir, Paths, Config, Zoned) {
     let home = tempfile::tempdir().unwrap();
     let config = Config {
@@ -115,4 +132,36 @@ fn changing_profiles_hides_the_old_summary_while_the_attempt_is_throttled() {
     )
     .unwrap();
     assert_eq!(*results.borrow(), [Line::plain("The other summary.")]);
+}
+
+#[test]
+fn shutdown_does_not_wait_for_a_blocked_index_update() {
+    let (_home, paths, config, _) = setup();
+    drop(Index::open(&paths).unwrap());
+    let mut writer = rusqlite::Connection::open(Index::file(&paths)).unwrap();
+    let lock = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let now = Zoned::now();
+    note(&paths, &now, "A new note needs an index write.");
+
+    let mut worker = Worker::spawn(paths.clone(), config).unwrap();
+    let thread = worker.thread.take().unwrap();
+    worker.requests.send(None).unwrap();
+    worker
+        .results
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the worker publishes the cache before reading the index");
+
+    let (stopped, finished) = mpsc::channel();
+    let shutting_down = std::thread::spawn(move || {
+        drop(worker);
+        stopped.send(()).unwrap();
+    });
+    let shutdown = finished.recv_timeout(Duration::from_secs(2));
+    drop(lock);
+    shutting_down.join().unwrap();
+    thread.join().unwrap();
+    shutdown.expect("worker shutdown waited for the index writer");
+    assert!(!paths.state.join("summary").exists());
 }

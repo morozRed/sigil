@@ -3,7 +3,7 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_channel::oneshot;
@@ -70,7 +70,15 @@ struct Worker {
     requests: SyncSender<Option<rune::Waker>>,
     results: Receiver<Vec<Line>>,
     stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    phase: Arc<Mutex<Phase>>,
+    #[cfg(test)]
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+enum Phase {
+    Preparing,
+    Agent(Receiver<()>),
+    Stopped,
 }
 
 impl Worker {
@@ -78,6 +86,8 @@ impl Worker {
         let (requests, jobs) = mpsc::sync_channel::<Option<rune::Waker>>(1);
         let (send, results) = mpsc::channel();
         let (stop, mut cancelled) = oneshot::channel();
+        let phase = Arc::new(Mutex::new(Phase::Preparing));
+        let running = phase.clone();
         let thread = std::thread::Builder::new()
             .name("sigil-today-summary".into())
             .spawn(move || {
@@ -94,31 +104,57 @@ impl Worker {
                         }
                     };
                     let now = sigil_hooks::overview::clock();
-                    let answer = refresh(&paths, &config, &now, &publish, |prompt, timeout| {
-                        let agent = config.summary.agent.as_ref().expect("configured worker");
-                        sigil_acp::ask_unattended_until(
-                            &paths,
-                            &config,
-                            agent,
-                            prompt,
-                            &paths.notes,
-                            timeout,
-                            async {
-                                let _ = (&mut cancelled).await;
-                            },
-                        )
-                        .map_err(|error| error.to_string())
-                    });
+                    let stopped = || matches!(*running.lock().unwrap(), Phase::Stopped);
+                    let answer = refresh(
+                        &paths,
+                        &config,
+                        &now,
+                        &publish,
+                        stopped,
+                        |prompt, timeout| {
+                            let (completed, wait) = mpsc::channel();
+                            {
+                                let mut phase = running.lock().unwrap();
+                                if matches!(*phase, Phase::Stopped) {
+                                    return None;
+                                }
+                                *phase = Phase::Agent(wait);
+                            }
+                            let agent = config.summary.agent.as_ref().expect("configured worker");
+                            let answer = sigil_acp::ask_unattended_until(
+                                &paths,
+                                &config,
+                                agent,
+                                prompt,
+                                &paths.notes,
+                                timeout,
+                                async {
+                                    let _ = (&mut cancelled).await;
+                                },
+                            )
+                            .map_err(|error| error.to_string());
+                            let mut phase = running.lock().unwrap();
+                            if matches!(*phase, Phase::Agent(_)) {
+                                *phase = Phase::Preparing;
+                            }
+                            drop(completed);
+                            Some(answer)
+                        },
+                    );
                     if let Err(error) = answer {
                         log(error);
                         publish(Vec::new());
                     }
                 }
             })?;
+        #[cfg(not(test))]
+        drop(thread);
         Ok(Worker {
             requests,
             results,
             stop: Some(stop),
+            phase,
+            #[cfg(test)]
             thread: Some(thread),
         })
     }
@@ -126,12 +162,14 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Preparation can wait for SQLite. Only an active ACP turn needs reaping at exit.
+        let phase = std::mem::replace(&mut *self.phase.lock().unwrap(), Phase::Stopped);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
         let _ = self.requests.try_send(None);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Phase::Agent(wait) = phase {
+            let _ = wait.recv();
         }
     }
 }
@@ -153,7 +191,8 @@ fn refresh(
     config: &Config,
     now: &Zoned,
     publish: &impl Fn(Vec<Line>),
-    ask: impl FnOnce(String, Duration) -> Result<String, String>,
+    stopped: impl FnOnce() -> bool,
+    ask: impl FnOnce(String, Duration) -> Option<Result<String, String>>,
 ) -> Result<(), String> {
     let Some(agent) = &config.summary.agent else {
         return Ok(());
@@ -187,13 +226,19 @@ fn refresh(
         return Ok(());
     }
 
+    let prompt = context.prompt(&prompt);
+    if stopped() {
+        return Ok(());
+    }
     cache.agent = agent.to_string();
     cache.attempted = Some(now);
     save_cache(&cache_path, &cache)?;
-    let reply = ask(
-        context.prompt(&prompt),
+    let Some(reply) = ask(
+        prompt,
         Duration::from_secs(u64::from(config.summary.timeout_seconds).max(1)),
-    );
+    ) else {
+        return Ok(());
+    };
     match reply.and_then(parse_lines) {
         Ok(lines) => {
             cache.digest = context.digest;

@@ -23,6 +23,7 @@ sigil-agents = { path = "../sigil-agents" }
 sigil-mac = { path = "../sigil-mac" }
 
 [dev-dependencies]
+rusqlite = "0.42.0"
 sigil-acp = { path = "../sigil-acp", features = ["test-support"] }
 serde_json.workspace = true
 tempfile = "3.27.0"
