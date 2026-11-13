@@ -113,6 +113,7 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 ## Speed targets
 
 - First frame drawn within 33 ms of the hotkey. A key typed 60 ms or more after the hotkey is never dropped. Until Rune fixes its post-summon stall, those keys show up about 256 ms after the hotkey. The first key cuts the opening short, so typed text is readable on the frame that draws it.
+- Typing. Sigil's own work for a key's frame (update plus encode, from Rune's frame report) under 1 ms p95, and a key to its frame's encode within one display refresh plus 3 ms p95 (about 11.3 ms at 120 Hz). Waiting for the next 120 Hz frame alone is 7.92 ms p95 for keys that arrive at random moments, so the earlier single 8.3 ms budget could not be met. The operator chose this split on 13 Nov 2026.
 - Keystroke to draft on disk under 150 ms. Esc or the hotkey back to your app under 200 ms.
 - Search query under 25 ms on 10,000 notes, measured inside the process. A CLI search also pays process start and the index check (up to 150 ms).
 - Under 0.1% CPU and at most 1 wakeup per second while hidden.
