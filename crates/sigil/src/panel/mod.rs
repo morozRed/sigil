@@ -64,6 +64,7 @@ impl Host {
                     let (now, context) = (self.now(tx), context::capture());
                     self.panel.on_summon(now, context);
                     self.panel.tabs.today.request();
+                    self.panel.tabs.agents.request();
                 }
                 Effect::Place => self.me.place(
                     DisplayTarget::UnderPointer,
@@ -143,6 +144,7 @@ impl Setup {
             origin,
             frame_now: origin,
         };
+        host.panel.tabs.agents.attach(paths.clone());
         host.panel.tabs.today.attach(paths);
         Ok(host)
     }
@@ -193,6 +195,7 @@ fn open(path: PathBuf) {
 }
 
 fn attach_waker(s: &mut Host, waker: Waker) {
+    s.panel.tabs.agents.set_waker(waker.clone());
     s.panel.tabs.today.set_waker(waker);
 }
 

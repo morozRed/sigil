@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
 
+pub use agents::Agents;
 pub use today::Today;
 
 /// The design's `modsTimer`.
@@ -98,6 +99,7 @@ pub struct TabsState {
     /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
     hold: Option<Instant>,
     pub today: Today,
+    pub agents: Agents,
 }
 
 impl TabsState {
@@ -159,32 +161,49 @@ impl TabsState {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
         };
-        self.picked = Some(self.today.rows[next].path.clone());
+        self.picked = self.path_at(next).map(Path::to_path_buf);
         Keyed::Taken
     }
 
-    /// The Today list is the only list with rows to pick.
+    /// The tabs with a list of notes have rows to pick.
     fn rows(&self) -> usize {
         match self.tab {
             Tab::Today => self.today.rows.len(),
+            Tab::Agents => self.agents.rows.len(),
             _ => 0,
         }
     }
 
-    /// Where the pick sits in the list right now.
+    fn path_at(&self, at: usize) -> Option<&Path> {
+        match self.tab {
+            Tab::Today => self.today.rows.get(at).map(|row| row.path.as_path()),
+            Tab::Agents => self.agents.rows.get(at).map(|row| row.path.as_path()),
+            _ => None,
+        }
+    }
+
+    /// Where the pick sits in the list that shows right now.
     pub fn picked_row(&self) -> Option<usize> {
-        let picked = self.picked.as_ref()?;
-        self.today.rows.iter().position(|row| &row.path == picked)
+        let picked = self.picked.as_deref()?;
+        (0..self.rows()).find(|at| self.path_at(*at) == Some(picked))
+    }
+
+    /// What Enter opens for the row at `at`, which for a session note the user moved is not the
+    /// path that names the row.
+    fn target_at(&self, at: usize) -> Option<&Path> {
+        match self.tab {
+            Tab::Agents => self.agents.rows.get(at).map(|row| row.target.as_path()),
+            _ => self.path_at(at),
+        }
     }
 
     fn opened(&self) -> Option<PathBuf> {
-        let row = self.today.rows.get(self.picked_row()?)?;
-        (self.tab == Tab::Today).then(|| row.path.clone())
+        self.target_at(self.picked_row()?).map(Path::to_path_buf)
     }
 
-    /// Drops the pick when it is `path`, a note that turned out to be gone.
+    /// Drops the pick when `path` is the note it opens, a note that turned out to be gone.
     pub fn forget(&mut self, path: &Path) {
-        if self.picked.as_deref() == Some(path) {
+        if self.opened().as_deref() == Some(path) || self.picked.as_deref() == Some(path) {
             self.picked = None;
         }
     }
@@ -227,6 +246,15 @@ impl TabsState {
             return (true, None);
         }
         (false, Some(due - now))
+    }
+
+    /// Takes the newest list of agent sessions. Whether the view changed.
+    pub fn take_agents(&mut self) -> bool {
+        let landed = self.agents.take();
+        if landed {
+            self.drop_gone_pick();
+        }
+        landed
     }
 
     /// Takes the newest Today list the index query produced. Whether the view changed.

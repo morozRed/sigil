@@ -14,16 +14,16 @@ use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
 
 /// 7 pt above and below a 20 pt line, as the design's `.list li`.
-const ROW_HEIGHT: f32 = 34.0;
+pub(super) const ROW_HEIGHT: f32 = 34.0;
 /// A longer list scrolls inside this many rows, so the panel stops growing.
-const MAX_ROWS: usize = 8;
+pub(super) const MAX_ROWS: usize = 8;
 /// The design's `.list li` grid, `56px 1fr` with a 12 pt gap.
-const TIME_WIDTH: f32 = 56.0;
-const COLUMN_GAP: f32 = 12.0;
+pub(super) const TIME_WIDTH: f32 = 56.0;
+pub(super) const COLUMN_GAP: f32 = 12.0;
 /// The pick's highlight reaches this far past the text, so the text keeps its 20 pt inset.
-const PICK_PAD: f32 = 8.0;
-const ROW_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(20.0).features(FONT_FEATURES);
-const TIME_TYPE: TextStyle = TextStyle::new(14.5, 400.0)
+pub(super) const PICK_PAD: f32 = 8.0;
+pub(super) const ROW_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(20.0).features(FONT_FEATURES);
+pub(super) const TIME_TYPE: TextStyle = TextStyle::new(14.5, 400.0)
     .lh(20.0)
     .features("'cv11' 1, 'ss01' 1, 'tnum' 1");
 
