@@ -137,7 +137,7 @@ fn key(s: &Host, at: usize) -> Cow<'_, str> {
 fn row_at(s: &Host, at: usize) -> El {
     let tabs = &s.panel.tabs;
     let line = &tabs.today.rows[at];
-    let fill = if tabs.picked == Some(at) {
+    let fill = if tabs.picked.as_ref() == Some(&line.path) {
         SEG.into()
     } else {
         Color::TRANSPARENT

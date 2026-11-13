@@ -16,7 +16,7 @@ mod toast;
 mod view;
 
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
@@ -79,7 +79,12 @@ impl Host {
                 Effect::Commit(draft) => self.store.commit(draft),
                 Effect::ClearDraft(draft) => self.store.clear_draft(draft),
                 Effect::Wake(after) => tx.wake_after(after),
-                Effect::Open(path) => open(path),
+                Effect::Open(path) => {
+                    if !open_if_present(&path, open) {
+                        self.panel.tabs.forget(&path);
+                        self.panel.tabs.today.request();
+                    }
+                }
             }
         }
     }
@@ -158,6 +163,17 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     effects.extend(wake);
     s.run(effects, tx);
     toast_gone || tabs_changed
+}
+
+/// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the
+/// default editor would answer with an error dialog. Returns whether it was handed over.
+fn open_if_present(path: &Path, opener: impl FnOnce(PathBuf)) -> bool {
+    if path.is_file() {
+        opener(path.to_path_buf());
+        return true;
+    }
+    eprintln!("sigil panel: open {}: the note is gone", path.display());
+    false
 }
 
 /// `open` hands the note to its default editor and returns, but a child nobody waits for stays

@@ -192,7 +192,7 @@ fn a_field_with_only_spaces_still_belongs_to_the_list() {
     let mut panel = panel_with(&["first"]);
     panel.edit.insert("  ");
     assert_eq!(field_key(&mut panel, &plain(Key::Down)), Some(vec![]));
-    assert_eq!(panel.tabs.picked, Some(0));
+    assert_eq!(panel.tabs.picked_row(), Some(0));
 }
 
 #[test]
@@ -211,12 +211,12 @@ fn pick_wraps() {
     let mut picks = Vec::new();
     for _ in 0..4 {
         tabs.on_key(&down, true);
-        picks.push(tabs.picked);
+        picks.push(tabs.picked_row());
     }
     assert_eq!(picks, [Some(0), Some(1), Some(2), Some(0)]);
     tabs.on_key(&up, true);
     assert_eq!(
-        tabs.picked,
+        tabs.picked_row(),
         Some(2),
         "Up from the first row wraps to the last"
     );
@@ -224,7 +224,11 @@ fn pick_wraps() {
     let mut fresh = TabsState::default();
     fresh.today.show(vec![row("a"), row("b"), row("c")]);
     fresh.on_key(&up, true);
-    assert_eq!(fresh.picked, Some(2), "Up from nothing picks the last row");
+    assert_eq!(
+        fresh.picked_row(),
+        Some(2),
+        "Up from nothing picks the last row"
+    );
 }
 
 #[test]
@@ -238,12 +242,55 @@ fn an_empty_list_or_another_tab_has_nothing_to_pick() {
 }
 
 #[test]
-fn a_summon_clears_the_pick_and_a_shorter_list_drops_a_stale_one() {
+fn a_refresh_that_shifts_the_rows_keeps_the_pick_on_its_note() {
+    let mut panel = panel_with(&["a", "b", "c"]);
+    field_key(&mut panel, &plain(Key::Down));
+    field_key(&mut panel, &plain(Key::Down));
+    assert_eq!(panel.tabs.picked_row(), Some(1));
+
+    panel
+        .tabs
+        .today
+        .show(vec![row("new"), row("a"), row("b"), row("c")]);
+    panel.tabs.drop_gone_pick();
+
+    assert_eq!(panel.tabs.picked_row(), Some(2), "the highlight follows b");
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Enter)),
+        Some(vec![Effect::Open(PathBuf::from("/notes/b.md"))])
+    );
+}
+
+#[test]
+fn a_refresh_that_lost_the_picked_note_drops_the_pick() {
+    let mut tabs = TabsState::default();
+    tabs.today.show(vec![row("a"), row("b")]);
+    tabs.on_key(&plain(Key::Up), true);
+    assert_eq!(tabs.picked_row(), Some(1));
+
+    tabs.today.show(vec![row("a"), row("c")]);
+    tabs.drop_gone_pick();
+
+    assert_eq!(tabs.picked, None);
+    assert_eq!(tabs.on_key(&plain(Key::Enter), true), Keyed::Ignored);
+}
+
+#[test]
+fn forgetting_a_gone_note_drops_only_its_own_pick() {
+    let mut tabs = TabsState::default();
+    tabs.today.show(vec![row("a"), row("b")]);
+    tabs.on_key(&plain(Key::Down), true);
+    tabs.forget(&PathBuf::from("/notes/b.md"));
+    assert_eq!(tabs.picked_row(), Some(0));
+    tabs.forget(&PathBuf::from("/notes/a.md"));
+    assert_eq!(tabs.picked, None);
+}
+
+#[test]
+fn a_summon_clears_the_pick() {
     let mut tabs = TabsState::default();
     tabs.today.show(vec![row("a"), row("b"), row("c")]);
-    tabs.picked = Some(2);
-    tabs.today.show(vec![row("a")]);
-    assert!(tabs.picked.is_some_and(|at| at >= tabs.today.rows.len()));
+    tabs.on_key(&plain(Key::Up), true);
     tabs.on_summon();
     assert_eq!(tabs.picked, None);
 }

@@ -7,7 +7,7 @@ pub mod brief;
 pub mod hooks;
 pub mod today;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
@@ -93,7 +93,8 @@ pub struct TabsState {
     pub view: View,
     /// ⌘ has been down alone for `REVEAL_AFTER`, so the tab numbers show.
     pub mods_held: bool,
-    pub picked: Option<usize>,
+    /// The picked note, by path, so a refresh that shifts the rows keeps the highlight on it.
+    pub picked: Option<PathBuf>,
     /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
     hold: Option<Instant>,
     pub today: Today,
@@ -152,12 +153,13 @@ impl TabsState {
         if count == 0 {
             return Keyed::Ignored;
         }
-        self.picked = Some(match (self.picked, backwards) {
+        let next = match (self.picked_row(), backwards) {
             (None, false) => 0,
             (None, true) => count - 1,
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
-        });
+        };
+        self.picked = Some(self.today.rows[next].path.clone());
         Keyed::Taken
     }
 
@@ -169,9 +171,28 @@ impl TabsState {
         }
     }
 
+    /// Where the pick sits in the list right now.
+    pub fn picked_row(&self) -> Option<usize> {
+        let picked = self.picked.as_ref()?;
+        self.today.rows.iter().position(|row| &row.path == picked)
+    }
+
     fn opened(&self) -> Option<PathBuf> {
-        let row = self.today.rows.get(self.picked?)?;
+        let row = self.today.rows.get(self.picked_row()?)?;
         (self.tab == Tab::Today).then(|| row.path.clone())
+    }
+
+    /// Drops the pick when it is `path`, a note that turned out to be gone.
+    pub fn forget(&mut self, path: &Path) {
+        if self.picked.as_deref() == Some(path) {
+            self.picked = None;
+        }
+    }
+
+    fn drop_gone_pick(&mut self) {
+        if self.picked.is_some() && self.picked_row().is_none() {
+            self.picked = None;
+        }
     }
 
     /// The window's modifier keys changed. Returns how long to wait before `on_due` should run.
@@ -211,8 +232,8 @@ impl TabsState {
     /// Takes the newest Today list the index query produced. Whether the view changed.
     pub fn take_today(&mut self) -> bool {
         let landed = self.today.take();
-        if landed && self.picked.is_some_and(|at| at >= self.today.rows.len()) {
-            self.picked = None;
+        if landed {
+            self.drop_gone_pick();
         }
         landed
     }

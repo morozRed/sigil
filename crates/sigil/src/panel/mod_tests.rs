@@ -59,3 +59,20 @@ fn a_second_lock_on_one_home_is_refused_until_the_first_is_released() {
     lock_home(&paths).expect("lock after release");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn a_note_deleted_while_the_panel_stayed_open_is_not_opened() {
+    let dir = std::env::temp_dir().join(format!("sigil-open-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let note = dir.join("note.md");
+    std::fs::write(&note, "a line\n").unwrap();
+
+    let mut opened = Vec::new();
+    assert!(open_if_present(&note, |path| opened.push(path)));
+    assert_eq!(opened, std::slice::from_ref(&note));
+
+    std::fs::remove_file(&note).unwrap();
+    assert!(!open_if_present(&note, |path| opened.push(path)));
+    assert_eq!(opened.len(), 1, "a missing note reaches no opener");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
