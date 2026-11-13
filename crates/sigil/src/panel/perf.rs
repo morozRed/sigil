@@ -1,5 +1,10 @@
 //! With `SIGIL_PERF=1`, one JSON line per measurement in `state/perf.jsonl`. Without it every
 //! call returns at once.
+//!
+//! A `Drawn` frame that carries typed keys also writes one `key_frame` line. `work_ms` is the
+//! frame's `update_ms + encode_ms`, and `key_wait_ms` runs from the oldest key's input time to
+//! the frame's start, `null` when no key carried an input time (headless scripts). Together with `refresh_hz` they give both typing budgets, and
+//! `key_to_encode_ms` keeps its meaning.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -28,11 +33,42 @@ struct Inner {
     awaiting_frame: bool,
     awaiting_key: bool,
     keys: Vec<(Instant, Duration)>,
+    untimed_keys: usize,
     last_key: Option<Instant>,
 }
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
+}
+
+/// A number, or `null` for a value Rune did not report, so a missing refresh rate is never
+/// guessed.
+fn num(value: Option<f64>) -> String {
+    value
+        .filter(|v| v.is_finite())
+        .map_or_else(|| "null".to_owned(), |v| format!("{v:.3}"))
+}
+
+/// What `Perf` reads from a `Drawn` frame report.
+#[derive(Clone, Copy)]
+struct Drawn {
+    at: Instant,
+    started: Option<Instant>,
+    update_ms: Option<f64>,
+    encode_ms: Option<f64>,
+    refresh_hz: Option<f64>,
+}
+
+impl From<&FrameEncoded> for Drawn {
+    fn from(frame: &FrameEncoded) -> Drawn {
+        Drawn {
+            at: frame.at(),
+            started: frame.started(),
+            update_ms: frame.update_ms(),
+            encode_ms: frame.encode_ms(),
+            refresh_hz: frame.refresh_hz(),
+        }
+    }
 }
 
 impl Perf {
@@ -55,6 +91,7 @@ impl Perf {
                 awaiting_frame: false,
                 awaiting_key: false,
                 keys: Vec::new(),
+                untimed_keys: 0,
                 last_key: None,
             }))),
         }
@@ -89,20 +126,23 @@ impl Perf {
                     ms(late)
                 ));
             }
-            if let Some(sent) = input_time {
-                p.keys
-                    .push((sent, sent.saturating_duration_since(summoned)));
+            match input_time {
+                Some(sent) => p
+                    .keys
+                    .push((sent, sent.saturating_duration_since(summoned))),
+                None => p.untimed_keys += 1,
             }
         });
     }
 
     pub fn frame(&self, frame: &FrameEncoded) {
         if frame.outcome() == FrameOutcome::Drawn {
-            self.drawn(frame.at());
+            self.drawn(Drawn::from(frame));
         }
     }
 
-    fn drawn(&self, drawn: Instant) {
+    fn drawn(&self, frame: Drawn) {
+        let drawn = frame.at;
         self.with(|p| {
             if let (true, Some(summoned)) = (std::mem::take(&mut p.awaiting_frame), p.summoned) {
                 let took = drawn.saturating_duration_since(summoned);
@@ -111,7 +151,26 @@ impl Perf {
                     ms(took)
                 ));
             }
-            for (sent, since_summon) in std::mem::take(&mut p.keys) {
+            let keys = std::mem::take(&mut p.keys);
+            let untimed = std::mem::take(&mut p.untimed_keys);
+            if !keys.is_empty() || untimed > 0 {
+                let oldest = keys.iter().map(|&(sent, _)| sent).min();
+                let work = frame.update_ms.zip(frame.encode_ms).map(|(u, e)| u + e);
+                let wait = frame
+                    .started
+                    .zip(oldest)
+                    .map(|(started, oldest)| ms(started.saturating_duration_since(oldest)));
+                p.line(&format!(
+                    r#"{{"metric":"key_frame","update_ms":{},"encode_ms":{},"work_ms":{},"refresh_hz":{},"key_wait_ms":{},"keys":{}}}"#,
+                    num(frame.update_ms),
+                    num(frame.encode_ms),
+                    num(work),
+                    num(frame.refresh_hz),
+                    num(wait),
+                    keys.len() + untimed
+                ));
+            }
+            for (sent, since_summon) in keys {
                 let took = drawn.saturating_duration_since(sent);
                 p.line(&format!(
                     r#"{{"metric":"key_to_encode_ms","ms":{:.3},"since_summon_ms":{:.3}}}"#,

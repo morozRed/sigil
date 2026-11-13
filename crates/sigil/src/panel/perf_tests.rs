@@ -8,6 +8,16 @@ fn perf() -> (Perf, PathBuf) {
     (Perf::writing_to(path.clone()), path)
 }
 
+fn at(t: Instant) -> Drawn {
+    Drawn {
+        at: t,
+        started: None,
+        update_ms: None,
+        encode_ms: None,
+        refresh_hz: None,
+    }
+}
+
 fn lines(path: &PathBuf) -> Vec<String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -20,10 +30,10 @@ fn lines(path: &PathBuf) -> Vec<String> {
 fn the_first_drawn_frame_after_a_summon_is_measured_once() {
     let (perf, path) = perf();
     let t0 = Instant::now();
-    perf.drawn(t0);
+    perf.drawn(at(t0));
     perf.summoned(t0);
-    perf.drawn(t0 + Duration::from_millis(4));
-    perf.drawn(t0 + Duration::from_millis(20));
+    perf.drawn(at(t0 + Duration::from_millis(4)));
+    perf.drawn(at(t0 + Duration::from_millis(20)));
     assert_eq!(
         lines(&path),
         [r#"{"metric":"summon_to_drawn_ms","ms":4.000}"#]
@@ -35,12 +45,114 @@ fn a_key_is_measured_to_the_next_drawn_frame_with_its_time_since_the_summon() {
     let (perf, path) = perf();
     let t0 = Instant::now();
     perf.summoned(t0);
-    perf.drawn(t0);
+    perf.drawn(at(t0));
     perf.key(Some(t0 + Duration::from_millis(500)));
-    perf.drawn(t0 + Duration::from_millis(506));
+    perf.drawn(at(t0 + Duration::from_millis(506)));
     assert_eq!(
         lines(&path).last().map(String::as_str),
         Some(r#"{"metric":"key_to_encode_ms","ms":6.000,"since_summon_ms":500.000}"#)
+    );
+}
+
+fn key_frame_lines(path: &PathBuf) -> Vec<String> {
+    lines(path)
+        .into_iter()
+        .filter(|l| l.contains(r#""metric":"key_frame""#))
+        .collect()
+}
+
+fn measured(t0: Instant, refresh_hz: Option<f64>) -> Drawn {
+    Drawn {
+        started: Some(t0 + Duration::from_millis(504)),
+        update_ms: Some(0.25),
+        encode_ms: Some(0.5),
+        refresh_hz,
+        ..at(t0 + Duration::from_millis(505))
+    }
+}
+
+#[test]
+fn a_key_frame_writes_its_update_encode_sum_refresh_and_the_keys_wait_for_the_frame_start() {
+    let (perf, path) = perf();
+    let t0 = Instant::now();
+    perf.summoned(t0);
+    perf.key(Some(t0 + Duration::from_millis(500)));
+    perf.drawn(measured(t0, Some(120.0)));
+    assert_eq!(
+        key_frame_lines(&path),
+        [
+            r#"{"metric":"key_frame","update_ms":0.250,"encode_ms":0.500,"work_ms":0.750,"refresh_hz":120.000,"key_wait_ms":4.000,"keys":1}"#
+        ]
+    );
+    assert!(lines(&path).iter().any(|l| l.contains("key_to_encode_ms")));
+}
+
+#[test]
+fn a_frame_with_several_keys_writes_one_line_and_waits_from_the_oldest() {
+    let (perf, path) = perf();
+    let t0 = Instant::now();
+    perf.summoned(t0);
+    perf.key(Some(t0 + Duration::from_millis(502)));
+    perf.key(Some(t0 + Duration::from_millis(500)));
+    perf.drawn(measured(t0, Some(120.0)));
+    let written = key_frame_lines(&path);
+    assert_eq!(written.len(), 1);
+    assert!(
+        written[0].ends_with(r#""key_wait_ms":4.000,"keys":2}"#),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn a_frame_without_a_key_writes_no_key_frame_line() {
+    let (perf, path) = perf();
+    let t0 = Instant::now();
+    perf.summoned(t0);
+    perf.drawn(measured(t0, Some(120.0)));
+    perf.drawn(measured(t0, Some(120.0)));
+    assert_eq!(key_frame_lines(&path), Vec::<String>::new());
+}
+
+#[test]
+fn a_key_without_an_input_time_still_makes_a_key_frame_with_a_null_wait() {
+    let (perf, path) = perf();
+    let t0 = Instant::now();
+    perf.summoned(t0);
+    perf.key(None);
+    perf.drawn(measured(t0, Some(120.0)));
+    assert_eq!(
+        key_frame_lines(&path),
+        [
+            r#"{"metric":"key_frame","update_ms":0.250,"encode_ms":0.500,"work_ms":0.750,"refresh_hz":120.000,"key_wait_ms":null,"keys":1}"#
+        ]
+    );
+    assert!(!lines(&path).iter().any(|l| l.contains("key_to_encode_ms")));
+}
+
+#[test]
+fn a_missing_refresh_rate_is_null_and_not_a_guess() {
+    let (perf, path) = perf();
+    let t0 = Instant::now();
+    perf.summoned(t0);
+    perf.key(Some(t0 + Duration::from_millis(500)));
+    perf.drawn(measured(t0, None));
+    let written = key_frame_lines(&path);
+    assert_eq!(written.len(), 1);
+    assert!(written[0].contains(r#""refresh_hz":null,"#), "{written:?}");
+}
+
+#[test]
+fn a_frame_report_without_timings_writes_nulls_for_them() {
+    let (perf, path) = perf();
+    let t0 = Instant::now();
+    perf.summoned(t0);
+    perf.key(Some(t0 + Duration::from_millis(500)));
+    perf.drawn(at(t0 + Duration::from_millis(505)));
+    assert_eq!(
+        key_frame_lines(&path),
+        [
+            r#"{"metric":"key_frame","update_ms":null,"encode_ms":null,"work_ms":null,"refresh_hz":null,"key_wait_ms":null,"keys":1}"#
+        ]
     );
 }
 
