@@ -20,6 +20,7 @@ use super::TabsState;
 use super::today::{COLUMN_GAP, MAX_ROWS, PICK_PAD, ROW_HEIGHT, ROW_TYPE, TIME_TYPE, TIME_WIDTH};
 use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
+use crate::summary::{Line, templates};
 
 /// How often the open tab rereads the live files, so the elapsed minutes advance.
 pub const REFRESH: Duration = Duration::from_secs(1);
@@ -47,6 +48,7 @@ pub struct Row {
     pub key: String,
     pub tool: &'static str,
     pub status: Status,
+    pub project: String,
     pub text: String,
 }
 
@@ -78,6 +80,23 @@ pub struct Agents {
 }
 
 impl Agents {
+    pub fn summary(&self) -> Vec<Line> {
+        use templates::AgentState;
+        templates::agents(self.rows.iter().map(|row| {
+            let tool = if row.tool == "claude" {
+                "claude-code"
+            } else {
+                row.tool
+            };
+            let state = match row.status {
+                Status::Waiting => AgentState::Waiting,
+                Status::Running => AgentState::Running(&row.project),
+                Status::Done => AgentState::Done,
+            };
+            (tool, state)
+        }))
+    }
+
     pub fn set_waker(&self, waker: rune::Waker) {
         self.latest.set_waker(waker);
     }
@@ -263,6 +282,7 @@ impl Row {
             key: format!("{}-{}", live.tool.as_str(), live.session).replace('/', "\u{2215}"),
             tool: tool_name(live.tool),
             status,
+            project: place,
             text,
         }
     }

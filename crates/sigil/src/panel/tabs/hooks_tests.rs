@@ -184,6 +184,7 @@ fn a_list_that_changes_nothing_is_not_a_change() {
 
 fn with_rows(names: &[&str]) -> TabsState {
     let mut tabs = TabsState::default();
+    tabs.set_view(super::super::View::List);
     tabs.select(Tab::Hooks);
     tabs.hooks.show(
         names

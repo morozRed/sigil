@@ -83,6 +83,7 @@ impl Host {
                 Effect::RevealRow(key) => tx.scroll_into_view_in("list", key),
                 Effect::RefreshAgents => self.panel.tabs.agents.request(),
                 Effect::RefreshHooks => self.panel.tabs.hooks.request(),
+                Effect::RefreshSummary => self.panel.tabs.request_summary(),
                 Effect::Wake(after) => tx.wake_after(after),
                 Effect::Open(path) => {
                     if !open_if_present(&path, open) {
@@ -150,11 +151,12 @@ impl Setup {
             origin,
             frame_now: origin,
         };
-        host.panel.tabs.attach(paths);
+        host.panel.tabs.attach(paths.clone());
         host.panel
             .tabs
             .enable_brief_on_summon(self.config.brief.open_on_summon);
         host.panel.tabs.brief.request();
+        host.panel.tabs.today_summary.attach(paths, self.config);
         Ok(host)
     }
 }

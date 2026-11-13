@@ -413,6 +413,7 @@ fn only_a_shown_panel_on_the_agents_tab_wakes_for_a_refresh() {
 
 fn with_sessions(sessions: Vec<LiveSession>) -> Panel {
     let mut panel = panel_on_agents(true);
+    panel.tabs.set_view(super::super::View::List);
     panel.tabs.agents.show(snap(sessions));
     panel
 }
@@ -523,6 +524,7 @@ fn move_to(home: &Home, from: &Path, name: &str) -> PathBuf {
 /// A shown panel on the Agents tab whose first read has landed.
 fn panel_reading(home: &Home) -> Panel {
     let mut panel = panel_on_agents(true);
+    panel.tabs.set_view(super::super::View::List);
     panel.tabs.agents.attach(home.paths.clone());
     reread(&mut panel);
     panel

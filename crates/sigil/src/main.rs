@@ -5,6 +5,7 @@ use clap::Parser;
 mod app;
 mod cli;
 mod panel;
+mod summary;
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = std::env::args_os().collect();

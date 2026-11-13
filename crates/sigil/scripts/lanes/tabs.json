@@ -7,6 +7,7 @@
   {"t": 1.60, "type": "mark", "name": "held"},
   {"t": 1.70, "hold": ""},
   {"t": 2.05, "type": "mark", "name": "released"},
+  {"t": 2.20, "type": "tap", "key": "view-list"},
   {"t": 2.30, "type": "key", "name": "2", "cmd": true},
   {"t": 2.40, "type": "mark", "name": "cmd2"},
   {"t": 2.60, "type": "key", "name": "3", "cmd": true},

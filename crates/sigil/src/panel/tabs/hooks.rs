@@ -16,6 +16,7 @@ use sigil_hooks::overview::{self, HookOverview, HookRow, Zoned};
 use super::TabsState;
 use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
+use crate::summary::{Line, templates};
 
 /// 7 pt above and below a 20 pt title and an 18 pt result line.
 const ROW_HEIGHT: f32 = 52.0;
@@ -121,6 +122,16 @@ pub struct HookList {
 }
 
 impl HookList {
+    pub fn summary(&self) -> Vec<Line> {
+        templates::hooks(self.rows.iter().filter_map(|row| {
+            row.time.contains(':').then_some((
+                row.title.as_str(),
+                row.time.as_str(),
+                row.day.as_deref(),
+            ))
+        }))
+    }
+
     pub fn set_waker(&self, waker: rune::Waker) {
         self.latest.set_waker(waker);
     }

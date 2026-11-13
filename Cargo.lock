@@ -3527,13 +3527,17 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "sigil"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "clap",
+ "futures-channel",
  "libc",
  "plist",
  "rune",
  "rune-kit",
  "rune-mac",
+ "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sigil-acp",
  "sigil-agents",
  "sigil-core",

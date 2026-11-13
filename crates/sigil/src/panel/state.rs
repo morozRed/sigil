@@ -32,6 +32,7 @@ pub enum Effect {
     RevealRow(String),
     RefreshAgents,
     RefreshHooks,
+    RefreshSummary,
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
@@ -198,6 +199,7 @@ impl Panel {
         match self.tabs.on_key(event, field_empty) {
             Keyed::Ignored => None,
             Keyed::Taken => Some(Vec::new()),
+            Keyed::RefreshSummary => Some(vec![Effect::RefreshSummary]),
             Keyed::RefreshHooks => Some(vec![Effect::RefreshHooks]),
             Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
             Keyed::Open(path) => Some(vec![Effect::Open(path)]),
@@ -207,6 +209,7 @@ impl Panel {
     pub fn select_tab(&mut self, tab: Tab) -> Option<Effect> {
         match self.tabs.select(tab) {
             Keyed::RefreshHooks => Some(Effect::RefreshHooks),
+            Keyed::RefreshSummary => Some(Effect::RefreshSummary),
             _ => None,
         }
     }

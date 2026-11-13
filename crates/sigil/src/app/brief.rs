@@ -7,6 +7,7 @@ use sigil_hooks::overview::clock;
 pub struct Brief {
     pub id: NoteId,
     pub sections: [String; 3],
+    pub summary: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +81,17 @@ fn read_brief(store: &Store, path: &Path) -> Option<Brief> {
     (note.kind == NoteKind::Brief).then(|| Brief {
         id: note.id,
         sections: sections(&note.body),
+        summary: note
+            .extra
+            .get("summary")
+            .and_then(serde_yaml_ng::Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_yaml_ng::Value::as_str)
+            .filter(|line| !line.trim().is_empty())
+            .take(3)
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
