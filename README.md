@@ -1,68 +1,56 @@
-# Sigil
+# <img src="docs/assets/sigil-star.svg" width="30" height="30" alt=""> Sigil
 
-Sigil is a capture panel for macOS. Press ⌘⇧Space over any app, type what just happened, and press Enter. Sigil saves the line as a Markdown note on your disk and puts you back in the app you were in.
+Sigil is a capture panel and CLI for macOS. Press ⌘⇧Space, type a line, and press Enter to save it as Markdown. The panel stays open for the next note. Press Esc to return to the previous app and keep any draft.
 
-Sigil also keeps track of the coding agents you run. It records when each session starts, when it waits on you, and when it ends. Every weekday morning it can turn yesterday's notes and sessions into a short brief.
+![Sigil's capture field above the Today tab, with four sample notes](docs/assets/panel.png)
 
-![The Sigil panel over a dimmed app window, with a "What just happened?" field, the Today, Brief, Agents and Hooks tabs, and a three-line summary of the day](docs/assets/summon-mockup.png)
+<sub>The built app rendered offscreen with Rune and sample notes.</sub>
 
-<sub>A design mockup from <a href="docs/design/summon.html"><code>docs/design/summon.html</code></a>. The app does not exist yet.</sub>
+## Build and run
 
-## Status
+On macOS with `rustup` and the Xcode Command Line Tools, run these commands from the repository root. `rustup` selects the toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
 
-Sigil is in planning. There is no code and nothing to install yet. The v1 build is 18 pull requests, described in [the roadmap](docs/roadmap.md) and checked off in [the plan](docs/plan.md).
+```sh
+cargo build --release -p sigil
+./target/release/sigil panel
+```
 
-## What v1 does
+To build, install, and launch `Sigil Notes.app` in `~/Applications`, run `./scripts/bundle.sh` after the build. The bundle handles `sigil://` links and macOS notifications.
 
-- **Capture.** ⌘⇧Space shows a one-line field over the app you are in. Enter saves the note. Esc hides the panel and keeps your draft. The panel takes keys from the first frame, so nothing you type is lost while it opens.
-- **Today.** Tabs under the field list today's notes next to the day's agent sessions. ⌘1 to ⌘4 switch between Today, Brief, Agents, and Hooks.
-- **Agent tracking.** Claude Code hooks report each session to Sigil. The Agents tab shows which agents are running, which are waiting on you, and for how long.
-- **Hooks.** A hook is a YAML file that runs on a schedule through launchd, so it fires even when Sigil is closed. A slot missed while the Mac slept runs once on wake.
-- **Morning brief.** A built-in hook asks an agent to summarize yesterday into `briefs/<date>.md` and posts a notification. The brief sends note text to the agent's model provider, so it is off until you run `sigil hooks enable brief`.
-- **CLI.** The same `sigil` binary adds notes (`sigil add`), searches them (`sigil search`), and asks an agent about a note over the [Agent Client Protocol](https://agentclientprotocol.com) (`sigil ask`).
+## What you can do
+
+Use `./target/release/sigil` for the CLI examples below.
+
+- Open Today to see the day's notes. Use ⌘1 through ⌘4 to switch between Today, Brief, Agents, and Hooks.
+- Track Claude Code and Codex sessions in the Agents tab. Follow the [agent hook setup](docs/agent-hooks.md) to see which sessions are running or waiting on you.
+- Run a YAML hook with `sigil hooks run <id>`. The Hooks tab shows the next slot and the last result.
+- Add notes with `sigil add`, search with `sigil search`, and ask an agent about a note with `sigil ask --note <id> "What should I follow up on?"`. Agent queries use the [Agent Client Protocol](https://agentclientprotocol.com).
+
+See the [roadmap](docs/roadmap.md) for the status of scheduled hooks, the morning brief, Summary, and release packaging.
 
 ## Where your notes live
 
-Notes are plain Markdown files with a small YAML header. Sigil keeps everything in one folder.
+Sigil writes Markdown with YAML frontmatter under `~/.sigil/notes/`. To use a folder that Finder and Spotlight can see, set `notes_dir` in `~/.sigil/config.yaml`. Change `hotkey` in the same file to use another shortcut.
 
-```text
-~/.sigil/
-	config.yaml        hotkey, notes folder, agent profiles
-	hooks/             one YAML file per hook
-	prompts/           prompt templates for hooks
-	notes/             the source of truth
-		inbox/2026/11/<id>.md
-		briefs/2026-11-10.md
-		agents/2026/11/<session>.md
-	state/             rebuildable, safe to delete
-		index.sqlite     full-text search index over notes/
-		draft.md         the note you are typing
-		runs/            one record per hook run
-```
+The Markdown files are the source of truth. Run `sigil index rebuild` to rebuild the SQLite search index. Sigil also keeps your current draft and hook run history under `~/.sigil/state/`. Notes are plain text on disk, with encryption at rest provided by FileVault when enabled.
 
-Only `notes/` holds data you can lose. Delete `state/` and Sigil rebuilds the index from the files. The folder works with Git, grep, and any editor. Sigil does not encrypt notes. It relies on FileVault for encryption at rest.
+## Performance targets
 
-To make notes visible to Finder and Spotlight, set `notes_dir` in `config.yaml` to a folder outside `~/.sigil`.
+The current [Rune](https://github.com/anomalyco/rune) pin can delay visible typing until about a quarter second after the shortcut. A keystroke immediately after the shortcut can reach the previous app. See the [roadmap's speed targets](docs/roadmap.md#speed-targets) for how the project measures these limits.
 
-## Speed targets
-
-Each pull request is checked against these budgets before it merges.
-
-| Measure | Budget |
+| Measure | Target |
 | --- | --- |
-| Hotkey to first drawn frame, keys accepted | 33 ms |
-| Keystroke to draft on disk | 150 ms |
-| Esc to keys back in your app | 200 ms |
-| Search query over 10,000 notes | 25 ms |
-| CPU while hidden | under 0.1% |
+| Hotkey to first drawn frame | Under 33 ms |
+| Sigil's update and encode work per key frame | Under 1 ms p95 |
+| Keystroke to frame encode | Within one display refresh plus 3 ms p95 |
+| Keystroke to draft on disk | Under 150 ms |
+| Esc to focus back in your app | Under 200 ms |
+| Search query across 10,000 notes | Under 25 ms |
+| CPU while hidden | Under 0.1% |
 
-## Built on Rune
+## Project docs
 
-Sigil's panel is drawn by [Rune](https://github.com/anomalyco/rune), a native UI framework in Rust on `wgpu` and `winit`. Rune provides the launcher panel, global shortcuts, text input, motion, and the headless tooling that Sigil's tests drive. Sigil pins one Rune commit and moves it only in its own pull request.
-
-## Docs
-
-- [Roadmap](docs/roadmap.md). Scope, batches, and what each pull request delivers.
-- [Plan](docs/plan.md). The full checklist, with the tests and checks each pull request has to pass.
-- [Plan history](docs/plan-synthesis.md). How the plan's main decisions were made.
-- [Summon design](docs/design/summon.html). The interactive panel mockup. Open it in a browser and press ⌘⇧Space or Space.
+- [Roadmap](docs/roadmap.md)
+- [Implementation plan and verification](docs/plan.md)
+- [Plan history](docs/plan-synthesis.md)
+- [Interactive summon design](docs/design/summon.html)
