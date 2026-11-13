@@ -23,7 +23,7 @@ pub use profile::{Launch, find, launch};
 pub use session::{Activity, AgentSession, Attached, Outcome, StopReason};
 #[cfg(feature = "test-support")]
 pub use test_support::fake_agent_path;
-pub use unattended::{UnattendedError, ask_unattended};
+pub use unattended::{UnattendedError, ask_unattended, ask_unattended_until};
 
 #[derive(Debug)]
 pub enum Error {

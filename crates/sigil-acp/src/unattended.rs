@@ -1,4 +1,5 @@
 use std::fmt;
+use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -33,6 +34,26 @@ pub fn ask_unattended(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<String, UnattendedError> {
+    ask_unattended_until(
+        paths,
+        config,
+        agent,
+        prompt,
+        cwd,
+        timeout,
+        crate::interrupted(),
+    )
+}
+
+pub fn ask_unattended_until(
+    paths: &Paths,
+    config: &Config,
+    agent: &AgentId,
+    prompt: String,
+    cwd: &Path,
+    timeout: Duration,
+    stop: impl Future<Output = ()>,
+) -> Result<String, UnattendedError> {
     let failed = |error: crate::Error| UnattendedError::Failed(error.to_string());
     let request = Ask::new(prompt, cwd)
         .map_err(failed)?
@@ -51,7 +72,7 @@ pub fn ask_unattended(
     let finished = ask(paths, &profile, request, |_| {}, async {
         tokio::select! {
             () = tokio::time::sleep(timeout) => timed_out.store(true, Ordering::Relaxed),
-            () = crate::interrupted() => {}
+            () = stop => {}
         }
     });
     if timed_out.load(Ordering::Relaxed) {

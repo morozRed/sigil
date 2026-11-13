@@ -1,10 +1,14 @@
 //! The three rows under the field: the tabs, the body of the tab that shows, and the footer.
 
-use rune::{El, TextStyle, Tx, col, el, row, text};
+use rune::{El, Span, TextStyle, Tx, col, el, rich, row, text};
+
+use crate::summary::{Line, Tone};
 
 use super::Host;
 use super::tabs::{Tab, View, agents, brief, hooks, today};
-use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, TABS_ROW};
+use sigil::ui::tokens::{
+    FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, SEG, SEG_ON, TABS_ROW,
+};
 
 pub use super::tabs::TabsState;
 
@@ -41,7 +45,9 @@ pub fn view(state: &TabsState) -> Option<El> {
             .key("below")
             .child(tabs_row(state))
             .child(body(state))
-            .child(footer(state.tab != Tab::Brief)),
+            .child(footer(
+                state.tab != Tab::Brief && state.effective_view() == View::List,
+            )),
     )
 }
 
@@ -54,7 +60,13 @@ fn tabs_row(state: &TabsState) -> El {
         .pr(TABS_RIGHT)
         .gap(TAB_GAP)
         .center_y()
-        .children(Tab::ALL.map(|tab| tab_button(state, tab)))
+        .justify_between()
+        .child(
+            row()
+                .gap(TAB_GAP)
+                .children(Tab::ALL.map(|tab| tab_button(state, tab))),
+        )
+        .child(view_control(state.effective_view()))
 }
 
 fn tab_button(state: &TabsState, tab: Tab) -> El {
@@ -87,12 +99,50 @@ fn tab_button(state: &TabsState, tab: Tab) -> El {
         .children(numbers)
 }
 
+fn view_control(selected: View) -> El {
+    let button = |view, key, name| {
+        let active = selected == view;
+        row()
+            .key(key)
+            .role("button")
+            .focus_selected(active)
+            .focusable(false)
+            .px(12.0)
+            .py(7.0)
+            .radius(6.0)
+            .fill(if active {
+                SEG_ON.into()
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .child(
+                text(name)
+                    .font(TextStyle::new(13.5, 500.0).lh(13.5).features(FONT_FEATURES))
+                    .color(if active { INK } else { INK_2 }.into()),
+            )
+            .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+                host.panel.tabs.set_view(view);
+                host.panel.tabs.request_summary();
+                tx.focus("field", false);
+            })
+    };
+    row()
+        .key("view")
+        .px(3.0)
+        .py(3.0)
+        .radius(8.0)
+        .fill(SEG.into())
+        .child(button(View::Summary, "view-summary", "Summary"))
+        .child(button(View::List, "view-list", "List"))
+}
+
 fn body(state: &TabsState) -> El {
-    let shown = match (state.view, state.tab) {
-        (View::List | View::Summary, Tab::Today) => today::body(state),
-        (View::List | View::Summary, Tab::Brief) => brief::body(state),
-        (View::List | View::Summary, Tab::Agents) => agents::body(state),
-        (View::List | View::Summary, Tab::Hooks) => hooks::body(state),
+    let shown = match (state.effective_view(), state.tab) {
+        (View::List, Tab::Today) => today::body(state),
+        (View::List, Tab::Brief) => brief::body(state),
+        (View::List, Tab::Agents) => agents::body(state),
+        (View::List, Tab::Hooks) => hooks::body(state),
+        (View::Summary, tab) => summary_body(state, tab),
     };
     col()
         .key("body")
@@ -101,6 +151,49 @@ fn body(state: &TabsState) -> El {
         .pb(BODY_BOTTOM)
         .min_h(BODY_MIN)
         .child(shown)
+}
+
+fn summary_body(state: &TabsState, tab: Tab) -> El {
+    let (title, lines) = match tab {
+        Tab::Today => ("Today so far", state.today_summary.lines.clone()),
+        Tab::Brief => (
+            "Morning brief",
+            state
+                .brief
+                .summary()
+                .iter()
+                .map(|line| Line::styled(line))
+                .collect(),
+        ),
+        Tab::Agents => (state.agents.label.as_str(), state.agents.summary()),
+        Tab::Hooks => ("Next runs", state.hooks.summary()),
+    };
+    let style = TextStyle::new(27.0, 500.0)
+        .lh(39.0)
+        .tracking(-0.028 * 27.0)
+        .features(FONT_FEATURES);
+    col()
+        .key("summary")
+        .child(label(title))
+        .children(lines.into_iter().enumerate().map(|(at, line)| {
+            let spans = line
+                .spans
+                .into_iter()
+                .map(|(range, tone)| {
+                    let color = match tone {
+                        Tone::Plain => INK_2,
+                        Tone::Highlight => INK,
+                        Tone::Waiting => ORANGE,
+                    };
+                    Span::new(range.start, range.end).color(color.into())
+                })
+                .collect();
+            rich(line.text, spans)
+                .key(format!("summary-line-{at}"))
+                .font(style)
+                .color(INK_2.into())
+                .truncate()
+        }))
 }
 
 pub fn label(words: &str) -> El {

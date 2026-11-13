@@ -41,6 +41,13 @@ impl BriefTab {
         Some(changed)
     }
 
+    pub fn summary(&self) -> &[String] {
+        self.snapshot
+            .today
+            .as_ref()
+            .map_or(&[], |brief| brief.summary.as_slice())
+    }
+
     pub fn unread(&self) -> bool {
         self.snapshot.today.as_ref().is_some_and(|brief| {
             Some(brief.id) != self.snapshot.read && Some(brief.id) != self.read_here

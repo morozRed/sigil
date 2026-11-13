@@ -414,6 +414,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
     let mut panel = Panel::new(Instant::now(), None, HintState::default());
     panel.tabs.attach(paths);
     panel.tabs.refresh();
+    panel.tabs.set_view(super::View::List);
     panel.tabs.select(Tab::Hooks);
     panel.tabs.hooks.request();
     let deadline = Instant::now() + Duration::from_secs(20);

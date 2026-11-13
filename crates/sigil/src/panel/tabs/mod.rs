@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
 
+use crate::summary::today::TodaySummary;
 pub use agents::Agents;
 pub use brief::BriefTab;
 pub use hooks::HookList;
@@ -76,9 +77,8 @@ impl Tab {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
-    #[allow(dead_code, reason = "SG-16 adds the Summary view and its control")]
-    Summary,
     #[default]
+    Summary,
     List,
 }
 
@@ -88,6 +88,7 @@ pub enum Keyed {
     Ignored,
     Taken,
     RefreshHooks,
+    RefreshSummary,
     Picked(String),
     Open(PathBuf),
 }
@@ -103,6 +104,8 @@ pub struct TabsState {
     /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
     hold: Option<Instant>,
     pub today: Today,
+    pub today_summary: TodaySummary,
+    summary_on_summon: bool,
     pub agents: Agents,
     pub brief: BriefTab,
     brief_on_summon: bool,
@@ -118,6 +121,7 @@ impl TabsState {
             self.tab = Tab::Today;
         }
         self.brief_pending = self.brief_on_summon;
+        self.summary_on_summon = true;
         self.picked = None;
         self.hold = None;
         self.mods_held = false;
@@ -134,6 +138,12 @@ impl TabsState {
         self.hold = None;
         if changed && tab == Tab::Hooks {
             Keyed::RefreshHooks
+        } else if changed
+            && tab == Tab::Today
+            && self.view == View::Summary
+            && self.today_summary.enabled()
+        {
+            Keyed::RefreshSummary
         } else {
             Keyed::Taken
         }
@@ -150,7 +160,11 @@ impl TabsState {
 
     pub fn take_brief(&mut self, shown: bool) -> bool {
         let landed = self.brief.take();
-        if shown && landed.is_some() && self.brief_pending && self.brief.unread() {
+        if shown
+            && landed.is_some()
+            && std::mem::take(&mut self.brief_pending)
+            && self.brief.unread()
+        {
             self.show_brief();
             self.brief.mark_shown();
             return true;
@@ -161,6 +175,12 @@ impl TabsState {
         landed.unwrap_or(false)
     }
 
+    pub fn request_summon_summary(&mut self, shown: bool) {
+        if shown && !self.brief_pending && std::mem::take(&mut self.summary_on_summon) {
+            self.request_summary();
+        }
+    }
+
     pub fn attach(&mut self, paths: sigil_core::Paths) {
         self.brief.attach(paths.clone());
         self.hooks.attach(paths.clone());
@@ -168,7 +188,8 @@ impl TabsState {
         self.today.attach(paths);
     }
 
-    pub fn set_waker(&self, waker: rune::Waker) {
+    pub fn set_waker(&mut self, waker: rune::Waker) {
+        self.today_summary.set_waker(waker.clone());
         self.brief.set_waker(waker.clone());
         self.hooks.set_waker(waker.clone());
         self.agents.set_waker(waker.clone());
@@ -187,6 +208,29 @@ impl TabsState {
         }
     }
 
+    pub fn request_summary(&self) {
+        if self.tab == Tab::Today && self.view == View::Summary {
+            self.today_summary.request();
+        }
+    }
+
+    pub fn set_view(&mut self, view: View) {
+        if self.view != view {
+            self.view = view;
+            self.picked = None;
+        }
+    }
+
+    pub fn effective_view(&self) -> View {
+        let available = match self.tab {
+            Tab::Today => !self.today_summary.lines.is_empty(),
+            Tab::Brief => !self.brief.summary().is_empty(),
+            Tab::Agents => self.agents.loaded,
+            Tab::Hooks => self.hooks.loaded,
+        };
+        if available { self.view } else { View::List }
+    }
+
     /// `field_empty` is whether nothing but whitespace is typed. Only then do Up, Down and Enter
     /// belong to the list instead of the field.
     pub fn on_key(&mut self, event: &KeyEvent, field_empty: bool) -> Keyed {
@@ -197,16 +241,17 @@ impl TabsState {
             ctrl,
             ..
         } = event.mods;
-        let plain = !(shift || cmd || alt || ctrl);
+        let list_keys =
+            field_empty && !(shift || cmd || alt || ctrl) && self.effective_view() == View::List;
         match &event.key {
             Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
                 Some(tab) => self.select(tab),
                 None => Keyed::Ignored,
             },
             Key::Tab if !(cmd || alt || ctrl) => self.select(self.tab.step(shift)),
-            Key::Down if field_empty && plain => self.pick(false),
-            Key::Up if field_empty && plain => self.pick(true),
-            Key::Enter if field_empty && plain => self.opened().map_or(Keyed::Ignored, Keyed::Open),
+            Key::Down if list_keys => self.pick(false),
+            Key::Up if list_keys => self.pick(true),
+            Key::Enter if list_keys => self.opened().map_or(Keyed::Ignored, Keyed::Open),
             _ => Keyed::Ignored,
         }
     }
@@ -355,7 +400,7 @@ impl TabsState {
     /// Takes every list that landed. Whether the view changed.
     pub fn take_landed(&mut self) -> bool {
         let (today, agents, hooks) = (self.take_today(), self.take_agents(), self.take_hooks());
-        today || agents || hooks
+        self.today_summary.take() || today || agents || hooks
     }
 }
 
