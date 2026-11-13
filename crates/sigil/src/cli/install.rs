@@ -121,12 +121,12 @@ pub trait Launchctl {
     fn bootout(&self, label: &str) -> Result<(), String>;
 }
 
-struct System {
+pub(crate) struct System {
     domain: String,
 }
 
 impl System {
-    fn new() -> System {
+    pub(crate) fn new() -> System {
         // SAFETY: getuid has no preconditions and cannot fail.
         System {
             domain: format!("gui/{}", unsafe { libc::getuid() }),

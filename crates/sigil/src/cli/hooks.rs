@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
@@ -9,6 +9,7 @@ use sigil_hooks::catchup::{self, Notifier, Ticked};
 use sigil_hooks::launchd::{self, Agents, Launchctl};
 use sigil_hooks::{Hooks as Loaded, RunLog, RunOutcome, Slot, Trigger, hook, runner};
 
+use super::install::{self, System};
 use crate::app::{Bundle, notify};
 
 /// List hooks, run one by hand, read the run log, and keep their schedules in launchd.
@@ -251,49 +252,17 @@ impl Notifier for Poster {
     }
 }
 
-struct System {
-    domain: String,
-}
-
-impl System {
-    fn new() -> System {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        System {
-            domain: format!("gui/{}", unsafe { libc::getuid() }),
-        }
-    }
-
-    fn run(&self, args: &[&str]) -> Result<bool, String> {
-        let out = Command::new("/bin/launchctl")
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|error| format!("launchctl did not start: {error}"))?;
-        match out.status.success() || args[0] == "print" {
-            true => Ok(out.status.success()),
-            false => Err(format!(
-                "launchctl {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )),
-        }
-    }
-}
-
-impl Launchctl for System {
+impl launchd::Launchctl for System {
     fn loaded(&self, label: &str) -> bool {
-        self.run(&["print", &format!("{}/{label}", self.domain)]) == Ok(true)
+        install::Launchctl::loaded(self, label)
     }
 
     fn bootstrap(&self, plist: &Path) -> Result<(), String> {
-        self.run(&["bootstrap", &self.domain, &plist.display().to_string()])
-            .map(drop)
+        install::Launchctl::bootstrap(self, plist)
     }
 
     fn bootout(&self, label: &str) -> Result<(), String> {
-        self.run(&["bootout", &format!("{}/{label}", self.domain)])
-            .map(drop)
+        install::Launchctl::bootout(self, label)
     }
 }
 
