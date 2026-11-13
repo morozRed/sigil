@@ -22,6 +22,7 @@ impl Runtime for HookRuntime<'_> {
     }
 
     fn notify(&self, notice: Notice<'_>) -> Result<(), String> {
-        crate::app::notify::post_hook(notice)
+        eprintln!("notify: {}", notice.title);
+        Ok(())
     }
 }

@@ -12,6 +12,3 @@ steps:
       path: briefs/{{date}}.md
       kind: brief
       template: "{{agent.reply}}"
-  - notify:
-      title: Morning brief is ready
-      link: sigil://brief
