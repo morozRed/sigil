@@ -667,3 +667,27 @@ fn an_instant_reads_with_an_offset_a_zone_or_as_local_time() {
     assert!(instant("2026-11-10T09:05").is_ok());
     assert!(instant("tomorrow").unwrap_err().contains("not a time"));
 }
+
+#[test]
+fn the_tab_clock_and_the_tick_clock_read_every_form_the_same_way() {
+    let tz = TimeZone::system();
+    for text in [
+        "2026-11-10T09:05:00+01:00",
+        "2026-11-10T09:05:00Z",
+        "2026-11-10T09:05:00+01:00[Europe/Madrid]",
+        "2026-11-10T09:05",
+        "2026-11-10",
+    ] {
+        let tick = instant(text).unwrap_or_else(|why| panic!("{text}: {why}"));
+        let tab = crate::overview::parse_now(text, tz.clone()).unwrap();
+        assert_eq!(tick, tab, "{text}");
+    }
+    assert!(instant("tomorrow").is_err());
+    assert_eq!(
+        instant("2026-11-10T09:05:00+01:00[Europe/Madrid]")
+            .unwrap()
+            .time_zone()
+            .iana_name(),
+        Some("Europe/Madrid")
+    );
+}

@@ -8,7 +8,6 @@ use std::io::ErrorKind;
 use std::time::Duration;
 
 pub use jiff::Zoned;
-use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
@@ -30,8 +29,8 @@ pub const MIN_STUCK: Duration = Duration::from_secs(60 * 60);
 const SUPERSEDED_LIMIT: usize = 14;
 
 /// The current time. `SIGIL_NOW` replaces it for tests and lanes. It reads as an RFC 3339 instant
-/// such as `2026-11-10T09:05:00+01:00`, or as a local time such as `2026-11-10T09:05` in the zone
-/// `TZ` (or the system) names. A value that does not parse is an error, never a silent fallback
+/// such as `2026-11-10T09:05:00+01:00`, a zoned one, or a local time such as `2026-11-10T09:05` in
+/// the zone `TZ` (or the system) names. A value that does not parse is an error, never a silent fallback
 /// to the real clock, because a lane that thinks it is in the future must not run in the present.
 pub fn clock() -> std::result::Result<Zoned, String> {
     match std::env::var("SIGIL_NOW") {
@@ -41,22 +40,9 @@ pub fn clock() -> std::result::Result<Zoned, String> {
     }
 }
 
-/// An instant given as text: with a zone (`...[Europe/Madrid]`), with an offset or `Z`, or as a
-/// local time in the system's zone.
+/// An instant given as text, read by the parser the Hooks tab's clock shares.
 pub fn instant(text: &str) -> std::result::Result<Zoned, String> {
-    let text = text.trim();
-    if let Ok(zoned) = text.parse::<Zoned>() {
-        return Ok(zoned);
-    }
-    if let Ok(timestamp) = text.parse::<Timestamp>() {
-        return Ok(timestamp.to_zoned(TimeZone::system()));
-    }
-    text.parse::<DateTime>()
-        .map_err(|_| {
-            format!("{text:?} is not a time; write 2026-11-10T09:05 or 2026-11-10T09:05:00+01:00")
-        })?
-        .to_zoned(TimeZone::system())
-        .map_err(|error| format!("{text:?} does not exist in this time zone: {error}"))
+    crate::overview::parse_now(text, TimeZone::system())
 }
 
 /// How a tick or a forced fire ended.

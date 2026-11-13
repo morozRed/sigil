@@ -182,24 +182,24 @@ fn when(at: Timestamp, now: &Zoned) -> String {
     }
 }
 
-/// The clock for anything that decides what is due or next. `SIGIL_NOW` replaces it for tests
-/// and lanes, as an RFC 3339 time (`2026-11-13T19:00:00-06:00`) or a local one with no offset
-/// (`2026-11-13T19:00`). A value that does not parse says so on stderr and the real clock runs.
+/// The clock for anything that decides what is due or next, as the Hooks tab reads it. It is
+/// [`crate::catchup::clock`], except that a `SIGIL_NOW` that does not parse says so on stderr and
+/// the real clock runs, because a tab must still draw. `tick` and `fire` refuse instead.
 pub fn clock() -> Zoned {
-    let Some(set) = std::env::var_os("SIGIL_NOW") else {
-        return Zoned::now();
-    };
-    match parse_now(&set.to_string_lossy(), TimeZone::system()) {
-        Ok(now) => now,
-        Err(why) => {
-            eprintln!("sigil: SIGIL_NOW is ignored, {why}");
-            Zoned::now()
-        }
-    }
+    crate::catchup::clock().unwrap_or_else(|why| {
+        eprintln!("sigil: {why}; the real clock runs");
+        Zoned::now()
+    })
 }
 
+/// The one parser of `SIGIL_NOW` and `--slot`: an RFC 3339 time (`2026-11-13T19:00:00-06:00`), a
+/// zoned one (`2026-11-13T19:00:00+01:00[Europe/Madrid]`), a local one with no offset
+/// (`2026-11-13T19:00`) or a date.
 pub fn parse_now(text: &str, tz: TimeZone) -> Result<Zoned, String> {
     let text = text.trim();
+    if let Ok(zoned) = text.parse::<Zoned>() {
+        return Ok(zoned);
+    }
     if let Ok(instant) = text.parse::<Timestamp>() {
         return Ok(instant.to_zoned(tz));
     }
