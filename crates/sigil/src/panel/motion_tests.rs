@@ -25,6 +25,7 @@ pub(super) fn host(home: &std::path::Path) -> Host {
         perf: Default::default(),
         origin,
         frame_now: origin,
+        arrival: Default::default(),
     }
 }
 
@@ -43,6 +44,7 @@ fn capture() -> rune::motion_gate::Recording {
             let effects = s.panel.on_hotkey();
             s.run(effects, tx);
             s.panel.on_focus(true);
+            s.arrival.arrived();
         })
     });
     run.play(0.3);
