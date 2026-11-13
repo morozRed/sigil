@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use serde_yaml_ng::Value as Yaml;
 use sigil_acp::{
-    Activity, Ask, Attached, Event, Finished, Launch, MAX_CONCURRENT_READS, Outcome, ReadGauge,
-    StopReason, Transcript, Verdict,
+    Activity, Ask, Attached, Event, Finished, Launch, Outcome, ReadGauge, StopReason, Transcript,
+    Verdict,
 };
 use sigil_core::config::PermissionPolicy;
 use sigil_core::{Config, Note, NoteKind, Parsed, Paths, Source, Store};
@@ -266,7 +266,7 @@ fn a_log_the_user_cannot_chmod_does_not_stop_the_agent() {
 }
 
 #[test]
-fn a_burst_of_agent_reads_runs_at_most_the_cap_at_once_and_all_get_answers() {
+fn a_burst_of_agent_reads_runs_one_at_a_time_and_all_get_answers() {
     const BURST: usize = 24;
     let home = home();
     let seed = home.cwd.join("seed.txt");
@@ -290,11 +290,7 @@ fn a_burst_of_agent_reads_runs_at_most_the_cap_at_once_and_all_get_answers() {
         finished.session.reply
     );
     assert_eq!(finished.session.activity.len(), BURST);
-    assert_eq!(
-        gauge.peak(),
-        MAX_CONCURRENT_READS,
-        "reads should fill every slot and no more"
-    );
+    assert_eq!(gauge.peak(), 1, "reads must run one at a time");
     assert_eq!(gauge.running(), 0);
 }
 

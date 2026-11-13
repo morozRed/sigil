@@ -262,31 +262,29 @@ pub fn ask(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |req: ReadTextFileRequest, responder, cx| {
-                // The connection runs handlers one at a time, so a read awaited here would
-                // serialize a burst and leave the read cap with nothing to bound. Each read
-                // runs as its own task and waits for a slot in `read_bounded`.
-                let (policy, turn) = (read_policy.clone(), on_read.clone());
-                cx.spawn(async move {
-                    let read = policy.read_bounded(req.path.clone()).await;
-                    lock(&turn).record(Activity::Read {
-                        path: req.path,
-                        verdict: match &read {
-                            Ok(_) => Verdict::Allow,
-                            Err(why) => Verdict::Deny(why.clone()),
-                        },
-                    });
-                    match read {
-                        Ok(text) => responder
-                            .respond(ReadTextFileResponse::new(slice(&text, req.line, req.limit))),
-                        Err(why) => {
-                            responder.respond_with_error(agent_client_protocol::Error::new(
-                                -32001,
-                                format!("Sigil denied the read: {why}"),
-                            ))
-                        }
-                    }
-                })
+            async move |req: ReadTextFileRequest, responder, _cx| {
+                // Awaited here, because the connection runs handlers one at a time: reads stay
+                // serial, so at most one read of up to `READ_CAP` is in memory, and activity is
+                // recorded in request order. Spawning each read would lift both guarantees.
+                let (policy, path) = (read_policy.clone(), req.path.clone());
+                let read = tokio::task::spawn_blocking(move || policy.read(&path))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("the read failed: {e}")));
+                lock(&on_read).record(Activity::Read {
+                    path: req.path,
+                    verdict: match &read {
+                        Ok(_) => Verdict::Allow,
+                        Err(why) => Verdict::Deny(why.clone()),
+                    },
+                });
+                match read {
+                    Ok(text) => responder
+                        .respond(ReadTextFileResponse::new(slice(&text, req.line, req.limit))),
+                    Err(why) => responder.respond_with_error(agent_client_protocol::Error::new(
+                        -32001,
+                        format!("Sigil denied the read: {why}"),
+                    )),
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
