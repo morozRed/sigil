@@ -1,0 +1,17 @@
+{"kind":"worker.opened","pid":6358,"at":"2026-11-15T12:45:09.160Z","command":"submit","backend":"native"}
+{"kind":"submission.receipt","pid":6358,"at":"2026-11-15T12:45:09.238Z","runId":14,"duplicate":false}
+{"kind":"submission.receipt","pid":6358,"at":"2026-11-15T12:45:09.238Z","runId":14,"duplicate":true}
+{"kind":"native.execute","pid":6358,"at":"2026-11-15T12:45:09.241Z","runId":14,"conversationId":8}
+{"kind":"native.request","at":"2026-11-15T12:45:09.359Z","requestNumber":1,"process":6176,"workerPid":6358,"method":"POST","path":"/api/v1/chat/completions","model":"openai/gpt-4o-mini","stream":true,"messageCount":2,"prompt":"Write a short Markdown work overview with Working on and Needs attention sections. Use only the supplied evidence and cite its identifiers. Do not call tools.\n\nContext snapshot:\n{\"id\":\"snapshot-fixed-1\",\"capturedAt\":\"2026-11-15T12:00:00Z\",\"evidence\":[{\"id\":\"note:1\",\"text\":\"Building Sigil's persistent work overview.\"},{\"id\":\"note:2\",\"text\":\"Verify worker recovery before integration.\"},{\"id\":\"agent:1\",\"text\":\"The Sigil agent is waiting for a worker-boundary decision.\"}]}","explicitLocalAuth":true}
+{"kind":"native.submission_settled","pid":6358,"at":"2026-11-15T12:45:09.377Z","runId":14,"conversationId":8}
+{"kind":"run.answer_stored","pid":6358,"at":"2026-11-15T12:45:09.378Z","runId":14,"backend":"native"}
+{"kind":"host.publication","pid":6358,"at":"2026-11-15T12:45:09.416Z","runId":14,"publicationId":"overview-84a43fe47beea5d7","path":"/workspace/sigil-worker-pr/prototypes/pi-durable-worker/artifacts/demonstration-1794746706435/native-publication/notes/overview-84a43fe47beea5d7.md","status":"created","hash":"e7260a3805f3e0326579a954e6084e5b82af332da3b0f8d09955401db2225375"}
+{"kind":"worker.failpoint","pid":6358,"at":"2026-11-15T12:45:09.416Z","name":"after_publication"}
+{"kind":"controller.sigkill","pid":6176,"workerPid":6358,"failpoint":"after_publication"}
+{"kind":"worker.stale_lock_recovered","pid":6391,"at":"2026-11-15T12:45:09.608Z","previousPid":6358}
+{"kind":"worker.opened","pid":6391,"at":"2026-11-15T12:45:09.630Z","command":"submit","backend":"native"}
+{"kind":"submission.receipt","pid":6391,"at":"2026-11-15T12:45:09.702Z","runId":14,"duplicate":true}
+{"kind":"submission.receipt","pid":6391,"at":"2026-11-15T12:45:09.703Z","runId":14,"duplicate":true}
+{"kind":"host.publication","pid":6391,"at":"2026-11-15T12:45:09.747Z","runId":14,"publicationId":"overview-84a43fe47beea5d7","path":"/workspace/sigil-worker-pr/prototypes/pi-durable-worker/artifacts/demonstration-1794746706435/native-publication/notes/overview-84a43fe47beea5d7.md","status":"reused","hash":"e7260a3805f3e0326579a954e6084e5b82af332da3b0f8d09955401db2225375"}
+{"kind":"run.completed","pid":6391,"at":"2026-11-15T12:45:09.751Z","runId":14,"publicationId":"overview-84a43fe47beea5d7"}
+{"kind":"worker.inspected","pid":6391,"at":"2026-11-15T12:45:09.751Z","runs":1,"statuses":["completed"],"taskStates":["terminal"]}

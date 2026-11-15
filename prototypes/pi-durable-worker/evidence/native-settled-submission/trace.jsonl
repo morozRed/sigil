@@ -1,0 +1,18 @@
+{"kind":"worker.opened","pid":6242,"at":"2026-11-15T12:45:07.494Z","command":"submit","backend":"native"}
+{"kind":"submission.receipt","pid":6242,"at":"2026-11-15T12:45:07.574Z","runId":14,"duplicate":false}
+{"kind":"submission.receipt","pid":6242,"at":"2026-11-15T12:45:07.574Z","runId":14,"duplicate":true}
+{"kind":"native.execute","pid":6242,"at":"2026-11-15T12:45:07.577Z","runId":14,"conversationId":8}
+{"kind":"native.request","at":"2026-11-15T12:45:07.689Z","requestNumber":1,"process":6176,"workerPid":6242,"method":"POST","path":"/api/v1/chat/completions","model":"openai/gpt-4o-mini","stream":true,"messageCount":2,"prompt":"Write a short Markdown work overview with Working on and Needs attention sections. Use only the supplied evidence and cite its identifiers. Do not call tools.\n\nContext snapshot:\n{\"id\":\"snapshot-fixed-1\",\"capturedAt\":\"2026-11-15T12:00:00Z\",\"evidence\":[{\"id\":\"note:1\",\"text\":\"Building Sigil's persistent work overview.\"},{\"id\":\"note:2\",\"text\":\"Verify worker recovery before integration.\"},{\"id\":\"agent:1\",\"text\":\"The Sigil agent is waiting for a worker-boundary decision.\"}]}","explicitLocalAuth":true}
+{"kind":"native.submission_settled","pid":6242,"at":"2026-11-15T12:45:07.706Z","runId":14,"conversationId":8}
+{"kind":"worker.failpoint","pid":6242,"at":"2026-11-15T12:45:07.707Z","name":"after_native_settlement"}
+{"kind":"controller.sigkill","pid":6176,"workerPid":6242,"failpoint":"after_native_settlement"}
+{"kind":"worker.stale_lock_recovered","pid":6268,"at":"2026-11-15T12:45:07.923Z","previousPid":6242}
+{"kind":"worker.opened","pid":6268,"at":"2026-11-15T12:45:07.937Z","command":"submit","backend":"native"}
+{"kind":"submission.receipt","pid":6268,"at":"2026-11-15T12:45:08.017Z","runId":14,"duplicate":true}
+{"kind":"submission.receipt","pid":6268,"at":"2026-11-15T12:45:08.017Z","runId":14,"duplicate":true}
+{"kind":"native.execute","pid":6268,"at":"2026-11-15T12:45:08.020Z","runId":14,"conversationId":8}
+{"kind":"native.submission_settled","pid":6268,"at":"2026-11-15T12:45:08.022Z","runId":14,"conversationId":8}
+{"kind":"run.answer_stored","pid":6268,"at":"2026-11-15T12:45:08.024Z","runId":14,"backend":"native"}
+{"kind":"host.publication","pid":6268,"at":"2026-11-15T12:45:08.061Z","runId":14,"publicationId":"overview-3ae122ad2734e31f","path":"/workspace/sigil-worker-pr/prototypes/pi-durable-worker/artifacts/demonstration-1794746706435/native-settled-submission/notes/overview-3ae122ad2734e31f.md","status":"created","hash":"535a308faa2e73ecb01a458232b766122c5e7b8c6e77087dca09848b85efdcf8"}
+{"kind":"run.completed","pid":6268,"at":"2026-11-15T12:45:08.064Z","runId":14,"publicationId":"overview-3ae122ad2734e31f"}
+{"kind":"worker.inspected","pid":6268,"at":"2026-11-15T12:45:08.064Z","runs":1,"statuses":["completed"],"taskStates":["terminal"]}
