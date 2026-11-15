@@ -6,6 +6,7 @@
   {"t": 0.595, "type": "mark", "name": "t495"},
   {"t": 0.70, "type": "mark", "name": "t600"},
   {"t": 1.00, "type": "mark", "name": "t900"},
+  {"t": 1.30, "type": "mark", "name": "t1200"},
   {"t": 1.70, "type": "mark", "name": "t1600"},
   {"t": 2.00, "type": "mark", "name": "end"}
 ]}

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use rune::{Anim, CubicBezier, Easing, El, Spring, Transition, Tx, el};
+use rune::{Anim, CubicBezier, Easing, El, Spring, Transition, Tx, col, el};
 
 use sigil::ui::badge;
 use sigil::ui::tokens::{CORNER, EASE, FIELD_ROW, K, PLATE, PLATE_EDGE, ROLL, WIDTH};
@@ -18,12 +18,11 @@ const fn ms(design_ms: f32) -> f32 {
 
 const FIELD_AT: f32 = ms(260.0);
 const FULL_AT: f32 = ms(780.0);
-/// When the last of stages 1 to 3 settles: the plate's height, 340 ms after the roll starts.
-const REST_AT: f32 = FIELD_AT + ms(340.0);
+/// When the last of stages 1 to 3 settles: the plate's roll, 320 ms after it starts.
+const REST_AT: f32 = FIELD_AT + ms(320.0);
 
 const MARK: f32 = 28.0;
-const MARK_CORNER: f32 = 7.0;
-/// The mark's top while it is a mark, and the star's top always.
+/// The star's top, centred in the 48 pt field row.
 const MARK_TOP: f32 = 10.0;
 const STAR_LEFT: f32 = 14.0;
 const STAR_SCALE_FROM: f32 = 0.7;
@@ -38,6 +37,8 @@ const STALL_LIMIT: f32 = 1.0;
 const DRAW: CubicBezier = CubicBezier::new(0.45, 0.0, 0.2, 1.0);
 /// CSS `ease-out`, the curve `.r-input > *` fades on.
 const EASE_OUT: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+/// Stage 4's downward extension of the plate and window.
+const EXTEND: Spring = Spring::new(0.25, 0.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -195,9 +196,7 @@ pub fn tick(state: &mut OpeningState, now: Instant, tx: &mut Tx) -> bool {
     if let Some(after) = step.wake {
         tx.wake_after(after);
     }
-    if step.redraw {
-        // The window asks for its height on the commit's spring, which would trail the
-        // plate's bottom edge past 48 pt. Every element of the opening is already instant.
+    if step.redraw && (state.stage < Stage::Full || state.snapped) {
         tx.instant();
     }
     step.redraw
@@ -291,9 +290,9 @@ impl Pose {
             extended: false,
             shell: Shell {
                 width: lerp(MARK, WIDTH, roll),
-                height: lerp(MARK, FIELD_ROW, curve(EASE, FIELD_AT, ms(340.0))),
-                top: lerp(MARK_TOP, 0.0, roll),
-                radius: lerp(MARK_CORNER, CORNER, curve(ROLL, FIELD_AT, ms(300.0))),
+                height: FIELD_ROW,
+                top: 0.0,
+                radius: CORNER,
                 // `#shell` is at opacity 0 until `data-stage` reaches `field`, so stage 1 shows the
                 // star alone.
                 opacity: linear(FIELD_AT, ms(90.0)).max(HIDDEN),
@@ -325,28 +324,31 @@ impl Pose {
         let s = self.shell;
         let left = (WIDTH - s.width) / 2.0;
 
+        let extend = if self.extended { EXTEND } else { Spring::NONE };
         // The plate's descendants keep Rune's own layout spring, as they had before the opening.
         let plate = plate
             .transition(Transition::none())
             .motion(Spring::DEFAULT)
             .opacity(self.field)
             .opacity_motion(Anim::INSTANT);
-        let rim = owned(
-            el().key("rim")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .border(1.0, PLATE_EDGE.into())
-                .radius(s.radius),
-        );
-        let shell = owned(
-            el().key("shell")
-                .fill(PLATE.into())
-                .radius(s.radius)
-                .clip_rounded(s.radius)
-                .opacity(s.opacity)
-                .opacity_motion(Anim::INSTANT),
-        );
+        let rim = el()
+            .key("rim")
+            .transition(Transition::none())
+            .motion(extend)
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .border(1.0, PLATE_EDGE.into())
+            .radius(s.radius);
+        let shell = col()
+            .key("shell")
+            .transition(Transition::none())
+            .motion(extend)
+            .fill(PLATE.into())
+            .radius(s.radius)
+            .clip_rounded(s.radius)
+            .opacity(s.opacity)
+            .opacity_motion(Anim::INSTANT);
         let shell = if self.extended {
             shell.child(plate.offset(0.0, 0.0).offset_motion(Anim::INSTANT))
         } else {
@@ -374,18 +376,11 @@ impl Pose {
 
         // The window is as tall as the root's in-flow children, and the shell is out of flow
         // until it lands, so a strut keeps the window at the settled field row meanwhile.
-        // The design's plate reaches past 48 pt while it rolls, because its top moves up more
-        // slowly than its height grows, so the strut and with it the window follow the plate's
-        // bottom edge until the plate rests, and no taller window outlives the opening.
         let strut = el()
             .key("strut")
-            .h(if self.extended {
-                0.0
-            } else {
-                FIELD_ROW.max(s.top + s.height)
-            })
+            .h(if self.extended { 0.0 } else { FIELD_ROW })
             .motion(Spring::NONE);
-        owned(el().key("stage").w(WIDTH))
+        owned(col().key("stage").w(WIDTH))
             .child(strut)
             .child(shell.child(rim))
             .child(star)

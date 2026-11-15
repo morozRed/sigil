@@ -63,7 +63,7 @@ fn pose_at_0_is_stage_1() {
     } = pose.shell;
     assert_eq!(
         (width, height, top, radius, opacity),
-        (28.0, 28.0, 10.0, 7.0, HIDDEN)
+        (28.0, 48.0, 0.0, 14.0, HIDDEN)
     );
     assert_eq!(pose.star.opacity, 0.0);
     assert_eq!(pose.star.scale, 0.7);
@@ -199,6 +199,10 @@ fn no_key_plays_all_four_stages() {
             stages.push(p.stage);
         }
         assert!(p.shell.width >= width && p.star.turn >= turn && p.star.drawn >= drawn);
+        assert_eq!(
+            (p.shell.height, p.shell.top, p.shell.radius),
+            (48.0, 0.0, 14.0)
+        );
         (width, turn, drawn) = (p.shell.width, p.star.turn, p.star.drawn);
         frames += step.redraw as u32;
         if frame as f32 / 120.0 > FULL_AT + 0.05 {
@@ -547,44 +551,57 @@ fn a_panel_no_frame_report_reaches_still_opens() {
 }
 
 #[test]
-fn the_window_is_as_tall_as_the_plate_while_it_overshoots() {
+fn the_plate_stays_at_the_field_row_while_rolling_and_animates_down_in_stage_4() {
     let home = scratch_home();
     let mut run = summoned(&home);
-    let (mut bottom, mut rest) = (0.0f32, vec![]);
+    let mut extending = vec![];
     for frame in 0..240 {
         run.step();
+        let stage = run.rt.state.panel.opening.stage;
         let (shell, _) = run.rt.presented("shell").expect("the shell is drawn");
-        let reach = shell[1] + shell[3];
-        bottom = bottom.max(reach);
+        let (field, _) = run.rt.presented("field").expect("the field is drawn");
         let window = window_height(&run);
-        assert!(
-            window + 0.05 >= reach,
-            "frame {frame}: the window ends at {window} and the plate at {reach}"
+        assert_eq!(
+            shell[1], 0.0,
+            "frame {frame}: the plate stays at y = 0 throughout the opening"
         );
-        if frame as f32 / 120.0 > REST_AT + 0.05 {
-            rest.push(window);
+        assert_eq!(
+            (field[1], field[3]),
+            (12.0, 24.0),
+            "frame {frame}: the field does not shift vertically"
+        );
+        if stage < Stage::Full {
+            assert_eq!(
+                (shell[3], window),
+                (48.0, 48.0),
+                "frame {frame}: the plate expands only horizontally before stage 4"
+            );
+        } else if shell[3] > 48.5 && shell[3] < 257.5 {
+            extending.push(shell[3]);
         }
     }
+    let settled = window_height(&run);
     let _ = std::fs::remove_dir_all(&home);
     assert!(
-        bottom > 51.0,
-        "the design's plate reaches {bottom}, past 48"
+        extending.len() >= 10,
+        "stage 4 animates the plate downward across multiple frames: {extending:?}"
     );
     assert!(
-        rest.iter().all(|h| *h == 48.0),
-        "no taller window outlives the opening: {rest:?}"
+        extending.windows(2).all(|w| w[1] >= w[0]),
+        "stage 4 grows monotonically: {extending:?}"
     );
+    assert_eq!(settled, 258.0);
 }
 
 #[test]
-fn a_snapped_panel_has_no_taller_window() {
+fn a_snapped_panel_lands_at_the_settled_height() {
     let home = scratch_home();
     let mut run = summoned(&home);
     run.play(0.45);
     type_a(&mut run);
     let height = window_height(&run);
     let _ = std::fs::remove_dir_all(&home);
-    assert_eq!(height, 48.0);
+    assert_eq!(height, 258.0);
 }
 
 #[test]

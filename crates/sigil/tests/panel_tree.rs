@@ -547,24 +547,46 @@ fn a_scripted_opening_starts_with_the_star_alone_and_its_window_follows_the_plat
         "the plate waits for stage 2: {}",
         opacity_of(&early, "shell")
     );
-    for mark in ["t495", "t600", "t900", "t1600"] {
+    for mark in ["t495", "t600", "t900", "t1200", "t1600"] {
         let tree = opening_at(&dir, mark);
         let shell = rect_of(&tree, "shell");
+        let field = rect_of(&tree, "field");
         let viewport = tree["viewport"][1].as_f64().expect("viewport height");
-        assert!(
-            viewport + 0.5 >= shell[1] + shell[3],
-            "{mark}: the window is {viewport} tall and the plate ends at {}",
-            shell[1] + shell[3]
+        assert_eq!(
+            shell[1], 0.0,
+            "{mark}: the plate stays at y = 0 throughout the opening"
         );
-        if mark == "t495" {
-            assert!(shell[1] + shell[3] > 51.0, "the plate overshoots 48 here");
-        }
-        if mark == "t1600" {
-            assert_eq!(
-                viewport,
-                shell[1] + shell[3],
-                "{mark}: the settled window is the plate's height"
-            );
+        assert_eq!(
+            (field[1], field[3]),
+            (12.0, 24.0),
+            "{mark}: the field stays vertically stationary"
+        );
+        match mark {
+            "t1200" => {
+                assert!(
+                    shell[3] > 60.0 && shell[3] < 250.0,
+                    "{mark}: stage 4 animates the plate downward: {}",
+                    shell[3]
+                );
+                assert!(
+                    viewport > 60.0 && viewport < 250.0,
+                    "{mark}: stage 4 animates the window downward: {viewport}"
+                );
+            }
+            "t1600" => {
+                assert_eq!(
+                    (shell[3], viewport),
+                    (258.0, 258.0),
+                    "{mark}: the settled window is the plate's height"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    (shell[3], viewport),
+                    (48.0, 48.0),
+                    "{mark}: the field row expands only horizontally before stage 4"
+                );
+            }
         }
     }
 }
