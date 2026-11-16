@@ -42,6 +42,8 @@ You can ask an agent about a saved note with `./target/release/sigil ask --note 
 
 Use `./target/release/sigil hooks run <id>` to run a YAML hook from `~/.sigil/hooks/`. See the [roadmap](docs/roadmap.md) for scheduled hooks, Morning Brief, and Summary.
 
+You can also manage hooks without opening the files. `sigil hooks new "Evening wrap" --template scheduled` writes a commented, disabled hook (`manual`, `scheduled` or `agent`) and prints its path. `sigil hooks show <id>` lists its settings. `sigil hooks set <id> at 09:15` changes one (`enabled`, `title`, `at`, `weekdays`, `agent` or `missed`) and keeps your comments. `sigil hooks enable <id>` and `disable <id>` turn a hook on or off and update its launchd schedule. Enabling a hook that asks an agent warns you that note text goes to that agent's provider.
+
 ## Settings
 
 Change settings from the terminal and Sigil keeps the comments in `~/.sigil/config.yaml`. `sigil config list` shows every setting, and `sigil config set hotkey cmd+shift+k` changes one. The running panel picks up most changes the next time you open it. A new `notes_dir` needs a restart (`sigil quit`, then open Sigil again).

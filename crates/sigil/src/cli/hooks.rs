@@ -11,6 +11,9 @@ use sigil_hooks::{Hooks as Loaded, RunLog, RunOutcome, Slot, Trigger, hook, runn
 mod hook_runtime;
 use hook_runtime::HookRuntime;
 
+#[path = "hooks_edit.rs"]
+mod hooks_edit;
+
 use super::install::{self, System};
 use crate::app::Bundle;
 
@@ -55,12 +58,29 @@ enum HooksCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Enable the built-in morning brief and install its prompt.
+    /// Turn a hook on. For the built-in morning brief this also installs its prompt.
     Enable {
         id: String,
-        /// Profile to receive your notes. Defaults to brief.agent in config.yaml.
+        /// Profile to receive your notes. The brief defaults to brief.agent in config.yaml.
         #[arg(long)]
         agent: Option<AgentId>,
+    },
+    /// Turn a hook off and remove its schedule from launchd.
+    Disable { id: String },
+    /// Create a disabled hook file from a template and print its path.
+    New {
+        title: String,
+        /// What the new hook starts as.
+        #[arg(long, value_enum, default_value = "manual")]
+        template: hooks_edit::TemplateArg,
+    },
+    /// Print a hook's settings.
+    Show { id: String },
+    /// Change one setting: enabled, title, at, weekdays, agent or missed. Comments stay.
+    Set {
+        id: String,
+        field: String,
+        value: String,
     },
     /// Print past runs, oldest first, for one hook or for all.
     Log {
@@ -93,6 +113,10 @@ impl Hooks {
                 dry_run,
             } => fire(&paths, &id, &slot, agent, dry_run),
             HooksCommand::Enable { id, agent } => enable(&paths, &id, agent),
+            HooksCommand::Disable { id } => hooks_edit::disable(&paths, &id),
+            HooksCommand::New { title, template } => hooks_edit::new(&paths, &title, template),
+            HooksCommand::Show { id } => hooks_edit::show(&paths, &id),
+            HooksCommand::Set { id, field, value } => hooks_edit::set(&paths, &id, &field, &value),
             HooksCommand::Log { id, json } => log(&paths, id.as_deref(), json),
         }
     }
@@ -156,31 +180,10 @@ fn run(paths: &Paths, id: &str) -> ExitCode {
 }
 
 fn sync(paths: &Paths, app: Option<&Path>, agents_dir: Option<PathBuf>, no_load: bool) -> ExitCode {
-    let bundle = match app.map_or_else(Bundle::current, Bundle::read) {
-        Ok(bundle) => bundle,
+    let report = match sync_quiet(paths, app, agents_dir, no_load) {
+        Ok(report) => report,
         Err(error) => return fail(error),
     };
-    let dir = match agents_dir.or_else(|| {
-        std::env::var_os("HOME").map(|home| Path::new(&home).join("Library/LaunchAgents"))
-    }) {
-        Some(dir) => dir,
-        None => return fail("HOME is not set; pass --agents-dir"),
-    };
-    let now = match catchup::clock() {
-        Ok(now) => now,
-        Err(error) => return fail(error),
-    };
-    let executable = bundle.executable();
-    let home = std::env::var_os("SIGIL_HOME");
-    let agents = Agents {
-        dir: &dir,
-        bundle_id: &bundle.id,
-        executable: &executable,
-        sigil_home: home.as_deref(),
-    };
-    let system = System::new();
-    let launchd: Option<&dyn Launchctl> = (!no_load).then_some(&system);
-    let report = launchd::sync(paths, &load(paths), &agents, launchd, now.timestamp());
     for label in &report.written {
         println!("wrote {label}");
     }
@@ -195,6 +198,40 @@ fn sync(paths: &Paths, app: Option<&Path>, agents_dir: Option<PathBuf>, no_load:
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     }
+}
+
+/// The reconciliation `sync` prints, without printing, so a command that edits a hook can run it
+/// and say its own thing.
+fn sync_quiet(
+    paths: &Paths,
+    app: Option<&Path>,
+    agents_dir: Option<PathBuf>,
+    no_load: bool,
+) -> Result<launchd::SyncReport, String> {
+    let bundle = app.map_or_else(Bundle::current, Bundle::read)?;
+    let dir = agents_dir
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| Path::new(&home).join("Library/LaunchAgents"))
+        })
+        .ok_or("HOME is not set; pass --agents-dir")?;
+    let now = catchup::clock().map_err(|error| error.to_string())?;
+    let executable = bundle.executable();
+    let home = std::env::var_os("SIGIL_HOME");
+    let agents = Agents {
+        dir: &dir,
+        bundle_id: &bundle.id,
+        executable: &executable,
+        sigil_home: home.as_deref(),
+    };
+    let system = System::new();
+    let launchd: Option<&dyn Launchctl> = (!no_load).then_some(&system);
+    Ok(launchd::sync(
+        paths,
+        &load(paths),
+        &agents,
+        launchd,
+        now.timestamp(),
+    ))
 }
 
 fn tick(paths: &Paths, id: &str) -> ExitCode {
@@ -254,8 +291,21 @@ fn fire(paths: &Paths, id: &str, slot: &str, agent: Option<AgentId>, dry_run: bo
 fn enable(paths: &Paths, id: &str, agent: Option<AgentId>) -> ExitCode {
     use sigil_core::writer::{Mode, write_atomic};
 
-    if id != "brief" {
-        return fail(format!("there is no built-in hook {id:?}"));
+    let known = hook::file_for_id(
+        &paths.hooks(),
+        &match id.parse::<HookId>() {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("sigil hooks: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    );
+    // The brief is installed from the built-in files only when its hook file is missing; once
+    // it exists, enabling it is an edit like any other hook's.
+    let exists = known.is_ok_and(|path| std::fs::symlink_metadata(path).is_ok());
+    if id != "brief" || exists {
+        return hooks_edit::enable(paths, id, agent);
     }
     let config = match Config::load(&paths.config_file()) {
         Ok(config) => config,
@@ -296,7 +346,10 @@ fn enable(paths: &Paths, id: &str, agent: Option<AgentId>) -> ExitCode {
     if !existing && let Err(error) = write_atomic(&hook, yaml.as_bytes(), Mode::CreateNew) {
         return fail(error);
     }
-    println!("Morning brief sends recent note and session text to {agent}'s provider.");
+    println!(
+        "{}",
+        hooks_edit::provider_warning("Morning brief", "recent note and session text", &agent)
+    );
     if Bundle::current().is_ok() {
         return sync(paths, None, None, false);
     }
