@@ -4,6 +4,7 @@
 
 pub mod agents;
 pub mod brief;
+pub mod hook_rows;
 pub mod hooks;
 pub mod settings;
 pub mod settings_view;
@@ -138,6 +139,7 @@ impl TabsState {
         self.brief_pending = self.brief_on_summon;
         self.summary_on_summon = true;
         self.picked = None;
+        self.hooks.reset_view();
         self.hold = None;
         self.mods_held = false;
     }
@@ -148,6 +150,7 @@ impl TabsState {
         let changed = self.tab != tab;
         if changed {
             self.picked = None;
+            self.hooks.reset_view();
         }
         self.tab = tab;
         self.hold = None;
@@ -244,6 +247,7 @@ impl TabsState {
         if self.view != view {
             self.view = view;
             self.picked = None;
+            self.hooks.reset_view();
         }
     }
 
@@ -354,6 +358,9 @@ impl TabsState {
 
     /// Drops the pick when `path` is the note it opens, a note that turned out to be gone.
     pub fn forget(&mut self, path: &Path) {
+        if self.hooks.picked_path().as_deref() == Some(path) {
+            self.hooks.picked = None;
+        }
         if self.opened().as_deref() == Some(path) || self.picked.as_deref() == Some(path) {
             self.picked = None;
         }
@@ -421,6 +428,10 @@ impl TabsState {
     pub fn take_hooks(&mut self) -> bool {
         let landed = self.hooks.take();
         if landed {
+            self.hooks.settle();
+            if self.tab == Tab::Hooks {
+                self.picked = self.hooks.picked_path();
+            }
             self.drop_gone_pick();
         }
         landed

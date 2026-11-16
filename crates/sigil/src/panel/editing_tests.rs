@@ -615,7 +615,7 @@ fn a_write_that_lands_ends_the_edit_and_toasts() {
     let effects = p.on_setting_saved(now);
     assert_eq!(p.mode, Mode::Capture);
     assert_eq!(p.value.text, "");
-    assert_eq!(p.toast.map(|t| t.words), Some("Saved"));
+    assert_eq!(p.toast.as_ref().map(|t| &*t.words), Some("Saved"));
     assert_eq!(effects, vec![Effect::Wake(toast::SHOWN_FOR)]);
 }
 

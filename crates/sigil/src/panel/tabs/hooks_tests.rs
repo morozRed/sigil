@@ -164,6 +164,7 @@ fn a_list_that_changes_nothing_is_not_a_change() {
             day: None,
             result: "not run yet".into(),
             failed: false,
+            ..Row::default()
         }]
     };
     assert!(
@@ -197,6 +198,7 @@ fn with_rows(names: &[&str]) -> TabsState {
                 day: None,
                 result: String::new(),
                 failed: false,
+                ..Row::default()
             })
             .collect(),
     );

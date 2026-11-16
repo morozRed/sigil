@@ -6,6 +6,7 @@
 //! handler here touches `panel.edit`, `panel.draft` or the draft's save state, so a half-typed
 //! line and its autosave come back exactly as they were.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use rune::{Key, KeyEvent, TextEdit};
@@ -13,6 +14,7 @@ use sigil_agents::tracking::Status;
 use sigil_core::AgentTool;
 use sigil_core::Setting;
 use sigil_core::config::PermissionPolicy;
+use sigil_hooks::edit::Field;
 
 use super::settings_io::ConfigEdit;
 use super::state::{Effect, Panel};
@@ -31,6 +33,22 @@ pub enum Target {
     Setting(Setting),
     AddAgent,
     AddTag,
+    /// One field of the hook whose file is `path`.
+    HookField {
+        path: PathBuf,
+        field: Field,
+    },
+    /// The title of a hook about to be created.
+    NewHook,
+}
+
+/// What a second press confirms on the Hooks tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HookTurn {
+    /// Turn the hook whose file is `path` on.
+    Enable { path: PathBuf },
+    /// Install and enable the built-in morning brief.
+    Brief,
 }
 
 /// What the field is for right now. `saving` is a write in flight, which Enter does not repeat.
@@ -49,6 +67,11 @@ pub enum Mode {
         value: String,
         saving: bool,
     },
+    /// Turning on a hook that sends notes to `agent`'s provider waits for a second press.
+    HookConfirm {
+        turn: HookTurn,
+        agent: String,
+    },
     /// The next chord pressed becomes the value.
     Recording {
         setting: Setting,
@@ -64,6 +87,16 @@ impl Mode {
                 | Mode::Confirming { saving: true, .. }
                 | Mode::Recording { saving: true, .. }
         )
+    }
+}
+
+/// What a hook field expects, where the format is not obvious.
+fn field_hint(field: Field) -> Option<&'static str> {
+    match field {
+        Field::At => Some("HH:MM"),
+        Field::Weekdays => Some("mon,wed or weekdays or daily"),
+        Field::Missed => Some("skip or 12h"),
+        _ => None,
     }
 }
 
@@ -106,6 +139,14 @@ impl Panel {
                 target: Target::AddTag,
                 ..
             } => "tag word [word…]",
+            Mode::Editing {
+                target: Target::NewHook,
+                ..
+            } => "Title of the new hook",
+            Mode::Editing {
+                target: Target::HookField { field, .. },
+                ..
+            } => field_hint(field).unwrap_or(PLACEHOLDER),
             _ => PLACEHOLDER,
         }
     }
@@ -135,7 +176,15 @@ impl Panel {
                 Target::Setting(setting) => format!("↵ set {} · esc cancel", setting.title()),
                 Target::AddAgent => "↵ add agent · esc cancel".to_owned(),
                 Target::AddTag => "↵ add rule · esc cancel".to_owned(),
+                Target::HookField { field, .. } => match field_hint(*field) {
+                    Some(hint) => format!("↵ set {} · {hint} · esc cancel", field.title()),
+                    None => format!("↵ set {} · esc cancel", field.title()),
+                },
+                Target::NewHook => "↵ create hook · esc cancel".to_owned(),
             })),
+            Mode::HookConfirm { agent, .. } => Some(note(format!(
+                "Sends your notes to {agent}'s provider · space or ↵ confirm · esc cancel"
+            ))),
             Mode::Confirming { value, .. } => Some(note(format!(
                 "Sends your notes to {value}'s provider · ↵ confirm · esc cancel"
             ))),
@@ -178,6 +227,11 @@ impl Panel {
                 Vec::new()
             }
             Mode::Editing { .. } => Vec::new(),
+            // Typing withdraws a confirmation, which was for the press before it.
+            Mode::HookConfirm { .. } => {
+                self.cancel_edit();
+                Vec::new()
+            }
         }
     }
 
@@ -187,6 +241,7 @@ impl Panel {
             Mode::Capture => self.on_submit(now),
             Mode::Recording { .. } => Vec::new(),
             mode if mode.saving() => Vec::new(),
+            Mode::HookConfirm { turn, .. } => self.confirm_hook(turn),
             Mode::Editing { target, .. } => self.submit_value(target),
             Mode::Confirming { setting, value, .. } => {
                 self.mode = Mode::Confirming {
@@ -205,6 +260,21 @@ impl Panel {
     fn submit_value(&mut self, target: Target) -> Vec<Effect> {
         let text = self.value.text.trim().to_owned();
         let edit = match &target {
+            Target::HookField { path, field } => {
+                let effect = Effect::ApplyHookEdit {
+                    path: path.clone(),
+                    field: *field,
+                    value: text,
+                };
+                return self.start_hook_saving(target, effect);
+            }
+            Target::NewHook if text.is_empty() => {
+                self.problem = Some("give the hook a title".to_owned());
+                return Vec::new();
+            }
+            Target::NewHook => {
+                return self.start_hook_saving(target, Effect::CreateHook { title: text });
+            }
             Target::Setting(setting) if setting.sends_notes() && !text.is_empty() => {
                 self.mode = Mode::Confirming {
                     setting: *setting,
@@ -248,8 +318,11 @@ impl Panel {
     ) -> Option<Vec<Effect>> {
         self.problem = None;
         match self.mode {
-            Mode::Capture => self.settings_key(event, field_empty),
+            Mode::Capture => self
+                .settings_key(event, field_empty)
+                .or_else(|| self.hooks_key(event, field_empty)),
             Mode::Editing { .. } | Mode::Confirming { .. } => None,
+            Mode::HookConfirm { .. } => self.hook_confirm_key(event),
             Mode::Recording { .. } => Some(self.record(event)),
         }
     }
@@ -280,7 +353,7 @@ impl Panel {
         }
     }
 
-    fn start_editing(&mut self, target: Target, seed: String) {
+    pub(super) fn start_editing(&mut self, target: Target, seed: String) {
         self.value.replace_text(seed);
         self.value.set_selection(0, self.value.text.len());
         self.value.focused = true;
@@ -425,7 +498,7 @@ impl Panel {
                 setting,
                 saving: false,
             },
-            Mode::Capture => Mode::Capture,
+            other @ (Mode::Capture | Mode::HookConfirm { .. }) => other,
         };
     }
 

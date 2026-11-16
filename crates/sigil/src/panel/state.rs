@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use rune::{KeyEvent, Mods, TextEdit};
 use sigil_core::writer::Commit;
 use sigil_core::{AgentTool, CaptureContext, Draft, Written};
+use sigil_hooks::edit::Field;
 
 use super::below::TabsState;
 use super::editing::Mode;
@@ -54,6 +55,29 @@ pub enum Effect {
     },
     /// Hands `config.yaml` to the default editor.
     OpenConfig,
+    /// Turns a hook on or off by editing its file, on a background thread.
+    ToggleHook {
+        path: PathBuf,
+        enable: bool,
+    },
+    /// Starts `sigil hooks run <id>` as a child.
+    RunHook {
+        id: String,
+    },
+    /// Sets one field of a hook file, on a background thread.
+    ApplyHookEdit {
+        path: PathBuf,
+        field: Field,
+        value: String,
+    },
+    /// Writes a new, disabled hook file from its title, on a background thread.
+    CreateHook {
+        title: String,
+    },
+    /// Starts `sigil hooks enable brief` as a child.
+    SetupBrief,
+    /// Says something short at the field row's right end, which needs the clock the host has.
+    Toast(String),
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
@@ -291,12 +315,12 @@ impl Panel {
     }
 
     pub fn on_toast_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
-        match self.toast {
-            Some(toast) if toast.until <= now => {
+        match self.toast.as_ref().map(|toast| toast.until) {
+            Some(until) if until <= now => {
                 self.toast = None;
                 (true, Vec::new())
             }
-            Some(toast) => (false, vec![Effect::Wake(toast.until - now)]),
+            Some(until) => (false, vec![Effect::Wake(until - now)]),
             None => (false, Vec::new()),
         }
     }

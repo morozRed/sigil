@@ -48,6 +48,8 @@ enum Foot {
     Opens,
     /// The Settings tab: Enter changes a row and ⌘⌫ removes it.
     Settings,
+    /// The Hooks list: Space, ⌘R, → and ⌘E act on the picked hook.
+    Hooks,
 }
 
 impl Foot {
@@ -55,6 +57,7 @@ impl Foot {
         match state.tab {
             Tab::Settings => Foot::Settings,
             Tab::Brief => Foot::Plain,
+            Tab::Hooks if state.effective_view() == View::List => Foot::Hooks,
             _ if state.effective_view() == View::List => Foot::Opens,
             _ => Foot::Plain,
         }
@@ -273,9 +276,14 @@ fn footer(foot: Foot) -> El {
                         .key("keys")
                         .gap(KEYS_GAP)
                         .children((foot == Foot::Opens).then(|| key("↵", "open")))
+                        .children((foot == Foot::Hooks).then(|| key("␣", "on/off")))
+                        .children((foot == Foot::Hooks).then(|| key("⌘R", "run")))
+                        .children((foot == Foot::Hooks).then(|| key("→", "edit")))
+                        .children((foot == Foot::Hooks).then(|| key("⌘E", "open")))
                         .children((foot == Foot::Settings).then(|| key("↵", "change")))
                         .children((foot == Foot::Settings).then(|| key("⌘⌫", "remove")))
-                        .child(key("⌘1–5", "switch"))
+                        // The Hooks list needs the room for its own keys.
+                        .children((foot != Foot::Hooks).then(|| key("⌘1–5", "switch")))
                         .child(key(
                             "esc",
                             if foot == Foot::Settings {

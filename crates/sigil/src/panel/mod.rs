@@ -4,6 +4,8 @@ mod below;
 mod context;
 mod editing;
 mod hint;
+mod hook_actions;
+mod hooks_host;
 mod keys;
 #[cfg(test)]
 mod mod_tests;
@@ -102,6 +104,17 @@ impl Host {
                 Effect::RefreshTracking => self.panel.tabs.settings.request(),
                 Effect::ApplyEdit(edit) => self.apply_edit(edit),
                 Effect::ChangeTracking { tool, install } => self.change_tracking(tool, install),
+                Effect::ToggleHook { path, enable } => self.toggle_hook(path, enable),
+                Effect::RunHook { id } => self.run_hook(id, tx),
+                Effect::ApplyHookEdit { path, field, value } => {
+                    self.apply_hook_edit(path, field, value)
+                }
+                Effect::CreateHook { title } => self.create_hook(title),
+                Effect::SetupBrief => self.setup_brief(tx),
+                Effect::Toast(words) => {
+                    let wake = self.panel.show_toast(self.now(tx), words);
+                    self.run(wake, tx);
+                }
                 Effect::OpenConfig => {
                     let file = self.paths.config_file();
                     self.run([Effect::Open(file)], tx);
