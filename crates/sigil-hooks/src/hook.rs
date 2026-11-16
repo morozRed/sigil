@@ -396,7 +396,7 @@ pub fn load(path: &Path) -> Result<Hook, LoadError> {
     parse(id, &text).map_err(error)
 }
 
-fn read_hook_file(path: &Path) -> Result<String, String> {
+pub(crate) fn read_hook_file(path: &Path) -> Result<String, String> {
     let (file, meta) =
         regular_file::open(path, File::options().read(true)).map_err(|e| e.to_string())?;
     let too_big = || format!("not loaded, because it is larger than {MAX_HOOK_BYTES} bytes");
