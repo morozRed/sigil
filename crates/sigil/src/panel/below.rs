@@ -5,7 +5,8 @@ use rune::{El, Span, TextStyle, Tx, col, el, rich, row, text};
 use crate::summary::{Line, Tone};
 
 use super::Host;
-use super::tabs::{Tab, View, agents, brief, hooks, today};
+use super::tabs::settings::Row;
+use super::tabs::{Tab, View, agents, brief, hooks, settings_view, today};
 use sigil::ui::tokens::{
     FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, SEG, SEG_ON, TABS_ROW,
 };
@@ -39,15 +40,35 @@ const LABEL_TYPE: TextStyle = TextStyle::new(13.5, 400.0).lh(16.0).features(FONT
 const FOOT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES);
 const KEY_TYPE: TextStyle = TextStyle::new(12.5, 500.0).features(FONT_FEATURES);
 
-pub fn view(state: &TabsState) -> Option<El> {
+/// What the footer's keys say, which depends on what Enter does on the tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Foot {
+    Plain,
+    /// Enter opens the picked row.
+    Opens,
+    /// The Settings tab: Enter changes a row and ⌘⌫ removes it.
+    Settings,
+}
+
+impl Foot {
+    fn of(state: &TabsState) -> Foot {
+        match state.tab {
+            Tab::Settings => Foot::Settings,
+            Tab::Brief => Foot::Plain,
+            _ if state.effective_view() == View::List => Foot::Opens,
+            _ => Foot::Plain,
+        }
+    }
+}
+
+/// `settings` is the Settings tab's rows, which need the config and so are built by the caller.
+pub fn view(state: &TabsState, settings: &[Row]) -> Option<El> {
     Some(
         col()
             .key("below")
             .child(tabs_row(state))
-            .child(body(state))
-            .child(footer(
-                state.tab != Tab::Brief && state.effective_view() == View::List,
-            )),
+            .child(body(state, settings))
+            .child(footer(Foot::of(state))),
     )
 }
 
@@ -66,7 +87,8 @@ fn tabs_row(state: &TabsState) -> El {
                 .gap(TAB_GAP)
                 .children(Tab::ALL.map(|tab| tab_button(state, tab))),
         )
-        .child(view_control(state.effective_view()))
+        // The Settings tab is only a list, so it has no Summary to switch to.
+        .children((state.tab != Tab::Settings).then(|| view_control(state.effective_view())))
 }
 
 fn tab_button(state: &TabsState, tab: Tab) -> El {
@@ -136,8 +158,9 @@ fn view_control(selected: View) -> El {
         .child(button(View::List, "view-list", "List"))
 }
 
-fn body(state: &TabsState) -> El {
+fn body(state: &TabsState, settings: &[Row]) -> El {
     let shown = match (state.effective_view(), state.tab) {
+        (_, Tab::Settings) => settings_view::body(state, settings),
         (View::List, Tab::Today) => today::body(state),
         (View::List, Tab::Brief) => brief::body(state),
         (View::List, Tab::Agents) => agents::body(state),
@@ -167,6 +190,7 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
         ),
         Tab::Agents => (state.agents.label.as_str(), state.agents.summary()),
         Tab::Hooks => ("Next runs", state.hooks.summary()),
+        Tab::Settings => ("Settings", Vec::new()),
     };
     let style = TextStyle::new(27.0, 500.0)
         .lh(39.0)
@@ -197,8 +221,13 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
 }
 
 pub fn label(words: &str) -> El {
-    text(words)
-        .key("label")
+    section_label("label", words)
+}
+
+/// A label with its own key, for a list that has several.
+pub fn section_label(key: &str, words: &str) -> El {
+    text(words.to_owned())
+        .key(key.to_owned())
         .font(LABEL_TYPE)
         .color(INK_2.into())
         .mb(LABEL_GAP)
@@ -211,7 +240,7 @@ pub fn empty_line(words: &str) -> El {
         .color(INK_3.into())
 }
 
-fn footer(opens_row: bool) -> El {
+fn footer(foot: Foot) -> El {
     let key = |name: &'static str, does: &'static str| {
         row()
             .child(
@@ -243,9 +272,18 @@ fn footer(opens_row: bool) -> El {
                     row()
                         .key("keys")
                         .gap(KEYS_GAP)
-                        .children(opens_row.then(|| key("↵", "open")))
-                        .child(key("⌘1–4", "switch"))
-                        .child(key("esc", "hide")),
+                        .children((foot == Foot::Opens).then(|| key("↵", "open")))
+                        .children((foot == Foot::Settings).then(|| key("↵", "change")))
+                        .children((foot == Foot::Settings).then(|| key("⌘⌫", "remove")))
+                        .child(key("⌘1–5", "switch"))
+                        .child(key(
+                            "esc",
+                            if foot == Foot::Settings {
+                                "close"
+                            } else {
+                                "hide"
+                            },
+                        )),
                 ),
         )
 }

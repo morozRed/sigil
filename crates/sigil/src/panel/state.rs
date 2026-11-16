@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 
 use rune::{KeyEvent, Mods, TextEdit};
 use sigil_core::writer::Commit;
-use sigil_core::{CaptureContext, Draft, Written};
+use sigil_core::{AgentTool, CaptureContext, Draft, Written};
 
 use super::below::TabsState;
+use super::editing::Mode;
 use super::hint::{self, HintState};
 use super::opening::{self, OpeningState};
 use super::reload::ConfigState;
+use super::settings_io::ConfigEdit;
 use super::tabs::{Keyed, Tab};
 use super::toast::{self, Toast};
 
@@ -25,8 +27,8 @@ pub enum Effect {
     Capture,
     /// Stats `config.yaml`, and reads it when it is not the file in force.
     CheckConfig,
-    /// Reads `config.yaml` whatever its stamp, after a Settings edit wrote it. Nothing emits it
-    /// until the Settings tab lands.
+    /// Reads `config.yaml` whatever its stamp. The Settings tab does not need it, because a write
+    /// hands back the config it made, but a later caller may.
     #[allow(dead_code)]
     ReloadConfig,
     Place,
@@ -40,6 +42,18 @@ pub enum Effect {
     RefreshAgents,
     RefreshHooks,
     RefreshSummary,
+    /// Reads the agent tools' hook files for the Settings tab.
+    RefreshTracking,
+    /// Writes one change to `config.yaml` on a background thread. What lands comes back as the
+    /// new `Config`, or as the reason it was refused.
+    ApplyEdit(ConfigEdit),
+    /// Installs or removes Sigil's hooks in an agent tool's settings, on a background thread.
+    ChangeTracking {
+        tool: AgentTool,
+        install: bool,
+    },
+    /// Hands `config.yaml` to the default editor.
+    OpenConfig,
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
@@ -47,7 +61,7 @@ pub enum Effect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DraftSave {
+pub(super) enum DraftSave {
     Clean,
     Waiting(Instant),
     Writing,
@@ -57,7 +71,7 @@ enum DraftSave {
 pub struct Panel {
     pub edit: TextEdit,
     pub draft: Draft,
-    draft_save: DraftSave,
+    pub(super) draft_save: DraftSave,
     pub shown: bool,
     pub keys: bool,
     pub opening: OpeningState,
@@ -66,6 +80,12 @@ pub struct Panel {
     pub config: ConfigState,
     pub tabs: TabsState,
     pub toast: Option<Toast>,
+    /// What the field is for: capture, or a Settings edit. See `editing`.
+    pub mode: Mode,
+    /// The value a Settings edit is typing, apart from `edit` so the draft never sees it.
+    pub value: TextEdit,
+    /// Why the last Settings action was refused, shown in orange until the next key.
+    pub problem: Option<String>,
 }
 
 impl Panel {
@@ -85,7 +105,11 @@ impl Panel {
             config: ConfigState::default(),
             tabs: Default::default(),
             toast: None,
+            mode: Mode::Capture,
+            value: TextEdit::new(""),
+            problem: None,
         };
+        panel.value.focused = true;
         hint::update(&mut panel.hint, &panel.edit.text);
         panel
     }
@@ -115,6 +139,7 @@ impl Panel {
         self.context = context;
         self.opening = opening::start(now);
         self.toast = None;
+        self.cancel_edit();
         self.tabs.on_summon();
         self.edit.set_caret(self.edit.text.len());
         self.edit.focused = true;
@@ -127,6 +152,7 @@ impl Panel {
     /// Esc and the hotkey on a panel with keys. A pending autosave is handed over before the hide,
     /// so the draft is durable without waiting for a timer the hidden panel may never run.
     pub fn on_dismiss(&mut self) -> Vec<Effect> {
+        self.cancel_edit();
         if !mem::replace(&mut self.shown, false) {
             return Vec::new();
         }
@@ -210,19 +236,34 @@ impl Panel {
     }
 
     pub fn on_tab_key(&mut self, event: &KeyEvent, field_empty: bool) -> Option<Vec<Effect>> {
-        match self.tabs.on_key(event, field_empty) {
+        if let Some(effects) = self.on_mode_key(event, field_empty) {
+            return Some(effects);
+        }
+        // An edit's Up, Down and Enter belong to its field, whatever the value holds.
+        let field_empty = field_empty && self.mode == Mode::Capture;
+        let before = self.tabs.tab;
+        let keyed = self.tabs.on_key(event, field_empty);
+        if self.tabs.tab != before {
+            self.cancel_edit();
+        }
+        match keyed {
             Keyed::Ignored => None,
             Keyed::Taken => Some(Vec::new()),
             Keyed::RefreshSummary => Some(vec![Effect::RefreshSummary]),
             Keyed::RefreshHooks => Some(vec![Effect::RefreshHooks]),
+            Keyed::RefreshTracking => Some(vec![Effect::RefreshTracking]),
             Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
             Keyed::Open(path) => Some(vec![Effect::Open(path)]),
         }
     }
 
     pub fn select_tab(&mut self, tab: Tab) -> Option<Effect> {
+        if tab != self.tabs.tab {
+            self.cancel_edit();
+        }
         match self.tabs.select(tab) {
             Keyed::RefreshHooks => Some(Effect::RefreshHooks),
+            Keyed::RefreshTracking => Some(Effect::RefreshTracking),
             Keyed::RefreshSummary => Some(Effect::RefreshSummary),
             _ => None,
         }

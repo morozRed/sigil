@@ -2,6 +2,7 @@
 
 mod below;
 mod context;
+mod editing;
 mod hint;
 mod keys;
 #[cfg(test)]
@@ -11,6 +12,8 @@ mod motion_tests;
 mod opening;
 mod perf;
 mod reload;
+mod settings_host;
+mod settings_io;
 mod state;
 mod tabs;
 mod toast;
@@ -96,6 +99,13 @@ impl Host {
                 Effect::RefreshAgents => self.panel.tabs.agents.request(),
                 Effect::RefreshHooks => self.panel.tabs.hooks.request(),
                 Effect::RefreshSummary => self.panel.tabs.request_summary(),
+                Effect::RefreshTracking => self.panel.tabs.settings.request(),
+                Effect::ApplyEdit(edit) => self.apply_edit(edit),
+                Effect::ChangeTracking { tool, install } => self.change_tracking(tool, install),
+                Effect::OpenConfig => {
+                    let file = self.paths.config_file();
+                    self.run([Effect::Open(file)], tx);
+                }
                 Effect::Wake(after) => tx.wake_after(after),
                 Effect::Open(path) => {
                     if !open_if_present(&path, open) {

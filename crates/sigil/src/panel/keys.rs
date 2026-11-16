@@ -3,12 +3,12 @@ use rune::{Key, KeyEvent, Mods, Tx};
 use super::{Host, opening};
 
 pub fn on_change(s: &mut Host, tx: &mut Tx) {
-    let effects = s.panel.on_text_changed(s.now(tx));
+    let effects = s.panel.on_input_changed(s.now(tx));
     s.run(effects, tx);
 }
 
 pub fn on_submit(s: &mut Host, tx: &mut Tx) {
-    let effects = s.panel.on_submit(s.now(tx));
+    let effects = s.panel.on_input_submit(s.now(tx));
     s.run(effects, tx);
 }
 
@@ -43,7 +43,7 @@ pub fn on_mods(s: &mut Host, mods: Mods, tx: &mut Tx) {
     s.run(effects, tx);
 }
 
-/// Tab, ⌘1 to ⌘4 and, with nothing typed, Up, Down and Enter belong to the tabs. The field's
+/// Tab, ⌘1 to ⌘5, ⌘, and, with nothing typed, Up, Down and Enter belong to the tabs. The field's
 /// editor would take Up, Down and Enter, and focus traversal would take Tab, before the window
 /// heard them, so the tabs hear them here.
 fn tabs(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -58,7 +58,7 @@ fn escape(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(event.key, Key::Escape) {
         return false;
     }
-    let effects = s.panel.on_dismiss();
+    let effects = s.panel.on_escape();
     s.run(effects, tx);
     true
 }

@@ -5,6 +5,8 @@
 pub mod agents;
 pub mod brief;
 pub mod hooks;
+pub mod settings;
+pub mod settings_view;
 pub mod today;
 
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ use crate::summary::today::TodaySummary;
 pub use agents::Agents;
 pub use brief::BriefTab;
 pub use hooks::HookList;
+pub use settings::SettingsTab;
 pub use today::Today;
 
 /// The design's `modsTimer`.
@@ -28,10 +31,17 @@ pub enum Tab {
     Brief,
     Agents,
     Hooks,
+    Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Brief, Tab::Agents, Tab::Hooks];
+    pub const ALL: [Tab; 5] = [
+        Tab::Today,
+        Tab::Brief,
+        Tab::Agents,
+        Tab::Hooks,
+        Tab::Settings,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -39,6 +49,7 @@ impl Tab {
             Tab::Brief => "Brief",
             Tab::Agents => "Agents",
             Tab::Hooks => "Hooks",
+            Tab::Settings => "Settings",
         }
     }
 
@@ -48,6 +59,7 @@ impl Tab {
             Tab::Brief => "tab-brief",
             Tab::Agents => "tab-agents",
             Tab::Hooks => "tab-hooks",
+            Tab::Settings => "tab-settings",
         }
     }
 
@@ -58,6 +70,7 @@ impl Tab {
             Tab::Brief => '2',
             Tab::Agents => '3',
             Tab::Hooks => '4',
+            Tab::Settings => '5',
         }
     }
 
@@ -89,6 +102,7 @@ pub enum Keyed {
     Taken,
     RefreshHooks,
     RefreshSummary,
+    RefreshTracking,
     Picked(String),
     Open(PathBuf),
 }
@@ -112,6 +126,7 @@ pub struct TabsState {
     brief_pending: bool,
     brief_temporary: bool,
     pub hooks: HookList,
+    pub settings: SettingsTab,
 }
 
 impl TabsState {
@@ -138,6 +153,8 @@ impl TabsState {
         self.hold = None;
         if changed && tab == Tab::Hooks {
             Keyed::RefreshHooks
+        } else if changed && tab == Tab::Settings {
+            Keyed::RefreshTracking
         } else if changed
             && tab == Tab::Today
             && self.view == View::Summary
@@ -197,6 +214,7 @@ impl TabsState {
         self.today_summary.set_waker(waker.clone());
         self.brief.set_waker(waker.clone());
         self.hooks.set_waker(waker.clone());
+        self.settings.set_waker(waker.clone());
         self.agents.set_waker(waker.clone());
         self.today.set_waker(waker);
     }
@@ -210,6 +228,9 @@ impl TabsState {
         self.agents.request();
         if self.tab == Tab::Hooks {
             self.hooks.request();
+        }
+        if self.tab == Tab::Settings {
+            self.settings.request();
         }
     }
 
@@ -232,6 +253,8 @@ impl TabsState {
             Tab::Brief => !self.brief.summary().is_empty(),
             Tab::Agents => self.agents.loaded,
             Tab::Hooks => self.hooks.loaded,
+            // Only a list, so Summary has nothing to show.
+            Tab::Settings => false,
         };
         if available { self.view } else { View::List }
     }
@@ -249,6 +272,7 @@ impl TabsState {
         let list_keys =
             field_empty && !(shift || cmd || alt || ctrl) && self.effective_view() == View::List;
         match &event.key {
+            Key::Command(',') if cmd => self.select(Tab::Settings),
             Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
                 Some(tab) => self.select(tab),
                 None => Keyed::Ignored,
@@ -278,7 +302,7 @@ impl TabsState {
             Tab::Today => (&self.today.rows[next].path, &self.today.rows[next].key),
             Tab::Agents => (&self.agents.rows[next].path, &self.agents.rows[next].key),
             Tab::Hooks => (&self.hooks.rows[next].path, &self.hooks.rows[next].key),
-            Tab::Brief => unreachable!("the Brief tab has no rows"),
+            Tab::Brief | Tab::Settings => unreachable!("the tab has no path-keyed rows"),
         };
         self.picked = Some(path.clone());
         Keyed::Picked(key.clone())
@@ -405,7 +429,8 @@ impl TabsState {
     /// Takes every list that landed. Whether the view changed.
     pub fn take_landed(&mut self) -> bool {
         let (today, agents, hooks) = (self.take_today(), self.take_agents(), self.take_hooks());
-        self.today_summary.take() || today || agents || hooks
+        let settings = self.settings.take();
+        self.today_summary.take() || today || agents || hooks || settings
     }
 }
 

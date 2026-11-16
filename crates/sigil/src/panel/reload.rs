@@ -115,6 +115,11 @@ impl ConfigState {
         self.stamp != on_disk
     }
 
+    /// A write of our own produced the file in force, so a summon need not read it again.
+    pub fn record_stamp(&mut self, stamp: Stamp) {
+        self.stamp = stamp;
+    }
+
     /// Records a read. A good config is handed back to apply, and a bad one sets `error` and
     /// leaves the config in force. The stamp is kept either way, so a broken file is read once.
     pub fn landed(&mut self, landed: Landed) -> Option<Config> {
