@@ -23,6 +23,20 @@ realpath target/release/sigil
 
 `sigil ingest` prints nothing and always exits 0, within about 2 s at most. Claude Code reads an allow or deny answer from a `PermissionRequest` hook's output and treats exit code 2 as a denial, so Sigil never answers for you. Failures go to `~/.sigil/state/logs/ingest.log`.
 
+## Install with Sigil
+
+The quickest way is to let Sigil edit the settings file:
+
+```sh
+sigil agents track install claude-code
+sigil agents track install codex
+sigil agents track status
+```
+
+`install` merges the hooks into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) or `~/.codex/hooks.json`, keeps everything else in the file, and saves the original once as `settings.json.sigil-backup` beside it. It uses the absolute path of the `sigil` you ran, or the one you give with `--sigil`. Pass `--settings <path>` to edit another file, such as a project's `.claude/settings.json`. `sigil agents track uninstall <tool>` removes only Sigil's hooks. `status` also says whether Codex has `hooks = true` set.
+
+The snippets below show what `install` writes. Use them to set the hooks up by hand.
+
 ## Claude Code
 
 Merge this into the `hooks` of `~/.claude/settings.json`, or of a project's `.claude/settings.json` to track only that project:

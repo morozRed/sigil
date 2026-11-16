@@ -42,6 +42,18 @@ You can ask an agent about a saved note with `./target/release/sigil ask --note 
 
 Use `./target/release/sigil hooks run <id>` to run a YAML hook from `~/.sigil/hooks/`. See the [roadmap](docs/roadmap.md) for scheduled hooks, Morning Brief, and Summary.
 
+## Settings
+
+Change settings from the terminal and Sigil keeps the comments in `~/.sigil/config.yaml`. `sigil config list` shows every setting, and `sigil config set hotkey cmd+shift+k` changes one. The running panel picks up most changes the next time you open it. A new `notes_dir` needs a restart (`sigil quit`, then open Sigil again).
+
+```sh
+./target/release/sigil config set summary.agent claude --yes
+./target/release/sigil agents add my-agent /opt/homebrew/bin/my-agent-acp --secret MY_API_KEY=my-service/me
+./target/release/sigil agents track install claude-code
+```
+
+Naming an agent in `brief.agent` or `summary.agent` sends note text to its provider, so `config set` asks for `--yes`. `agents add` keeps API keys in the Keychain with `--secret`. `agents track install` adds the session hooks to Claude Code or Codex and leaves a `.sigil-backup` of the file it changed.
+
 ## Project notes
 
 Sigil is built with Rust and [Rune](https://github.com/anomalyco/rune). The current Rune version can delay visible typing for about a quarter of a second after the shortcut. Keys typed immediately after the shortcut can reach the previous app. See the [performance notes](docs/roadmap.md#speed-targets) for details.

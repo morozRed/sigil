@@ -1,12 +1,18 @@
+use std::collections::BTreeMap;
 use std::error::Error;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Args, Subcommand};
-use sigil_core::config::{EnvValue, PermissionPolicy};
+use clap::{Args, Subcommand, ValueEnum};
+use sigil_core::config::{AgentProfile, EnvValue, PermissionPolicy, SecretRef};
+use sigil_core::config_edit;
 use sigil_core::{AgentId, Config, Paths};
 
-/// List the ACP agents in config.yaml, or check that one starts and speaks ACP.
+use super::track::Track;
+
+/// Add, remove, list or check the ACP agents in config.yaml, and set up session tracking.
 #[derive(Args)]
 pub struct Agents {
     #[command(subcommand)]
@@ -25,6 +31,52 @@ enum AgentsCommand {
         #[arg(long, value_name = "SECS", default_value_t = sigil_acp::CHECK_TIMEOUT.as_secs())]
         timeout: u64,
     },
+    /// Add an agent profile to config.yaml. Options go before the command.
+    Add {
+        /// A name for the profile, such as `claude` or `my-agent`.
+        id: AgentId,
+        /// The ACP agent's executable.
+        command: PathBuf,
+        /// Arguments passed to the command.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// What the agent may read: only notes, or notes and the working folder.
+        #[arg(long, value_enum, default_value = "notes_and_cwd")]
+        policy: Policy,
+        /// An environment variable written into the file as KEY=VALUE.
+        #[arg(long, value_name = "KEY=VALUE")]
+        env: Vec<String>,
+        /// An environment variable read from the Keychain as KEY=service/account.
+        #[arg(long, value_name = "KEY=service/account")]
+        secret: Vec<String>,
+    },
+    /// Remove an agent profile. Refused while brief.agent or summary.agent names it.
+    Remove { id: AgentId },
+    /// Change what an agent may read.
+    Policy {
+        id: AgentId,
+        #[arg(value_enum)]
+        policy: Policy,
+    },
+    /// Install, remove or report the hooks that let Sigil track Claude Code and Codex sessions.
+    Track(Track),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Policy {
+    #[value(name = "notes_only")]
+    NotesOnly,
+    #[value(name = "notes_and_cwd")]
+    NotesAndCwd,
+}
+
+impl From<Policy> for PermissionPolicy {
+    fn from(policy: Policy) -> PermissionPolicy {
+        match policy {
+            Policy::NotesOnly => PermissionPolicy::NotesOnly,
+            Policy::NotesAndCwd => PermissionPolicy::NotesAndCwd,
+        }
+    }
 }
 
 impl Agents {
@@ -41,6 +93,33 @@ impl Agents {
 
 impl AgentsCommand {
     fn run(self) -> Result<ExitCode, Box<dyn Error>> {
+        match self {
+            AgentsCommand::Add {
+                id,
+                command,
+                args,
+                policy,
+                env,
+                secret,
+            } => return add(id, command, args, policy.into(), &env, &secret),
+            AgentsCommand::Remove { id } => {
+                let path = Paths::resolve()?.config_file();
+                config_edit::apply(&path, |text| config_edit::remove_agent(text, &id))?;
+                println!("removed agent {id}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            AgentsCommand::Policy { id, policy } => {
+                let policy = policy.into();
+                let path = Paths::resolve()?.config_file();
+                config_edit::apply(&path, |text| {
+                    config_edit::set_agent_policy(text, &id, policy)
+                })?;
+                println!("{id}  policy {}", policy_name(policy));
+                return Ok(ExitCode::SUCCESS);
+            }
+            AgentsCommand::Track(track) => return track.run(),
+            _ => {}
+        }
         let (paths, config) = Paths::resolve_with_config()?;
         match self {
             AgentsCommand::List => Ok(list(&config, &paths)),
@@ -63,8 +142,102 @@ impl AgentsCommand {
                 println!("ready in      {} ms", checked.ready.as_millis());
                 Ok(ExitCode::SUCCESS)
             }
+            _ => unreachable!("handled above"),
         }
     }
+}
+
+fn add(
+    id: AgentId,
+    command: PathBuf,
+    args: Vec<String>,
+    policy: PermissionPolicy,
+    env: &[String],
+    secret: &[String],
+) -> Result<ExitCode, Box<dyn Error>> {
+    let mut vars = BTreeMap::new();
+    for pair in env {
+        let (key, value) = split_pair(pair, "--env", "KEY=VALUE")?;
+        insert_env(&mut vars, key, EnvValue::Plain(value.to_owned()))?;
+        if looks_secret(key) {
+            println!(
+                "{key} is saved in config.yaml as plain text. Keep API keys in the Keychain with --secret {key}=service/account."
+            );
+        }
+    }
+    for pair in secret {
+        let (key, reference) = split_pair(pair, "--secret", "KEY=service/account")?;
+        let (service, account) = match reference.split_once('/') {
+            Some((service, account)) if !service.is_empty() && !account.is_empty() => {
+                (service, account)
+            }
+            _ => return Err(format!("--secret takes KEY=service/account, not {pair:?}").into()),
+        };
+        let keychain = SecretRef {
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+        insert_env(&mut vars, key, EnvValue::Secret { keychain })?;
+    }
+    if !is_executable(&command) {
+        eprintln!(
+            "sigil agents: warning: {} is not an executable file; the profile is saved anyway",
+            command.display()
+        );
+    }
+    let profile = AgentProfile {
+        id: id.clone(),
+        command,
+        args,
+        env: vars,
+        policy,
+    };
+    let path = Paths::resolve()?.config_file();
+    config_edit::apply(&path, |text| config_edit::add_agent(text, &profile))?;
+    println!("added agent {id}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn split_pair<'a>(
+    pair: &'a str,
+    flag: &str,
+    shape: &str,
+) -> Result<(&'a str, &'a str), Box<dyn Error>> {
+    match pair.split_once('=') {
+        Some((key, value)) if !key.is_empty() => Ok((key, value)),
+        _ => Err(format!("{flag} takes {shape}, not {pair:?}").into()),
+    }
+}
+
+fn insert_env(
+    vars: &mut BTreeMap<String, EnvValue>,
+    key: &str,
+    value: EnvValue,
+) -> Result<(), Box<dyn Error>> {
+    if vars.insert(key.to_owned(), value).is_some() {
+        return Err(format!("{key} is given twice").into());
+    }
+    Ok(())
+}
+
+fn looks_secret(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET"]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
+/// A bare name is looked up on `PATH`, the way a shell would.
+fn is_executable(command: &Path) -> bool {
+    let runs = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if command.components().count() > 1 {
+        return runs(command);
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|dirs| std::env::split_paths(&dirs).any(|dir| runs(&dir.join(command))))
 }
 
 fn list(config: &Config, paths: &Paths) -> ExitCode {
