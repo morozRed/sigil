@@ -2,6 +2,7 @@ pub mod event;
 pub mod ingest;
 pub mod live;
 mod note;
+pub mod tracking;
 mod transcript;
 
 pub use event::{AgentEvent, Dropped, EventKind};
