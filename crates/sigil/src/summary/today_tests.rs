@@ -165,3 +165,35 @@ fn shutdown_does_not_wait_for_a_blocked_index_update() {
     shutdown.expect("worker shutdown waited for the index writer");
     assert!(!paths.state.join("summary").exists());
 }
+
+#[test]
+fn a_swapped_config_keeps_the_worker_and_the_lines_and_naming_no_agent_stops_it() {
+    let (_home, paths, config, _) = setup();
+    let mut summary = TodaySummary::default();
+    summary.set_config(config.clone());
+    assert!(!summary.enabled(), "nothing to spawn before attach");
+    summary.attach(paths, Config::default());
+    assert!(!summary.enabled(), "no agent named");
+
+    summary.set_config(config.clone());
+    assert!(summary.enabled(), "naming an agent starts it");
+    summary.lines = vec![Line::plain("kept")];
+    let mut slower = config.clone();
+    slower.summary.refresh_minutes = 99;
+    summary.set_config(slower);
+    assert!(summary.enabled());
+    assert_eq!(summary.lines, [Line::plain("kept")]);
+    let held = summary
+        .worker
+        .as_ref()
+        .unwrap()
+        .config
+        .lock()
+        .unwrap()
+        .clone();
+    assert_eq!(held.summary.refresh_minutes, 99);
+
+    summary.set_config(Config::default());
+    assert!(!summary.enabled());
+    assert!(summary.lines.is_empty());
+}

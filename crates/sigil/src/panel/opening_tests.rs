@@ -364,7 +364,10 @@ fn host(home: &std::path::Path) -> Host {
     Host {
         panel: Panel::new(origin, None, HintState::default()),
         me: app.handle(),
-        store: StoreHandle::spawn(Store::new(paths), |_| {}).expect("writer"),
+        store: StoreHandle::spawn(Store::new(paths.clone()), |_| {}).expect("writer"),
+        paths,
+        loader: Default::default(),
+        hotkey: crate::panel::reload::Hotkey::new(Config::default().hotkey),
         perf: Default::default(),
         origin,
         frame_now: origin,

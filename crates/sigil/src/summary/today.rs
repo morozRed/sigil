@@ -25,13 +25,33 @@ const MAX_LINE: usize = 120;
 pub struct TodaySummary {
     worker: Option<Worker>,
     waker: Option<rune::Waker>,
+    paths: Option<Paths>,
     pub lines: Vec<Line>,
 }
 
 impl TodaySummary {
     pub fn attach(&mut self, paths: Paths, config: Config) {
-        if config.summary.agent.is_some() {
-            self.worker = Worker::spawn(paths, config).map_err(log).ok();
+        self.paths = Some(paths);
+        self.set_config(config);
+    }
+
+    /// Swaps the config of a running summary. The worker keeps its thread, and the cache on disk
+    /// and the lines on screen stay, so a changed refresh interval or timeout costs nothing. A
+    /// job already asking its agent finishes with the config it started with. Naming no agent
+    /// stops the worker, and naming one starts it.
+    pub fn set_config(&mut self, config: Config) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        if config.summary.agent.is_none() {
+            if self.worker.take().is_some() {
+                self.lines.clear();
+            }
+            return;
+        }
+        match &self.worker {
+            Some(worker) => *worker.config.lock().unwrap() = config,
+            None => self.worker = Worker::spawn(paths, config).map_err(log).ok(),
         }
     }
 
@@ -69,6 +89,8 @@ impl TodaySummary {
 struct Worker {
     requests: SyncSender<Option<rune::Waker>>,
     results: Receiver<Vec<Line>>,
+    /// Read at the start of each job, so `TodaySummary::set_config` applies to the next one.
+    config: Arc<Mutex<Config>>,
     stop: Option<oneshot::Sender<()>>,
     phase: Arc<Mutex<Phase>>,
     #[cfg(test)]
@@ -83,6 +105,8 @@ enum Phase {
 
 impl Worker {
     fn spawn(paths: Paths, config: Config) -> std::io::Result<Worker> {
+        let config = Arc::new(Mutex::new(config));
+        let shared = config.clone();
         let (requests, jobs) = mpsc::sync_channel::<Option<rune::Waker>>(1);
         let (send, results) = mpsc::channel();
         let (stop, mut cancelled) = oneshot::channel();
@@ -96,6 +120,7 @@ impl Worker {
                     if cancelled.try_recv() != Ok(None) {
                         break;
                     }
+                    let config = shared.lock().unwrap().clone();
                     let publish = |lines| {
                         if send.send(lines).is_ok()
                             && let Some(waker) = &waker
@@ -152,6 +177,7 @@ impl Worker {
         Ok(Worker {
             requests,
             results,
+            config,
             stop: Some(stop),
             phase,
             #[cfg(test)]

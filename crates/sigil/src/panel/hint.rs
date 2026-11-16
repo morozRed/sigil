@@ -25,6 +25,18 @@ impl HintState {
     }
 }
 
+/// A reloaded config changes the tag rules, and the hint follows the text already in the field.
+pub fn reconfigure(state: &mut HintState, config: &Config, text: &str) {
+    state.rules = HintRules::new(&config.hint);
+    update(state, text);
+}
+
+/// The line the hint shows, for tests that look at what a reload changed.
+#[cfg(test)]
+pub fn shown(state: &HintState) -> String {
+    line(&state.hint).0
+}
+
 /// Called after every edit with the field's whole text.
 pub fn update(state: &mut HintState, text: &str) {
     state.hint = hint::infer(text, &state.rules);

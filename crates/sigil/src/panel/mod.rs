@@ -10,6 +10,7 @@ mod mod_tests;
 mod motion_tests;
 mod opening;
 mod perf;
+mod reload;
 mod state;
 mod tabs;
 mod toast;
@@ -32,6 +33,7 @@ use crate::app;
 use crate::app::url::{self, Url};
 use hint::HintState;
 use perf::Perf;
+use reload::{Hotkey, Loader};
 use sigil::ui::tokens::{CORNER, FIELD_ROW, WIDTH};
 use state::{Effect, Panel};
 
@@ -40,6 +42,10 @@ struct Host {
     panel: Panel,
     me: AppHandle<Host>,
     store: StoreHandle,
+    /// Where this panel lives. The current `Config` is `panel.config.current`.
+    paths: Paths,
+    loader: Loader,
+    hotkey: Hotkey,
     perf: Perf,
     origin: Instant,
     /// The clock of the frame being built, which the view cannot read from `Cx`.
@@ -69,6 +75,8 @@ impl Host {
                         self.arrival.expect();
                     }
                 }
+                Effect::CheckConfig => self.check_config(),
+                Effect::ReloadConfig => self.reload_config(),
                 Effect::Place => self.me.place(
                     DisplayTarget::UnderPointer,
                     OverlayPlacement::Edge {
@@ -120,15 +128,23 @@ impl Host {
 struct Setup {
     paths: Paths,
     config: Config,
+    /// The stamp of the file `config` was read from.
+    stamp: reload::Stamp,
+    /// The chord to register, which `window` replaces with the default for one that is no chord.
+    hotkey: String,
 }
 
 impl Setup {
     fn load() -> sigil_core::Result<Setup> {
         let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
-        let config = Config::load(&home.join("config.yaml"))?;
+        let file = home.join("config.yaml");
+        let stamp = reload::stamp(&file);
+        let config = Config::load(&file)?;
         Ok(Setup {
             paths: Paths::new(home, &config),
+            hotkey: config.hotkey.clone(),
             config,
+            stamp,
         })
     }
 
@@ -142,7 +158,7 @@ impl Setup {
     ) -> Result<Host, Box<dyn std::error::Error>> {
         self.paths.ensure()?;
         let paths = self.paths.clone();
-        let store = Store::new(self.paths);
+        let store = Store::new(self.paths.clone());
         let restored = store.load_draft().unwrap_or_else(|error| {
             eprintln!("sigil panel: the saved draft was not restored: {error}");
             None
@@ -152,21 +168,27 @@ impl Setup {
             writer.update(move |host: &mut Host, tx| host.on_written(written, tx));
         })?;
         let origin = Instant::now();
+        let starter = me.clone();
         let mut host = Host {
             panel: Panel::new(origin, restored, HintState::new(&self.config)),
             me,
             store,
+            paths: self.paths,
+            loader: Loader::default(),
+            hotkey: Hotkey::new(self.hotkey),
             perf,
             origin,
             frame_now: origin,
             arrival,
         };
+        host.panel.config = reload::ConfigState::new(self.config.clone(), self.stamp);
         host.panel.tabs.attach(paths.clone());
         host.panel
             .tabs
             .enable_brief_on_summon(self.config.brief.open_on_summon);
         host.panel.tabs.brief.request();
         host.panel.tabs.today_summary.attach(paths, self.config);
+        starter.update(|host: &mut Host, _| host.start_hotkey());
         Ok(host)
     }
 }
@@ -191,6 +213,7 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     let now = s.at(clock);
     // `frame_now` is still the clock of the frame the hook last reported.
     let drawn = std::mem::replace(&mut s.frame_now, now);
+    let reloaded = s.loader.take().map(|landed| s.on_config_read(landed, tx));
     let (toast_gone, mut effects) = s.panel.on_toast_due(now);
     effects.extend(s.panel.on_autosave_due(now));
     let (tabs_changed, wake) = s.panel.on_tabs_due(now);
@@ -199,7 +222,10 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     if s.panel.shown {
         opening::arrive(&mut s.panel.opening, &s.arrival, drawn);
     }
-    toast_gone | tabs_changed | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
+    reloaded.unwrap_or(false)
+        | toast_gone
+        | tabs_changed
+        | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
 }
 
 /// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the
@@ -227,6 +253,7 @@ fn open(path: PathBuf) {
 }
 
 fn attach_waker(s: &mut Host, waker: Waker) {
+    s.loader.set_waker(waker.clone());
     s.panel.tabs.set_waker(waker);
 }
 
@@ -258,23 +285,26 @@ fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
 
 /// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr and as a
 /// notification.
-fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str) {
-    for error in me.take_shortcut_errors() {
-        match error {
-            ShortcutError::Conflict => {
-                let owner = hotkey
-                    .parse::<Shortcut>()
-                    .ok()
-                    .and_then(|chord| me.shortcut_owner(&chord));
-                tell(&format!(
-                    "Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
-                    owner.as_deref().unwrap_or("unknown"),
-                ));
-            }
-            other => tell(&format!(
-                "{hotkey} did not register ({other}). Set `hotkey` in {config_file}."
-            )),
+fn report_shortcut_error(
+    me: &AppHandle<Host>,
+    error: &ShortcutError,
+    hotkey: &str,
+    config_file: &str,
+) {
+    match error {
+        ShortcutError::Conflict => {
+            let owner = hotkey
+                .parse::<Shortcut>()
+                .ok()
+                .and_then(|chord| me.shortcut_owner(&chord));
+            tell(&format!(
+                "Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
+                owner.as_deref().unwrap_or("unknown"),
+            ));
         }
+        other => tell(&format!(
+            "{hotkey} did not register ({other}). Set `hotkey` in {config_file}."
+        )),
     }
 }
 
@@ -333,7 +363,10 @@ pub fn run(rune_args: Vec<String>) -> ExitCode {
     let setup = match Setup::load() {
         Ok(setup) => setup,
         Err(error) => {
+            // No Dock icon, so nobody watches stderr. A stale notes_dir would split the notes,
+            // so the panel still stops.
             eprintln!("sigil panel: {error}");
+            app::notify::post(&app::notify::config_error(&error.to_string()));
             return ExitCode::FAILURE;
         }
     };
@@ -360,7 +393,7 @@ pub fn run(rune_args: Vec<String>) -> ExitCode {
     }
 }
 
-fn window(setup: Setup) -> WindowSpec<Host> {
+fn window(mut setup: Setup) -> WindowSpec<Host> {
     let spec = AppSpec {
         poll: Some(poll),
         setup: Some(attach_waker),
@@ -373,25 +406,18 @@ fn window(setup: Setup) -> WindowSpec<Host> {
     if let Some(warning) = warning {
         eprintln!("{warning}");
     }
+    setup.hotkey = hotkey;
     let app = App::new(spec).windowless();
     let me = app.handle();
-    let ready = me.clone();
     let frames = perf.clone();
     let arrival = opening::Arrival::default();
     let (seen, window, headless) = (arrival.clone(), me.clone(), rune::is_headless());
     let app = app
         .fit_content_height()
-        .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut Host, keys, _| s.panel.on_focus(keys))
         .on_modifiers(keys::on_mods)
         .on_open_url(on_url)
-        .on_ready({
-            let hotkey = hotkey.clone();
-            move |_| {
-                report_shortcut_errors(&ready, &hotkey, &config_file);
-                sync_schedules();
-            }
-        })
+        .on_ready(|_| sync_schedules())
         .on_frame_encoded(move |frame| {
             frames.frame(frame);
             // Rune draws a hidden launcher's frames too, so only a frame drawn while the

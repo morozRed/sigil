@@ -12,6 +12,7 @@ use sigil_core::{CaptureContext, Draft, Written};
 use super::below::TabsState;
 use super::hint::{self, HintState};
 use super::opening::{self, OpeningState};
+use super::reload::ConfigState;
 use super::tabs::{Keyed, Tab};
 use super::toast::{self, Toast};
 
@@ -22,6 +23,12 @@ pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Capture,
+    /// Stats `config.yaml`, and reads it when it is not the file in force.
+    CheckConfig,
+    /// Reads `config.yaml` whatever its stamp, after a Settings edit wrote it. Nothing emits it
+    /// until the Settings tab lands.
+    #[allow(dead_code)]
+    ReloadConfig,
     Place,
     Show,
     Hide,
@@ -56,6 +63,7 @@ pub struct Panel {
     pub opening: OpeningState,
     pub context: Option<CaptureContext>,
     pub hint: HintState,
+    pub config: ConfigState,
     pub tabs: TabsState,
     pub toast: Option<Toast>,
 }
@@ -74,6 +82,7 @@ impl Panel {
             keys: false,
             opening: opening::start(now),
             hint,
+            config: ConfigState::default(),
             tabs: Default::default(),
             toast: None,
         };
@@ -87,7 +96,12 @@ impl Panel {
         match (self.shown, self.keys) {
             (false, _) => {
                 self.shown = true;
-                vec![Effect::Capture, Effect::Place, Effect::Show]
+                vec![
+                    Effect::Capture,
+                    Effect::CheckConfig,
+                    Effect::Place,
+                    Effect::Show,
+                ]
             }
             (true, false) => vec![Effect::Focus],
             (true, true) => self.on_dismiss(),

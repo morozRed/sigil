@@ -153,6 +153,11 @@ impl TabsState {
         self.brief_on_summon = enabled;
     }
 
+    #[cfg(test)]
+    pub fn brief_on_summon(&self) -> bool {
+        self.brief_on_summon
+    }
+
     pub fn show_brief(&mut self) {
         self.select(Tab::Brief);
         self.brief_temporary = true;
