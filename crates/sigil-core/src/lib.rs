@@ -1,4 +1,5 @@
 pub mod config;
+pub mod config_edit;
 #[cfg(test)]
 mod crash_tests;
 mod error;
@@ -10,8 +11,10 @@ pub mod note;
 pub mod paths;
 pub mod store;
 pub mod writer;
+pub mod yaml_edit;
 
 pub use config::Config;
+pub use config_edit::{Setting, SettingKind};
 pub use error::{Error, Result};
 pub use frontmatter::Parsed;
 pub use note::{

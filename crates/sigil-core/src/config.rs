@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::note::{AgentId, Tag};
 
-pub const DEFAULT_FILE: &str = r#"# Sigil settings. Sigil writes this file once and never overwrites it.
+pub const DEFAULT_FILE: &str = r#"# Sigil settings. When you change a setting in the panel or with `sigil config set`, Sigil
+# edits that one value in place and keeps your comments.
 # Delete a section to get its defaults back.
 
 # The chord that summons the panel.
