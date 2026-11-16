@@ -25,6 +25,7 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
 - Search runs on SQLite FTS5, the same shape QMD uses. The files stay the truth.
 - Every note carries `schema: 1`, so a future format change can migrate safely.
 - `config.yaml` can point `notes_dir` at a visible folder if you want Finder and Spotlight to see notes.
+- `config.yaml` is yours. The Settings tab and `sigil config set` change a single value in place and keep your comments and layout, re-parse the result before writing, and refuse an edit that would change anything else. Hook files under `hooks/` get the same treatment. Editing by hand still works, and the panel reloads the file the next time you summon it.
 - No per-note encryption in v1. FileVault covers the disk. An encrypted `vault/` folder can come later.
 
 ## Rune version
@@ -90,6 +91,12 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 ## Optional
 
 **SG-18 auto-updates.** Sparkle inside the app, as Hex does. Signed feed on GitHub, quiet update reminders, and no update while a hook or agent run is in progress. Worth it once someone besides you runs Sigil.
+
+## Batch 9
+
+**SG-19 settings in the panel.** Not merged, and mostly unverified (see below). A fifth Settings tab (⌘5, or ⌘, from anywhere) lists every setting from `config.yaml`: General (summon hotkey, notes folder, brief and summary agents, summary refresh and timeout, update checks), Agents, Tracking, Tags, and "Open config.yaml". The one capture field doubles as the editor. Pick a row with ↑ ↓ and press Enter. A toggle flips, a policy cycles, a hotkey records the next chord, and anything else opens the field with the value selected, with "↵ set Notes folder · esc cancel" at the right end. Esc cancels the edit and a second Esc hides the panel. Your capture draft is never touched. Naming an agent for the brief or summary sends note text to its provider, so it takes a second Enter on "Sends your notes to …'s provider · ↵ confirm · esc cancel". A refused value shows its reason in orange and stays open. A config file that does not parse shows an orange notice and Enter opens it. Settings that need a restart say "Restart Sigil to apply". The Hooks tab gets actions: Space turns a picked hook on or off (a disabled hook dims and reads "Off"), ⌘R runs it now, ⌘E opens its YAML, → expands it into Enabled, Title, Time of day, Days, Agent and If missed, ← collapses it, "New hook…" starts one, and "Set up morning brief" shows until a brief hook exists. The Hooks actions were still being built when this entry was written. Agent tracking installs from the Tracking rows or with `sigil agents track install claude-code` (and `codex`), which adds the session hooks and keeps a `.sigil-backup`. The CLI covers the same edits: `sigil config get|set|list`, `sigil agents add|remove|policy|track`, and `sigil hooks enable|disable|new|show|set`. Every edit changes one value in place, keeps your comments, is re-parsed before the write, and lands atomically. The panel reloads `config.yaml` when you summon it, with no file watcher.
+
+Not verified. The work was done on Linux without a GPU, so no panel-driving test has run, `panel_*.rs` including the new `panel_settings.rs` and `panel_hooks_actions.rs`, and nobody has looked at the visuals against the summon mockup. The summon hotkey moved from `App::global_shortcut` to a runtime `register_shortcut` so Settings can rebind it live, and that needs the `panel_tree` lane and a native check on macOS, including a conflict that must keep the old chord. A summon now does one extra `stat` for the reload, so the speed targets need re-measuring. `plan.md` lists the lanes.
 
 ## Spikes before the PRs they gate
 
