@@ -74,7 +74,7 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 
 ## Batch 7
 
-**SG-16 Summary view.** The Summary toggle in each tab. Agents and Hooks summaries are written from data ("codex needs one answer from you"). Today's summary is written by a short agent run and cached. It is off until `summary.agent` in `config.yaml` names an agent, and the List view shows until then.
+**SG-16 Summary view.** The Summary toggle in each tab. Agents and Hooks summaries are written from data ("Fix router race needs you: Bash cargo test · 3m"). Today's summary is written by a short agent run and cached. It is off until `summary.agent` in `config.yaml` names an agent, and the List view shows until then.
 
 ## Before batch 8 (you)
 

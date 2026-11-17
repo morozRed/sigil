@@ -12,7 +12,7 @@ use sigil_core::config_edit::{self, Setting};
 use sigil_core::{AgentId, AgentTool, Config, Error, Tag};
 
 use super::reload::{self, Stamp};
-use super::tabs::settings::TrackingRead;
+use super::tabs::settings::{AgentStatuses, TrackingRead};
 
 /// One change to `config.yaml`. Writes run one at a time, so two quick edits never read the
 /// same old text.
@@ -55,6 +55,12 @@ impl ConfigEdit {
     /// that holds it. The stamp is taken after the write, so the next summon sees a file that
     /// is already in force and does not read it again.
     pub fn run(&self, file: &Path) -> Result<(Config, Stamp), String> {
+        // A custom agent is refused unless its command is found, so a typo never lands in the
+        // file. Finding it may start the login shell, which is why this runs on the writer's
+        // thread.
+        if let ConfigEdit::AddAgent(agent) = self {
+            sigil_acp::profile::command(agent).map_err(|error| command_reason(&error))?;
+        }
         let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let config = config_edit::apply(file, |text| self.edit_text(text)).map_err(reason)?;
         Ok((config, reload::stamp(file)))
@@ -68,6 +74,30 @@ fn reason(error: Error) -> String {
         Error::Config { reason, .. } => format!("config.yaml has an error: {reason}"),
         other => other.to_string(),
     }
+}
+
+/// Why a command was not found, in one line without the agent's id, which the user has not
+/// seen yet.
+fn command_reason(error: &sigil_acp::Error) -> String {
+    match error {
+        sigil_acp::Error::Command {
+            command, reason, ..
+        } => format!("{}: {reason}", command.display()),
+        other => other.to_string(),
+    }
+}
+
+/// Every known agent's status. Each may search the login shell's PATH, so this is for a worker.
+pub fn read_agents(paths: &sigil_core::Paths, config: &Config) -> AgentStatuses {
+    config
+        .known_agents()
+        .iter()
+        .map(|agent| {
+            let id = agent.id().clone();
+            let status = sigil_acp::status(paths, config, &id);
+            (id, status)
+        })
+        .collect()
 }
 
 /// Where the agent tools keep their hooks, and the binary the hooks run.

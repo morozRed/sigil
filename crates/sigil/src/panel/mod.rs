@@ -249,6 +249,10 @@ impl Setup {
             .tabs
             .enable_brief_on_summon(self.config.brief.open_on_summon);
         host.panel.tabs.brief.request();
+        host.panel
+            .tabs
+            .settings
+            .attach(paths.clone(), self.config.clone());
         host.panel.tabs.today_summary.attach(paths, self.config);
         starter.update(|host: &mut Host, _| host.start_hotkey());
         Ok(host)

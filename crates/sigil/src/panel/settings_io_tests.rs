@@ -78,9 +78,22 @@ fn tag_rules_and_agents_go_through_the_same_layer() {
     let tag = config.hint.tags.last().unwrap().tag.clone();
     let (config, _) = ConfigEdit::RemoveTag(tag).run(&file).unwrap();
     assert_eq!(config.hint.tags.len(), before);
-    let agent = crate::panel::tabs::settings::parse_agent("codex /bin/codex-acp").unwrap();
+    let agent = crate::panel::tabs::settings::parse_custom_agent("/bin/sh", |_| false).unwrap();
     let (config, _) = ConfigEdit::AddAgent(agent).run(&file).unwrap();
     assert_eq!(config.agents.len(), 1);
+    assert_eq!(config.agents[0].id.to_string(), "sh");
+}
+
+#[test]
+fn a_custom_agent_whose_command_is_not_found_is_refused_and_nothing_is_written() {
+    let dir = home();
+    let file = dir.path().join("config.yaml");
+    fs::write(&file, FILE).unwrap();
+    let agent = crate::panel::tabs::settings::parse_custom_agent("/nowhere/no-such-acp", |_| false)
+        .unwrap();
+    let reason = ConfigEdit::AddAgent(agent).run(&file).unwrap_err();
+    assert!(reason.contains("/nowhere/no-such-acp"), "{reason}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), FILE);
 }
 
 fn tools(home: &Path) -> Tools {

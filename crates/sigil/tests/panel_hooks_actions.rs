@@ -31,6 +31,7 @@ steps:
 fn tree(home: &Path, mark: &str, out: &Path) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/hooks_actions.json");
     let run = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home.join("sigil"))
         .env("HOME", home)
         .env("SIGIL_NOW", "2026-11-13T19:00:00-06:00")

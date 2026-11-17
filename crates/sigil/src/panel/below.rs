@@ -7,7 +7,7 @@ use crate::summary::{Line, Tone};
 
 use super::Host;
 use super::tabs::settings::Row;
-use super::tabs::{Tab, View, agents, brief, hooks, settings_view, today};
+use super::tabs::{Tab, View, agents_view, brief, hooks, settings_view, today};
 use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, TABS_ROW};
 
 pub use super::tabs::TabsState;
@@ -203,7 +203,7 @@ fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>) -> El {
         (_, Tab::Settings) => settings_view::body(state, settings, highlight),
         (View::List, Tab::Today) => today::body(state),
         (View::List, Tab::Brief) => brief::body(state),
-        (View::List, Tab::Agents) => agents::body(state),
+        (View::List, Tab::Agents) => agents_view::body(state),
         (View::List, Tab::Hooks) => hooks::body(state),
         (View::Summary, tab) => summary_body(state, tab),
     };
@@ -229,7 +229,7 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
                 .collect(),
         ),
         Tab::Agents if state.agents.rows.is_empty() => (state.agents.label.as_str(), Vec::new()),
-        Tab::Agents => (state.agents.label.as_str(), state.agents.summary()),
+        Tab::Agents => (state.agents.label.as_str(), state.agents.summary.clone()),
         Tab::Hooks if !state.summary_ready() => ("Next runs", Vec::new()),
         Tab::Hooks => ("Next runs", state.hooks.summary()),
         Tab::Settings => ("Settings", Vec::new()),
@@ -267,6 +267,7 @@ fn no_summary(state: &TabsState, tab: Tab) -> &'static str {
         Tab::Today if !state.today_summary.enabled() => {
             "Pick a Summary agent in Settings to sum up the day"
         }
+        Tab::Today if state.today_summary.failed => "The summary agent failed · Settings shows why",
         Tab::Today => "Summing up the day…",
         Tab::Brief => "No brief yet today",
         Tab::Agents if state.agents.loaded => "No agents running",

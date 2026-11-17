@@ -13,15 +13,14 @@ use rune::{Key, KeyEvent, TextEdit};
 use sigil_agents::tracking::Status;
 use sigil_core::AgentTool;
 use sigil_core::Setting;
-use sigil_core::config::PermissionPolicy;
 use sigil_hooks::edit::Field;
 
 use super::settings_io::ConfigEdit;
 use super::state::{Effect, Panel};
 use super::tabs::Tab;
 use super::tabs::settings::{
-    self, Row, RowKind, chord_from_key, next_policy, parse_agent, parse_tag_rule, short_reason,
-    validate_chord,
+    self, Row, RowKind, agent_words, chord_from_key, next_policy, parse_custom_agent,
+    parse_tag_rule, short_reason, status_of, validate_chord,
 };
 use super::toast::{self, Toast};
 use sigil::ui::plate::PLACEHOLDER;
@@ -111,12 +110,17 @@ fn field_hint(field: Field) -> Option<&'static str> {
 pub enum Choice {
     Agent {
         id: String,
-        command: String,
+        /// `Claude Code` for a built-in, the id for a configured agent.
+        left: String,
+        /// What it is, then how it is doing: `uses your Claude Code login · ready`.
+        right: String,
+        /// The status is a failure, drawn in orange.
+        warn: bool,
     },
     /// Unset the agent, which turns the feature off.
     Off,
-    /// No agent is configured, so the way on is to add one.
-    AddAgent,
+    /// Any ACP agent, named by its command.
+    Custom,
 }
 
 pub fn choice_id(at: usize) -> String {
@@ -157,7 +161,7 @@ impl Panel {
             Mode::Editing {
                 target: Target::AddAgent,
                 ..
-            } => "id command [args…]",
+            } => "command [args…]",
             Mode::Editing {
                 target: Target::AddTag,
                 ..
@@ -181,6 +185,8 @@ impl Panel {
                 _ => PLACEHOLDER,
             },
             Mode::Choosing { .. } => "Pick one below with ↑ ↓ or a click",
+            // The note on the right is the question, and the field has nothing to ask for.
+            Mode::Confirming { .. } | Mode::HookConfirm { .. } => "",
             Mode::Recording { .. } => "Press the new shortcut",
             _ => PLACEHOLDER,
         }
@@ -192,7 +198,7 @@ impl Panel {
             Mode::Capture | Mode::HookConfirm { .. } => return None,
             Mode::Editing { target, .. } => match target {
                 Target::Setting(setting) => setting.title().to_owned(),
-                Target::AddAgent => "New agent".to_owned(),
+                Target::AddAgent => "Custom agent".to_owned(),
                 Target::AddTag => "New tag rule".to_owned(),
                 Target::HookField { field, .. } => field.title().to_owned(),
                 Target::NewHook => "New hook".to_owned(),
@@ -204,26 +210,50 @@ impl Panel {
         Some(label)
     }
 
-    /// The agents an agent setting can name, then "None" when it names one now. With no agent
-    /// configured, the only choice is to add one.
+    /// The agents an agent setting can name, `Custom agent…`, then "None" when it names one now.
+    /// The words come from the statuses the worker read, so building them costs no I/O.
     pub fn agent_choices(&self, setting: Setting) -> Vec<Choice> {
+        let statuses = &self.tabs.settings.agent_status;
         let mut choices: Vec<Choice> = self
             .config
             .current
-            .agents
+            .known_agents()
             .iter()
-            .map(|agent| Choice::Agent {
-                id: agent.id.to_string(),
-                command: agent.command.display().to_string(),
+            .map(|agent| {
+                let (words, warn) = agent_words(status_of(statuses, agent.id()));
+                let what = match agent.about() {
+                    Some(about) => about.to_owned(),
+                    None => agent.profile().command.display().to_string(),
+                };
+                Choice::Agent {
+                    id: agent.id().to_string(),
+                    left: agent.label().to_owned(),
+                    right: format!("{what} · {words}"),
+                    warn,
+                }
             })
             .collect();
-        if choices.is_empty() {
-            choices.push(Choice::AddAgent);
-        }
+        choices.push(Choice::Custom);
         if !setting.get(&self.config.current).is_empty() {
             choices.push(Choice::Off);
         }
         choices
+    }
+
+    /// Who a setting would send notes to, as the confirmation says it: `Claude Code (Anthropic)`
+    /// for a built-in, `codex's provider` for one the user configured.
+    fn recipient(&self, id: &str) -> String {
+        let known = id
+            .parse()
+            .ok()
+            .and_then(|id| self.config.current.agent(&id));
+        match known
+            .as_ref()
+            .and_then(|agent| agent.provider().map(|p| (agent, p)))
+        {
+            Some((agent, provider)) => format!("{} ({provider})", agent.label()),
+            None => format!("{id}'s provider"),
+        }
     }
 
     /// The row the Settings list highlights: the choice while choosing, else the pick.
@@ -244,6 +274,7 @@ impl Panel {
             self.config.error.as_deref(),
             &restart,
             self.tabs.settings.tracking.as_ref(),
+            &self.tabs.settings.agent_status,
         )
     }
 
@@ -276,10 +307,12 @@ impl Panel {
             )),
             Mode::Choosing { .. } => Some(note("↵ pick · esc cancel".to_owned())),
             Mode::HookConfirm { agent, .. } => Some(note(format!(
-                "Sends your notes to {agent}'s provider · space or ↵ confirm · esc cancel"
+                "Sends your notes to {} · space or ↵ confirm · esc cancel",
+                self.recipient(agent)
             ))),
             Mode::Confirming { value, .. } => Some(note(format!(
-                "Sends your notes to {value}'s provider · ↵ confirm · esc cancel"
+                "Sends your notes to {} · ↵ confirm · esc cancel",
+                self.recipient(value)
             ))),
             Mode::Recording { .. } => Some(note("esc cancel".to_owned())),
         }
@@ -385,7 +418,16 @@ impl Panel {
                 setting: *setting,
                 value: (!text.is_empty()).then_some(text),
             }),
-            Target::AddAgent => parse_agent(&text).map(ConfigEdit::AddAgent),
+            Target::AddAgent => {
+                let taken = |id: &str| {
+                    self.config
+                        .current
+                        .known_agents()
+                        .iter()
+                        .any(|agent| agent.id().as_str() == id)
+                };
+                parse_custom_agent(&text, taken).map(ConfigEdit::AddAgent)
+            }
             Target::AddTag => parse_tag_rule(&text).map(ConfigEdit::AddTag),
         };
         self.start_saving(target, edit)
@@ -474,7 +516,7 @@ impl Panel {
                     value: None,
                 }),
             ),
-            Choice::AddAgent => {
+            Choice::Custom => {
                 self.start_editing(Target::AddAgent, String::new());
                 Vec::new()
             }
@@ -597,16 +639,19 @@ impl Panel {
                 }
             },
             RowKind::Agent(id) => {
-                let policy = self
+                // A built-in has no entry in `config.yaml` to carry a policy.
+                let Some(agent) = self
                     .config
                     .current
                     .agents
                     .iter()
                     .find(|agent| agent.id == id)
-                    .map_or(PermissionPolicy::default(), |agent| agent.policy);
+                else {
+                    return Vec::new();
+                };
                 apply(ConfigEdit::AgentPolicy {
                     id,
-                    policy: next_policy(policy),
+                    policy: next_policy(agent.policy),
                 })
             }
             RowKind::AddAgent => {
@@ -629,7 +674,9 @@ impl Panel {
 
     fn remove_row(&mut self, kind: RowKind) -> Vec<Effect> {
         match kind {
-            RowKind::Agent(id) => apply(ConfigEdit::RemoveAgent(id)),
+            RowKind::Agent(id) if self.config.current.agents.iter().any(|a| a.id == id) => {
+                apply(ConfigEdit::RemoveAgent(id))
+            }
             RowKind::Tag(tag) => apply(ConfigEdit::RemoveTag(tag)),
             RowKind::Tracking(tool) => match self.tracking_status(tool) {
                 None | Some(Status::NotInstalled | Status::Unreadable(_)) => Vec::new(),

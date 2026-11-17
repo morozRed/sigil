@@ -9,9 +9,10 @@
 use std::path::PathBuf;
 
 use rune::{Key, KeyEvent, Latest, Shortcut, Waker};
+use sigil_acp::AgentStatus;
 use sigil_agents::tracking::Status;
 use sigil_core::config::{AgentProfile, PermissionPolicy, TagRule};
-use sigil_core::{AgentId, AgentTool, Config, Setting, SettingKind, Tag};
+use sigil_core::{AgentId, AgentTool, Config, Paths, Setting, SettingKind, Tag};
 
 use crate::panel::settings_io;
 
@@ -59,6 +60,8 @@ pub struct Row {
     /// Right-aligned, in the dim ink.
     pub right: String,
     pub tone: Tone,
+    /// How the right-hand words are drawn: a failed agent's reason is orange.
+    pub right_tone: Tone,
 }
 
 impl Row {
@@ -69,6 +72,7 @@ impl Row {
             left: left.into(),
             right: right.into(),
             tone: Tone::Plain,
+            right_tone: Tone::Plain,
         }
     }
 
@@ -108,17 +112,44 @@ pub fn choice_rows(setting: Setting, choices: &[crate::panel::editing::Choice]) 
     use crate::panel::editing::{Choice, choice_id};
     let mut rows = vec![Row::label_saying(setting.title(), agent_purpose(setting))];
     for (at, choice) in choices.iter().enumerate() {
-        let (left, right) = match choice {
-            Choice::Agent { id, command } => (id.clone(), command.clone()),
-            Choice::Off => ("None".to_owned(), "turns it off".to_owned()),
-            Choice::AddAgent => (
-                "Add an agent…".to_owned(),
-                "no ACP agent is set up yet".to_owned(),
+        let (left, right, warn) = match choice {
+            Choice::Agent {
+                left, right, warn, ..
+            } => (left.clone(), right.clone(), *warn),
+            Choice::Off => ("None".to_owned(), "turns it off".to_owned(), false),
+            Choice::Custom => (
+                "Custom agent…".to_owned(),
+                "any ACP agent, by its command".to_owned(),
+                false,
             ),
         };
-        rows.push(Row::new(choice_id(at), RowKind::Choice(at), left, right));
+        let mut row = Row::new(choice_id(at), RowKind::Choice(at), left, right);
+        if warn {
+            row.right_tone = Tone::Warn;
+        }
+        rows.push(row);
     }
     rows
+}
+
+/// What each agent's last check or run said, read off the UI thread.
+pub type AgentStatuses = Vec<(AgentId, AgentStatus)>;
+
+/// An agent's status in the few words a row has room for, and whether they are a warning.
+pub fn agent_words(status: Option<&AgentStatus>) -> (String, bool) {
+    match status {
+        None => ("checking…".to_owned(), false),
+        Some(AgentStatus::NotFound(_)) => ("not found".to_owned(), true),
+        Some(AgentStatus::Untried) => ("found · not tried yet".to_owned(), false),
+        Some(AgentStatus::Worked { .. }) => ("ready".to_owned(), false),
+        Some(AgentStatus::Failed { reason, .. }) => (short_reason(reason), true),
+    }
+}
+
+pub fn status_of<'a>(statuses: &'a AgentStatuses, id: &AgentId) -> Option<&'a AgentStatus> {
+    statuses
+        .iter()
+        .find_map(|(known, status)| (known == id).then_some(status))
 }
 
 /// What the tracking status files said, read off the UI thread.
@@ -215,6 +246,7 @@ pub fn rows(
     error: Option<&str>,
     restart_needed: &[&str],
     tracking: Option<&TrackingRead>,
+    agents: &AgentStatuses,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     if let Some(error) = error {
@@ -245,22 +277,31 @@ pub fn rows(
         "Agents",
         "ACP agents that write the Brief and the Summary",
     ));
-    for agent in &config.agents {
-        rows.push(Row::new(
-            format!("agent-{}", agent.id),
-            RowKind::Agent(agent.id.clone()),
-            agent.id.to_string(),
-            format!(
+    for agent in config.known_agents() {
+        let (words, warn) = agent_words(status_of(agents, agent.id()));
+        let what = match agent.about() {
+            Some(about) => about.to_owned(),
+            None => format!(
                 "{} · {}",
-                agent.command.display(),
-                policy_words(agent.policy)
+                agent.profile().command.display(),
+                policy_words(agent.profile().policy)
             ),
-        ));
+        };
+        let mut row = Row::new(
+            format!("agent-{}", agent.id()),
+            RowKind::Agent(agent.id().clone()),
+            agent.label(),
+            format!("{what} · {words}"),
+        );
+        if warn {
+            row.right_tone = Tone::Warn;
+        }
+        rows.push(row);
     }
     rows.push(Row::new(
         "add-agent".to_owned(),
         RowKind::AddAgent,
-        "Add agent…",
+        "Custom agent…",
         "",
     ));
     rows.push(Row::label_saying(
@@ -303,12 +344,24 @@ pub fn rows(
     rows
 }
 
-/// The tab's own state: the pick, kept by row id, and what the tracking files said.
+/// What one background read of the Settings tab found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reads {
+    pub tracking: TrackingRead,
+    pub agents: AgentStatuses,
+}
+
+/// The tab's own state: the pick, kept by row id, and what the tracking files and the agents'
+/// records said.
 #[derive(Default)]
 pub struct SettingsTab {
     pub picked: Option<String>,
     pub tracking: Option<TrackingRead>,
-    latest: Latest<TrackingRead>,
+    /// Empty until the first read lands, so a row says "checking…".
+    pub agent_status: AgentStatuses,
+    latest: Latest<Reads>,
+    /// What the worker reads statuses against: where the records are and which agents exist.
+    source: Option<(Paths, Config)>,
 }
 
 impl SettingsTab {
@@ -316,20 +369,39 @@ impl SettingsTab {
         self.latest.set_waker(waker);
     }
 
-    /// Reads the tracking files off the UI thread. A newer request supersedes this one.
+    pub fn attach(&mut self, paths: Paths, config: Config) {
+        self.source = Some((paths, config));
+    }
+
+    /// The config in force, for the next read.
+    pub fn set_config(&mut self, config: Config) {
+        if let Some((_, held)) = &mut self.source {
+            *held = config;
+        }
+    }
+
+    /// Reads the tracking files and every known agent's status off the UI thread, because a
+    /// status may search the login shell's PATH. A newer request supersedes this one.
     pub fn request(&self) {
-        self.latest.request((), |()| settings_io::read_tracking());
+        let source = self.source.clone();
+        self.latest.request(source, |source| Reads {
+            tracking: settings_io::read_tracking(),
+            agents: source
+                .map(|(paths, config)| settings_io::read_agents(&paths, &config))
+                .unwrap_or_default(),
+        });
     }
 
     /// Takes the newest read. Whether the view changed.
     pub fn take(&mut self) -> bool {
-        match self.latest.take() {
-            Some(read) if self.tracking.as_ref() != Some(&read) => {
-                self.tracking = Some(read);
-                true
-            }
-            _ => false,
-        }
+        let Some(read) = self.latest.take() else {
+            return false;
+        };
+        let changed =
+            self.tracking.as_ref() != Some(&read.tracking) || self.agent_status != read.agents;
+        self.tracking = Some(read.tracking);
+        self.agent_status = read.agents;
+        changed
     }
 
     /// Where the pick sits in `rows`, or `None` when nothing is picked or the row is gone.
@@ -417,19 +489,49 @@ pub fn split_words(text: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// `id command [args…]`, with the default policy.
-pub fn parse_agent(text: &str) -> Result<AgentProfile, String> {
+/// `command [args…]`, with the default policy. The id is the command's file name as a slug, and
+/// `-2`, `-3`… when `taken` says that id is already an agent.
+pub fn parse_custom_agent(
+    text: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Result<AgentProfile, String> {
     let mut words = split_words(text)?.into_iter();
-    let (Some(id), Some(command)) = (words.next(), words.next()) else {
-        return Err("give an id and a command: id command [args…]".to_owned());
+    let Some(command) = words.next() else {
+        return Err("give the agent's command: command [args…]".to_owned());
     };
+    let command = PathBuf::from(command);
+    let base = slug_of(&command);
+    let mut id = base.clone();
+    let mut n = 2;
+    while taken(&id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
     Ok(AgentProfile {
         id: id.parse()?,
-        command: PathBuf::from(command),
+        command,
         args: words.collect(),
         env: Default::default(),
         policy: PermissionPolicy::default(),
     })
+}
+
+/// A command's file name as an agent id: lowercase letters and digits, joined by single dashes.
+fn slug_of(command: &std::path::Path) -> String {
+    let name = command
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() { "agent" } else { slug }.to_owned()
 }
 
 /// `tag word [word…]`. Commas between the words are allowed, so a rule can be typed the way

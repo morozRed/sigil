@@ -2,7 +2,9 @@
 //! been held long enough to show the tab numbers. Nothing here touches Rune's clock, so the
 //! caller passes the time every transition happens at.
 
+pub mod agent_card;
 pub mod agents;
+pub mod agents_view;
 pub mod brief;
 pub mod hook_rows;
 pub mod hooks;

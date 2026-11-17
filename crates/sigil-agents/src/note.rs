@@ -369,7 +369,7 @@ fn block(tool: AgentTool, transcript: Option<&Path>, tail: &Tail) -> Option<Stri
                 AgentTool::ClaudeCode => "Claude Code",
                 AgentTool::Codex => "Codex",
             };
-            format!("Last message from {name}, copied from its transcript:\n\n{quoted}")
+            format!("Last message from {name}:\n\n{quoted}")
         }
         Tail::Missing => match transcript {
             Some(path) => format!("The transcript was missing at `{}`.\n", path.display()),

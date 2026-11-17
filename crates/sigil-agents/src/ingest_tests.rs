@@ -120,7 +120,7 @@ fn a_deleted_closing_marker_never_costs_the_user_their_text() {
         assert!(text.contains("> first answer\n"), "after {answer}: {text}");
         assert!(
             text.ends_with(&format!(
-                "<!-- sigil:last-message -->\nLast message from Claude Code, copied from its transcript:\n\n> {answer}\n<!-- /sigil:last-message -->\n"
+                "<!-- sigil:last-message -->\nLast message from Claude Code:\n\n> {answer}\n<!-- /sigil:last-message -->\n"
             )),
             "after {answer}: {text}"
         );

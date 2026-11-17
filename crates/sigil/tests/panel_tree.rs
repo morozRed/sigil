@@ -57,6 +57,7 @@ fn retry_draft_after_write_failure(submit: bool) {
     )
     .expect("failure script");
     let mut panel = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", &home)
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
@@ -123,6 +124,7 @@ fn settled_tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
 
 fn tree_with(script: &Path, home: &Path, mark: &str, out: &Path, env: &[(&str, &str)]) -> Value {
     let status = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home)
         .envs(env.iter().copied())
         .env_remove("SIGIL_PERF")
@@ -281,6 +283,7 @@ fn a_second_panel_on_one_home_exits_and_the_first_keeps_its_note() {
     let home = dir.join("home");
     let sigil = |home: &Path| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sigil"));
+        command.env("SIGIL_LOGIN_PATH", "off");
         command.env("SIGIL_HOME", home).env_remove("SIGIL_PERF");
         command
     };
@@ -513,6 +516,7 @@ fn opening_at(dir: &Path, mark: &str) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/opening.json");
     let out = dir.join(format!("{mark}.json"));
     let status = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", dir.join("home"))
         .env_remove("SIGIL_PERF")
         .env_remove("SIGIL_REDUCE_MOTION")
@@ -643,6 +647,11 @@ fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
     }
 }
 
+fn at_minutes_ago(minutes: i64) -> sigil_agents::Timestamp {
+    let now = sigil_agents::Timestamp::now().as_second();
+    sigil_agents::Timestamp::from_second(now - minutes * 60).expect("a time")
+}
+
 fn seed_agent(home: &Path, tool: &str, session: &str, state: Value, minutes_ago: i64) {
     let now = sigil_agents::Timestamp::now().as_second();
     let at = |secs: i64| sigil_agents::Timestamp::from_second(now - secs).expect("a time");
@@ -664,15 +673,16 @@ fn seed_agent(home: &Path, tool: &str, session: &str, state: Value, minutes_ago:
     fs::write(dir.join(format!("{tool}-{session}.json")), live.to_string()).expect("live file");
 }
 
-fn agent_lines(tree: &Value) -> Vec<(String, String, String)> {
+/// Each row's tool, headline and detail line, and the detail line's colour.
+fn agent_lines(tree: &Value) -> Vec<(String, String, String, String)> {
     list_rows(tree)
         .iter()
         .map(|row| {
             let path = row["path"].as_str().expect("path");
-            let part = |n: usize| {
+            let part = |at: &str| {
                 elements(tree)
                     .iter()
-                    .find(|e| e["path"].as_str() == Some(&format!("{path}/#{n}")))
+                    .find(|e| e["path"].as_str() == Some(&format!("{path}/{at}")))
                     .map(|e| {
                         (
                             e["text"].as_str().unwrap_or_default().to_owned(),
@@ -681,9 +691,10 @@ fn agent_lines(tree: &Value) -> Vec<(String, String, String)> {
                     })
                     .expect("row part")
             };
-            let (tool, _) = part(0);
-            let (text, color) = part(1);
-            (tool, text, color)
+            let (tool, _) = part("#0");
+            let (headline, _) = part("#1/headline");
+            let (detail, color) = part("#1/detail");
+            (tool, headline, detail, color)
         })
         .collect()
 }
@@ -697,21 +708,31 @@ fn the_agents_tab_lists_the_live_sessions_in_state_order() {
         &home,
         "claude-code",
         "docs",
-        serde_json::json!({"state": "running"}),
-        12,
+        serde_json::json!({
+            "state": "running",
+            "detail": {"prompt": "make the summary say more", "turn_started": at_minutes_ago(12)},
+        }),
+        1,
     );
     seed_agent(
         &home,
         "codex",
         "router",
-        serde_json::json!({"state": "waiting_on_you"}),
+        serde_json::json!({
+            "state": "waiting_on_you",
+            "detail": {"title": "Fix router race", "ask": "Bash: cargo test"},
+        }),
         2,
     );
     seed_agent(
         &home,
         "claude-code",
         "old",
-        serde_json::json!({"state": "done", "reason": "stopped"}),
+        serde_json::json!({
+            "state": "done",
+            "reason": "stopped",
+            "detail": {"reply": "Found two slow queries"},
+        }),
         3,
     );
     let shown = tree(&script, &home, "cmd3", &dir.join("cmd3.json"));
@@ -721,18 +742,30 @@ fn the_agents_tab_lists_the_live_sessions_in_state_order() {
         Some("1 waiting on you · 1 agent running")
     );
     let lines = agent_lines(&shown);
-    let texts: Vec<(&str, &str)> = lines
+    let texts: Vec<(&str, &str, &str)> = lines
         .iter()
-        .map(|(a, b, _)| (a.as_str(), b.as_str()))
+        .map(|(a, b, c, _)| (a.as_str(), b.as_str(), c.as_str()))
         .collect();
     assert_eq!(
         texts,
         [
-            ("codex", "waiting on you · rune/router"),
-            ("claude", "running · rune/router · 12m"),
-            ("claude", "done · 3m ago"),
+            (
+                "codex",
+                "Fix router race",
+                "needs you · Bash: cargo test · rune/router"
+            ),
+            (
+                "claude",
+                "rune/router",
+                "running 12m · “make the summary say more”"
+            ),
+            (
+                "claude",
+                "rune/router",
+                "finished turn 3m ago · last reply: “Found two slow queries”"
+            ),
         ]
     );
-    let colors: Vec<&str> = lines.iter().map(|(_, _, color)| color.as_str()).collect();
-    assert_eq!(colors, ["#ff6a1fff", "#f2f2f2ff", "#5f5f5fff"]);
+    let colors: Vec<&str> = lines.iter().map(|(_, _, _, c)| c.as_str()).collect();
+    assert_eq!(colors, ["#ff6a1fff", "#8e8e8eff", "#5f5f5fff"]);
 }

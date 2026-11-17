@@ -1,36 +1,5 @@
 use super::{Line, Tone};
 
-pub enum AgentState<'a> {
-    Waiting,
-    Running(&'a str),
-    Done,
-}
-
-pub fn agents<'a>(agents: impl IntoIterator<Item = (&'a str, AgentState<'a>)>) -> Vec<Line> {
-    use Tone::{Highlight, Plain, Waiting};
-    let mut lines: Vec<_> = agents
-        .into_iter()
-        .filter_map(|(tool, state)| match state {
-            AgentState::Waiting => Some(Line::new([
-                (tool, Highlight),
-                (" needs one answer from you.", Waiting),
-            ])),
-            AgentState::Running(project) => Some(Line::new([
-                (tool, Highlight),
-                (" is running in ", Plain),
-                (project, Highlight),
-                (".", Plain),
-            ])),
-            AgentState::Done => None,
-        })
-        .take(3)
-        .collect();
-    if lines.is_empty() {
-        lines.push(Line::plain("No agents running."));
-    }
-    lines
-}
-
 pub fn hooks<'a>(
     hooks: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
 ) -> Vec<Line> {

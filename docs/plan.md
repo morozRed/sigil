@@ -1069,14 +1069,14 @@ Native lanes send their first key 60 ms or more after the chord. Keys in the fir
 
 - [ ] Show the Summary and List control at the right of the tabs row, per the design. It is a segmented control on `SEG` with 3 pt padding and 8 pt corners, buttons in 13.5 pt weight 500, the pressed one on `SEG_ON` in `INK`. Clicking it returns focus to the field. The default view is Summary.
 - [ ] The Summary view draws up to three lines at 27 over 39 pt, weight 500, letter spacing minus 0.028 em, in `INK_2`, with names and states in `INK` and anything waiting on you in `ORANGE`, as the design's `.summary` does.
-- [ ] `summary/templates.rs` writes the Agents and Hooks summaries from data, with no agent call. Agents reads like `codex needs one answer from you.` and `claude-code is running in rune/docs.` Hooks reads like `Morning brief at 8:30.` and `End-of-day changelog at 18:00.` No line states a percent.
+- [ ] `panel/tabs/agent_card.rs` writes the Agents summary from data and `summary/templates.rs` the Hooks summary, with no agent call. Agents lists up to three sessions, waiting first, then running, then finished, and reads like `Fix router race needs you: Bash cargo test · 3m` and `Assess read models finished 5m ago`. It never says "No agents running" while a recent session exists. Hooks reads like `Morning brief at 8:30.` and `End-of-day changelog at 18:00.` No line states a percent.
 - [ ] Brief's Summary shows the brief note's `summary` frontmatter lines from SG-15. A brief without one shows List.
 - [ ] `summary/today.rs` writes Today's summary with a short agent run over today's notes and sessions, through `sigil_acp` with `prompts/today.md`, a 60 s timeout and the unattended policy. It caches the result in `state/summary/today-<date>.yaml`, keyed by a digest of today's note ids and mtimes. A summon with a stale cache shows the cached lines or List and starts one refresh off the UI thread. At most one refresh runs at a time, and at most one every 10 minutes, which is a plan default, not a measured number.
 - [ ] Today's agent summary is off until `summary.agent` in `config.yaml` names a profile. Having a profile for `sigil ask` does not turn it on, because the refresh sends today's note text to that agent's provider. Today falls back to List when `summary.agent` is unset, when no cache exists yet, or when the last run failed. A summon never waits on the agent.
 
 **You see.**
 
-- [ ] Summon. Today reads `The router race is fixed.` and `codex needs one answer from you.`, with `fixed.` in white and the waiting line in orange. ⌘3 reads `codex needs one answer from you.` Clicking List shows the rows from SG-11.
+- [ ] Summon. Today reads `The router race is fixed.` and `codex needs one answer from you.`, with `fixed.` in white and the waiting line in orange. ⌘3 reads `Fix router race needs you: Bash cargo test · 3m`. Clicking List shows the rows from SG-11.
 
 **Verify, unit.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
 

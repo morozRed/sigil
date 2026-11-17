@@ -29,6 +29,7 @@ fn panel(home: &Path, opening: Value, events: &[Value]) -> Value {
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home)
         .env("SIGIL_NOW", NOW)
         .env("TZ", "UTC")

@@ -183,7 +183,7 @@ fn turning_on_an_agent_hook_needs_a_second_press() {
     assert!(matches!(p.mode, Mode::HookConfirm { .. }));
     assert_eq!(
         note(&p).as_deref(),
-        Some("Sends your notes to claude's provider · space or ↵ confirm · esc cancel")
+        Some("Sends your notes to Claude Code (Anthropic) · space or ↵ confirm · esc cancel")
     );
     assert_eq!(
         key(&mut p, space()),

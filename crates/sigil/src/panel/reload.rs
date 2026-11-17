@@ -148,6 +148,7 @@ impl Panel {
     /// handle, the summary worker and the hotkey, comes back for the host.
     pub fn apply_config(&mut self, config: Config) -> Vec<ConfigAction> {
         let actions = self.config.accept(config);
+        self.tabs.settings.set_config(self.config.current.clone());
         for action in &actions {
             match action {
                 ConfigAction::Hint => {
@@ -227,11 +228,12 @@ impl Host {
     pub fn apply_config(&mut self, config: Config, tx: &mut Tx) {
         for action in self.panel.apply_config(config) {
             match action {
-                ConfigAction::Summary => self
-                    .panel
-                    .tabs
-                    .today_summary
-                    .set_config(self.panel.config.current.clone()),
+                ConfigAction::Summary => {
+                    let config = self.panel.config.current.clone();
+                    self.panel.tabs.today_summary.set_config(config);
+                    // The agents changed, so their statuses are read again off the UI thread.
+                    self.panel.tabs.settings.request();
+                }
                 ConfigAction::Hotkey(wanted) => self.rebind_hotkey(&wanted),
                 _ => {}
             }

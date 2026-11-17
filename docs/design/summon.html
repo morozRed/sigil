@@ -110,6 +110,11 @@ body {
 .list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
 .list time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .list .warn { color: var(--orange); }
+/* The Agents tab's two-line row (agents_view.rs): the headline over what the session is doing, 52 pt in all. */
+.list .two { min-width: 0; }
+.list .two > span, .list .two > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .two > small { font-size: 13px; line-height: 18px; color: var(--ink-3); }
+.list .two > small.warn { color: var(--orange); }
 
 .r-foot {
   height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -148,6 +153,7 @@ body {
 .srow.pick, .hrow.pick { background: var(--seg); }
 .srow .chev { flex: none; color: var(--ink-3); }      /* opens an editor or a choice */
 .srow.pick .r, .srow.pick .chev { color: var(--ink-2); }
+.srow .r.warn, .srow.pick .r.warn { color: var(--orange); }   /* a failed agent's reason */
 .srow.warn .l { color: var(--orange); }
 .slabel { height: 34px; padding: 0 8px; display: flex; align-items: flex-end; }
 .slabel span { margin-bottom: 6px; font-size: 13.5px; line-height: 16px; color: var(--ink-2); }
@@ -293,9 +299,14 @@ const tabs = {
     list: [['Shipped', 'auth token refresh race, focus return, draft restore'], ['Waiting', '<span class="warn">codex retry policy question</span>'], ['Next', 'benchmark virtual_rows']],
   },
   agents: {
-    label: '2 agents running',
-    summary: [S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
-    list: [['codex', '<span class="warn">waiting on you</span> · rune/router'], ['claude', '60% · rune/docs atlas']],
+    label: '1 waiting on you · 1 agent running',
+    // agent_card.rs words both: a headline is the session's title, else project/branch.
+    summary: [S('hi', 'Fix router race ') + S('warn', 'needs you: Bash: cargo test') + S('', ' · 3m'), S('hi', 'Atlas on rune/docs ') + S('', 'has run 12m on “make the summary say what…”'), S('hi', 'Assess read models ') + S('', 'finished 5m ago')],
+    list: [
+      ['codex', '<span class="two"><span>Fix router race</span><small class="warn">needs you · Bash: cargo test · rune/router</small></span>'],
+      ['claude', '<span class="two"><span>Atlas on rune/docs</span><small>running 12m · “make the summary say what each session is doing” · rune/docs</small></span>'],
+      ['claude', '<span class="two"><span>Assess read models</span><small>finished turn 5m ago · last reply: “Found two slow queries”</small></span>'],
+    ],
   },
   hooks: {
     label: 'Next runs',
@@ -307,7 +318,7 @@ const order = Object.keys(tabs);
 /* st.pick is a row id, kept across renders as the panel keeps it by row id.
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
-const st = { tab: 'today', view: 'summary', shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, noBrief: false, saved: false };
+const st = { tab: 'today', view: 'summary', shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, noBrief: false, summaryFailed: false, saved: false };
 let draft = '';
 
 /* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
@@ -323,10 +334,14 @@ const cfg = [
   ['updates.interval_hours', 'Update interval', '24', 'num', 'hours', 'h'],
   ['updates.install', 'Install updates', 'false', 'bool'],
 ];
+/* config.known_agents(): the built-in Claude Code, then the agents config.yaml lists. `status` is what sigil_acp::status
+   read off the UI thread: ready, found · not tried yet, not found, or the reason the last run failed (orange). */
 const agentRows = [
-  { id: 'claude', cmd: '/opt/homebrew/bin/claude-agent-acp', policy: 'notes only' },
-  { id: 'codex', cmd: '/opt/homebrew/bin/codex-acp', policy: 'notes and cwd' },
+  { id: 'claude', label: 'Claude Code', about: 'uses your Claude Code login', provider: 'Anthropic', status: 'ready', builtIn: true },
+  { id: 'codex', label: 'codex', cmd: '/opt/homebrew/bin/codex-acp', policy: 'notes and cwd', status: 'not signed in', failed: true },
 ];
+const agentWords = a => `${a.builtIn ? a.about : a.cmd} · ${a.status}`;
+const recipient = id => { const a = agentRows.find(x => x.id === id); return a && a.provider ? `${a.label} (${a.provider})` : `${id}'s provider`; };
 const tagRows = [['router', 'router, auth'], ['perf', 'bench, virtual_rows, perf'], ['hooks', 'brief, hook']];
 const track = { claude: 'Installed', codex: 'Not installed' };
 const fmt = ([, , raw, kind, , unit]) => kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : raw + (unit ? ' ' + unit : '');
@@ -338,8 +353,8 @@ function settingsItems() {
   if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
     const c = st.target.cfg;
     it.push({ label: c[1], about: purpose[c[0]] });
-    agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.id, right: a.cmd, choice: a.id }));
-    if (!agentRows.length) it.push({ id: 'choice-add', left: 'Add an agent…', right: 'no ACP agent is set up yet', choice: '+' });
+    agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.label, right: agentWords(a), rwarn: a.failed, choice: a.id }));
+    it.push({ id: 'choice-custom', left: 'Custom agent…', right: 'any ACP agent, by its command', choice: '+' });
     if (c[2]) it.push({ id: 'choice-off', left: 'None', right: 'turns it off', choice: '' });
     return it;
   }
@@ -350,8 +365,8 @@ function settingsItems() {
   it.push({ label: 'General' });
   cfg.forEach(c => it.push({ id: 'setting-' + c[0], left: c[1], right: fmt(c), cfg: c, opens: c[3] !== 'bool' }));
   it.push({ label: 'Agents', about: 'ACP agents that write the Brief and the Summary' });
-  agentRows.forEach(a => it.push({ id: 'agent-' + a.id, left: a.id, right: `${a.cmd} · ${a.policy}`, agent: a }));
-  it.push({ id: 'add-agent', left: 'Add agent…', opens: true });
+  agentRows.forEach(a => it.push({ id: 'agent-' + a.id, left: a.label, right: a.builtIn ? agentWords(a) : `${a.cmd} · ${a.policy} · ${a.status}`, rwarn: a.failed, agent: a }));
+  it.push({ id: 'add-agent', left: 'Custom agent…', opens: true });
   it.push({ label: 'Tracking', about: 'Lists Claude Code and Codex sessions on the Agents tab' });
   it.push({ id: 'track-claude-code', left: 'Claude Code', right: track.claude, tool: 'claude' });
   it.push({ id: 'track-codex', left: 'Codex', right: track.codex + (track.codex === 'Installed' ? '' : ' · enable hooks in config.toml'), tool: 'codex' });
@@ -394,7 +409,7 @@ function rowHTML(it) {
     const h = it.hook;
     return `<div class="hrow${pick}${h.on ? '' : ' off'}" data-id="${it.id}"><time>${h.on ? h.time : 'Off'}</time><span><span class="ti">${h.title}</span>${h.on && h.day ? `<span class="day">${h.day}</span>` : ''}<span class="res">${h.res}</span></span></div>`;
   }
-  return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r">${it.right}</span>` : ''}${it.opens ? '<span class="chev">›</span>' : ''}</div>`;
+  return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r${it.rwarn ? ' warn' : ''}">${it.right}</span>` : ''}${it.opens ? '<span class="chev">›</span>' : ''}</div>`;
 }
 
 function renderBody() {
@@ -406,7 +421,9 @@ function renderBody() {
     body.innerHTML = `<p class="label">${t.label}</p><div class="rows" id="rows">${hooksItems().map(rowHTML).join('')}</div>`;
   } else {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
-      ? `<p class="summary">${t.summary.join('<br>')}</p>`
+      ? (st.tab === 'today' && st.summaryFailed
+        ? `<p class="label" style="color:var(--ink-3);margin:0">The summary agent failed · Settings shows why</p>`   // one dim line, in place of nothing
+        : `<p class="summary">${t.summary.join('<br>')}</p>`)
       : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
   }
   document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === st.tab));
@@ -440,7 +457,7 @@ function modeNote() {
   if (st.problem) return { words: st.problem, warn: true };
   if (st.mode === 'edit') return { words: '↵ set · esc cancel' };
   if (st.mode === 'choose') return { words: '↵ pick · esc cancel' };
-  if (st.mode === 'confirm') return { words: `Sends your notes to ${input.value.trim()}'s provider · ↵ confirm · esc cancel` };
+  if (st.mode === 'confirm') return { words: `Sends your notes to ${recipient(input.value.trim())} · ↵ confirm · esc cancel` };
   if (st.mode === 'record') return { words: 'esc cancel' };
   if (st.saved) return { words: 'Saved' };
   return null;
@@ -486,7 +503,7 @@ function commitValue() {
   if (st.mode === 'choose') {                    // a picked agent asks before notes go to its provider
     const it = settingsItems().find(i => i.id === st.pick);
     if (!it) return;
-    if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'New agent', placeholder: 'id command [args…]', add: 'agent' }); }
+    if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' }); }
     if (!it.choice) { t.cfg[2] = ''; leaveMode(); saved(); return renderBody(); }
     input.value = it.choice; st.mode = 'confirm'; return updateStrip();
   }
@@ -515,8 +532,9 @@ function enterRow() {
       st.pick = 'choice-' + Math.max(0, agentRows.findIndex(a => a.id === c[2])); renderBody();
     }
     else enterMode('edit', { title: c[1], key: c[0], kind: c[3], unitName: c[4], cfg: c }, c[2]);
-  } else if (it.agent) { it.agent.policy = it.agent.policy === 'notes only' ? 'notes and cwd' : 'notes only'; saved(); renderBody(); }
-  else if (it.id === 'add-agent') enterMode('edit', { title: 'agent', placeholder: 'id command [args…]', add: 'agent' });
+  } else if (it.agent && it.agent.builtIn) { /* a built-in has no entry in config.yaml to carry a policy */ }
+  else if (it.agent) { it.agent.policy = it.agent.policy === 'notes only' ? 'notes and cwd' : 'notes only'; saved(); renderBody(); }
+  else if (it.id === 'add-agent') enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' });
   else if (it.id === 'add-tag') enterMode('edit', { title: 'rule', placeholder: 'tag word [word…]', add: 'tag' });
   else if (it.tool) { const k = it.tool; track[k] = track[k] === 'Installed' ? 'Not installed' : 'Installed'; saved(); renderBody(); }
   else if (it.sub && it.field === 'Enabled') { it.h.on = !it.h.on; saved(); renderBody(); }
@@ -673,6 +691,10 @@ window.addEventListener('resize', () => { document.documentElement.style.setProp
 /* ---------- review states: jump straight to a Settings or Hooks state ---------- */
 const mocks = {
   'Capture (Today)': () => { goTab('today'); },
+  'Today: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
+  'Agents': () => { st.view = 'list'; goTab('agents'); },
+  'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
+  'Settings: choosing an agent': () => { st.pick = 'setting-brief.agent'; goTab('settings'); enterRow(); },
   'Settings': () => { st.pick = null; goTab('settings'); },  // goTab picks the first row
   'Settings: a row picked': () => { st.pick = 'setting-notes_dir'; goTab('settings'); },
   'Settings: editing a value': () => { st.pick = 'setting-notes_dir'; goTab('settings'); enterRow(); input.value = '~/Documents/Sigil'; input.select(); updateStrip(); },
@@ -686,7 +708,7 @@ const mocks = {
   'Hooks: no brief hook yet': () => { st.view = 'list'; st.noBrief = true; st.pick = 'setup-brief'; goTab('hooks'); },
 };
 function applyMock(name) {
-  leaveMode(); st.notices = false; st.open = null; st.noBrief = false; st.saved = false;
+  leaveMode(); st.notices = false; st.open = null; st.noBrief = false; st.summaryFailed = false; st.saved = false;
   mocks[name]();
 }
 const sel = $('#mock');

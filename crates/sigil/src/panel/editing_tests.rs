@@ -327,9 +327,10 @@ fn naming_an_agent_for_the_brief_asks_twice() {
     let rows = p.settings_rows();
     assert_eq!(
         rows.iter().map(|row| row.left.as_str()).collect::<Vec<_>>(),
-        ["Brief agent", "codex"],
-        "the agents to pick from, under what the setting does"
+        ["Brief agent", "Claude Code", "codex", "Custom agent…"],
+        "the built-in, the configured agents, then a custom one, under what the setting does"
     );
+    p.on_field_key(&press(Key::Down));
     let first = enter(&mut p);
     assert!(first.is_empty(), "picking only asks: {first:?}");
     assert_eq!(
@@ -338,6 +339,56 @@ fn naming_an_agent_for_the_brief_asks_twice() {
     );
     let second = p.on_input_submit(now);
     assert_eq!(second, vec![set(Setting::BriefAgent, Some("codex"))]);
+}
+
+#[test]
+fn the_built_in_agent_is_picked_by_its_label_and_confirmed_by_its_provider() {
+    let (mut p, now) = settings("");
+    open(&mut p, "setting-brief.agent");
+    let rows = p.settings_rows();
+    assert_eq!(rows[1].left, "Claude Code");
+    assert_eq!(
+        rows[1].right, "uses your Claude Code login · checking…",
+        "before the worker has read a status"
+    );
+    assert!(enter(&mut p).is_empty());
+    assert_eq!(
+        p.field_note().map(|n| n.words),
+        Some("Sends your notes to Claude Code (Anthropic) · ↵ confirm · esc cancel".to_owned())
+    );
+    assert_eq!(
+        p.on_input_submit(now),
+        vec![set(Setting::BriefAgent, Some("claude"))]
+    );
+}
+
+#[test]
+fn a_choice_shows_the_status_the_worker_read_and_a_failure_in_orange() {
+    let (mut p, _) = settings(CODEX);
+    p.tabs.settings.agent_status = vec![
+        (
+            "claude".parse().unwrap(),
+            sigil_acp::AgentStatus::Worked {
+                at: sigil_agents::Timestamp::UNIX_EPOCH,
+            },
+        ),
+        (
+            "codex".parse().unwrap(),
+            sigil_acp::AgentStatus::Failed {
+                at: sigil_agents::Timestamp::UNIX_EPOCH,
+                reason: "not signed in".into(),
+            },
+        ),
+    ];
+    open(&mut p, "setting-brief.agent");
+    let rows = p.settings_rows();
+    assert_eq!(rows[1].right, "uses your Claude Code login · ready");
+    assert_eq!(
+        rows[1].right_tone,
+        crate::panel::tabs::settings::Tone::Plain
+    );
+    assert_eq!(rows[2].right, "/bin/codex-acp · not signed in");
+    assert_eq!(rows[2].right_tone, crate::panel::tabs::settings::Tone::Warn);
 }
 
 #[test]
@@ -356,10 +407,13 @@ fn typing_after_the_question_withdraws_it() {
 }
 
 #[test]
-fn with_no_agent_configured_the_only_choice_adds_one() {
-    let (mut p, _) = settings("");
+fn custom_agent_follows_the_agents_and_opens_a_command_field() {
+    let (mut p, now) = settings("");
     open(&mut p, "setting-summary.agent");
-    assert_eq!(p.agent_choices(Setting::SummaryAgent), [Choice::AddAgent]);
+    let choices = p.agent_choices(Setting::SummaryAgent);
+    assert!(matches!(choices[0], Choice::Agent { .. }));
+    assert_eq!(choices[1..], [Choice::Custom]);
+    p.on_field_key(&press(Key::Down));
     enter(&mut p);
     assert!(matches!(
         p.mode,
@@ -368,6 +422,9 @@ fn with_no_agent_configured_the_only_choice_adds_one() {
             ..
         }
     ));
+    assert_eq!(p.placeholder(), "command [args…]");
+    assert_eq!(p.editing_label().as_deref(), Some("Custom agent"));
+    let _ = now;
 }
 
 #[test]
@@ -386,6 +443,7 @@ fn unsetting_an_agent_needs_no_confirmation() {
         p.agent_choices(Setting::BriefAgent).last(),
         Some(&Choice::Off)
     );
+    p.on_field_key(&press(Key::Down));
     p.on_field_key(&press(Key::Down));
     assert_eq!(enter(&mut p), vec![set(Setting::BriefAgent, None)]);
 }
@@ -605,27 +663,23 @@ fn a_refused_removal_shows_its_reason_in_orange() {
 fn add_agent_parses_the_words_and_adds_with_the_default_policy() {
     let (mut p, now) = settings("");
     open(&mut p, "add-agent");
-    assert_eq!(p.placeholder(), "id command [args…]");
+    assert_eq!(p.placeholder(), "command [args…]");
     assert_eq!(p.value.text, "");
-    type_value(
-        &mut p,
-        now,
-        r#"codex /bin/codex-acp --profile "my profile""#,
-    );
+    type_value(&mut p, now, r#"/bin/codex-acp --profile "my profile""#);
     let effects = p.on_input_submit(now);
     let [Effect::ApplyEdit(ConfigEdit::AddAgent(agent))] = effects.as_slice() else {
         panic!("{effects:?}");
     };
-    assert_eq!(agent.id.to_string(), "codex");
+    assert_eq!(agent.id.to_string(), "codex-acp");
     assert_eq!(agent.args, ["--profile", "my profile"]);
     assert_eq!(agent.policy, PermissionPolicy::default());
 }
 
 #[test]
-fn add_agent_with_too_few_words_stays_open_with_the_reason() {
+fn a_custom_agent_with_no_command_stays_open_with_the_reason() {
     let (mut p, now) = settings("");
     open(&mut p, "add-agent");
-    type_value(&mut p, now, "codex");
+    type_value(&mut p, now, "   ");
     assert!(p.on_input_submit(now).is_empty());
     assert!(p.field_note().unwrap().warn);
     assert!(matches!(p.mode, Mode::Editing { saving: false, .. }));

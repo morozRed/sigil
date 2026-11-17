@@ -16,6 +16,7 @@ fn run(dir: &Path, events: &str, args: &[&str]) -> Output {
     );
     fs::write(&script, events).expect("script");
     Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", dir.join("home"))
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])

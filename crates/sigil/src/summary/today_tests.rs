@@ -197,3 +197,30 @@ fn a_swapped_config_keeps_the_worker_and_the_lines_and_naming_no_agent_stops_it(
     assert!(!summary.enabled());
     assert!(summary.lines.is_empty());
 }
+
+#[test]
+fn a_failed_summary_run_is_flagged_so_the_panel_can_say_why_it_is_empty() {
+    let (_home, paths, mut config, _) = setup();
+    note(&paths, &Zoned::now(), "A note to sum up.");
+    config.agents.push(sigil_core::config::AgentProfile {
+        id: "fake".parse().unwrap(),
+        command: sigil_acp::fake_agent_path().to_path_buf(),
+        args: vec!["--crash-after".into(), "0".into()],
+        env: Default::default(),
+        policy: Default::default(),
+    });
+    let mut summary = TodaySummary::default();
+    summary.attach(paths, config);
+    assert!(!summary.failed);
+    summary.request();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !summary.failed {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the failure never showed"
+        );
+        summary.take();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(summary.lines.is_empty());
+}

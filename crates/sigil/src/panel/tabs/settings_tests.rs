@@ -41,7 +41,7 @@ fn read(claude: Status, codex: Status, features: bool) -> TrackingRead {
 
 #[test]
 fn a_default_config_lists_every_section_in_order() {
-    let rows = rows(&Config::default(), None, &[], None);
+    let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let labels: Vec<&str> = rows
         .iter()
         .filter(|row| row.kind == RowKind::Label)
@@ -69,7 +69,7 @@ fn a_default_config_lists_every_section_in_order() {
 
 #[test]
 fn values_read_with_their_units() {
-    let rows = rows(&Config::default(), None, &[], None);
+    let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let value = |title: &str| {
         rows.iter()
             .find(|row| row.left == title)
@@ -92,20 +92,73 @@ fn agents_and_tag_rules_get_a_row_each_before_their_add_row() {
     let config = config(
         "agents:\n  - id: codex\n    command: /usr/bin/codex-acp\n    policy: notes_only\n  - id: other\n    command: other-acp\nhint:\n  tags:\n    - any_of: [bench, virtual_rows, perf]\n      tag: perf\n",
     );
-    let rows = rows(&config, None, &[], None);
+    let rows = rows(&config, None, &[], None, &Vec::new());
     let find = |id: &str| rows.iter().find(|row| row.id == id).expect(id);
     assert_eq!(find("agent-codex").left, "codex");
-    assert_eq!(find("agent-codex").right, "/usr/bin/codex-acp · notes only");
-    assert_eq!(find("agent-other").right, "other-acp · notes and cwd");
+    assert_eq!(
+        find("agent-codex").right,
+        "/usr/bin/codex-acp · notes only · checking…"
+    );
+    assert_eq!(
+        find("agent-other").right,
+        "other-acp · notes and cwd · checking…"
+    );
     assert_eq!(find("tag-perf").left, "#perf");
     assert_eq!(find("tag-perf").right, "bench, virtual_rows, perf");
     let at = |id: &str| rows.iter().position(|row| row.id == id).expect(id);
     assert!(at("agent-other") < at("add-agent") && at("add-agent") < at("label-tracking"));
     assert!(at("tag-perf") < at("add-tag") && at("add-tag") < at("open-config"));
+    assert_eq!(find("agent-claude").left, "Claude Code");
     assert!(
-        !ids(&rows).contains(&"agent-claude"),
-        "the built-in profile is not in the file, so it is not a row"
+        at("agent-claude") < at("agent-codex"),
+        "the built-in comes first"
     );
+}
+
+#[test]
+fn the_built_in_agent_is_a_row_even_with_no_config() {
+    let rows = rows(&Config::default(), None, &[], None, &Vec::new());
+    let claude = rows
+        .iter()
+        .find(|row| row.id == "agent-claude")
+        .expect("a built-in row");
+    assert_eq!(claude.right, "uses your Claude Code login · checking…");
+}
+
+#[test]
+fn agent_rows_say_what_the_last_run_said_and_a_failure_is_orange() {
+    let claude: AgentId = "claude".parse().unwrap();
+    let at = sigil_agents::Timestamp::UNIX_EPOCH;
+    let row = |status: AgentStatus| {
+        rows(
+            &Config::default(),
+            None,
+            &[],
+            None,
+            &vec![(claude.clone(), status)],
+        )
+        .into_iter()
+        .find(|row| row.id == "agent-claude")
+        .expect("a row")
+    };
+    assert_eq!(
+        row(AgentStatus::Worked { at }).right,
+        "uses your Claude Code login · ready"
+    );
+    assert_eq!(
+        row(AgentStatus::Untried).right,
+        "uses your Claude Code login · found · not tried yet"
+    );
+    let missing = row(AgentStatus::NotFound("npx is not on PATH".into()));
+    assert_eq!(missing.right, "uses your Claude Code login · not found");
+    assert_eq!(missing.right_tone, Tone::Warn);
+    let failed = row(AgentStatus::Failed {
+        at,
+        reason: "not signed in".into(),
+    });
+    assert_eq!(failed.right, "uses your Claude Code login · not signed in");
+    assert_eq!(failed.right_tone, Tone::Warn);
+    assert_eq!(failed.tone, Tone::Plain, "only the reason is orange");
 }
 
 #[test]
@@ -115,6 +168,7 @@ fn a_config_error_and_a_pending_restart_come_first_in_orange() {
         Some("line 3: bad indent\nmore"),
         &["notes_dir"],
         None,
+        &Vec::new(),
     );
     assert_eq!(rows[0].left, "config.yaml has an error: line 3: bad indent");
     assert_eq!(
@@ -136,7 +190,7 @@ fn a_config_error_and_a_pending_restart_come_first_in_orange() {
 
 #[test]
 fn no_notice_rows_without_a_notice() {
-    let rows = rows(&Config::default(), None, &[], None);
+    let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     assert!(!ids(&rows).iter().any(|id| id.starts_with("notice")));
 }
 
@@ -148,6 +202,7 @@ fn tracking_rows_say_the_status_in_words() {
             None,
             &[],
             Some(&read(status, Status::NotInstalled, true)),
+            &Vec::new(),
         )
         .into_iter()
         .find(|row| row.id == "track-claude-code")
@@ -172,7 +227,7 @@ fn tracking_rows_say_the_status_in_words() {
         claude(Status::Unreadable("bad json".into())),
         "Can't read settings.json"
     );
-    let waiting = rows(&Config::default(), None, &[], None);
+    let waiting = rows(&Config::default(), None, &[], None, &Vec::new());
     let row = waiting.iter().find(|row| row.id == "track-codex").unwrap();
     assert_eq!(row.right, "Checking…", "nothing is read on the UI thread");
 }
@@ -180,7 +235,7 @@ fn tracking_rows_say_the_status_in_words() {
 #[test]
 fn codex_says_when_its_hooks_are_off() {
     let off = read(Status::Installed, Status::Installed, false);
-    let rows = rows(&Config::default(), None, &[], Some(&off));
+    let rows = rows(&Config::default(), None, &[], Some(&off), &Vec::new());
     let right = |id: &str| rows.iter().find(|row| row.id == id).unwrap().right.clone();
     assert_eq!(
         right("track-codex"),
@@ -191,14 +246,16 @@ fn codex_says_when_its_hooks_are_off() {
 
 #[test]
 fn up_and_down_skip_the_labels_and_wrap() {
-    let rows = rows(&Config::default(), None, &[], None);
+    let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let mut tab = SettingsTab::default();
     assert_eq!(tab.pick(&rows, false).as_deref(), Some("setting-hotkey"));
     for _ in 0..9 {
         tab.pick(&rows, false);
     }
     assert_eq!(tab.picked.as_deref(), Some("setting-updates.install"));
+    assert_eq!(tab.pick(&rows, false).as_deref(), Some("agent-claude"));
     assert_eq!(tab.pick(&rows, false).as_deref(), Some("add-agent"));
+    assert_eq!(tab.pick(&rows, true).as_deref(), Some("agent-claude"));
     assert_eq!(
         tab.pick(&rows, true).as_deref(),
         Some("setting-updates.install")
@@ -218,16 +275,16 @@ fn up_and_down_skip_the_labels_and_wrap() {
 
 #[test]
 fn up_from_nothing_picks_the_last_row() {
-    let rows = rows(&Config::default(), None, &[], None);
+    let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let mut tab = SettingsTab::default();
     assert_eq!(tab.pick(&rows, true).as_deref(), Some("open-config"));
 }
 
 #[test]
 fn the_pick_follows_its_row_when_the_rows_change() {
-    let before = rows(&Config::default(), None, &[], None);
+    let before = rows(&Config::default(), None, &[], None, &Vec::new());
     let tab = tab_picking("setting-brief.open_on_summon");
-    let with_notice = rows(&Config::default(), Some("oops"), &[], None);
+    let with_notice = rows(&Config::default(), Some("oops"), &[], None, &Vec::new());
     assert!(with_notice.len() > before.len());
     assert_eq!(
         tab.picked_index(&with_notice),
@@ -247,8 +304,8 @@ fn a_pick_whose_row_is_gone_settles_on_the_row_that_took_its_place() {
         "hint:\n  tags:\n    - any_of: [a]\n      tag: one\n    - any_of: [b]\n      tag: two\n",
     );
     let one = config("hint:\n  tags:\n    - any_of: [b]\n      tag: two\n");
-    let before = rows(&two, None, &[], None);
-    let after = rows(&one, None, &[], None);
+    let before = rows(&two, None, &[], None, &Vec::new());
+    let after = rows(&one, None, &[], None, &Vec::new());
     let mut tab = tab_picking("tag-one");
     tab.settle(&before, &after);
     assert_eq!(tab.picked.as_deref(), Some("tag-two"));
@@ -273,19 +330,35 @@ fn words_split_on_whitespace_and_quotes_keep_spaces() {
 }
 
 #[test]
-fn an_agent_is_an_id_a_command_and_its_args() {
-    let agent = parse_agent(r#"codex /usr/bin/codex-acp --profile "my profile""#).unwrap();
-    assert_eq!(agent.id.to_string(), "codex");
+fn a_custom_agent_is_a_command_and_its_args_and_the_id_is_the_commands_name() {
+    let free = |_: &str| false;
+    let agent = parse_custom_agent(r#"/usr/bin/codex-acp --profile "my profile""#, free).unwrap();
+    assert_eq!(agent.id.to_string(), "codex-acp");
     assert_eq!(agent.command, PathBuf::from("/usr/bin/codex-acp"));
     assert_eq!(agent.args, ["--profile", "my profile"]);
     assert_eq!(agent.policy, PermissionPolicy::default());
-    assert!(
-        parse_agent("codex")
-            .unwrap_err()
-            .contains("id and a command")
+    assert_eq!(
+        parse_custom_agent("/opt/My Tool_v2.sh", free)
+            .unwrap()
+            .command,
+        PathBuf::from("/opt/My"),
+        "a space splits the words"
     );
-    assert!(parse_agent("bad/id cmd").is_err());
-    assert!(parse_agent("").is_err());
+    assert_eq!(
+        parse_custom_agent(r#""/opt/My Tool_v2.sh""#, free)
+            .unwrap()
+            .id
+            .to_string(),
+        "my-tool-v2-sh"
+    );
+    assert!(parse_custom_agent("", free).is_err());
+}
+
+#[test]
+fn a_taken_id_gets_a_number() {
+    let taken = |id: &str| ["claude", "claude-2"].contains(&id);
+    let agent = parse_custom_agent("claude --flag", taken).unwrap();
+    assert_eq!(agent.id.to_string(), "claude-3");
 }
 
 #[test]

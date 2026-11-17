@@ -106,7 +106,7 @@ fn line(item: &Row, picked: bool) -> El {
             text(item.right.clone())
                 .key("right")
                 .font(ROW_TYPE)
-                .color(if picked { INK_2 } else { INK_3 }.into())
+                .color(right_ink(item, picked))
                 .truncate(),
         );
     }
@@ -121,6 +121,15 @@ fn line(item: &Row, picked: bool) -> El {
         );
     }
     line
+}
+
+fn right_ink(item: &Row, picked: bool) -> rune::Color {
+    match (item.right_tone, picked) {
+        (Tone::Warn, _) => ORANGE,
+        (_, true) => INK_2,
+        _ => INK_3,
+    }
+    .into()
 }
 
 fn opens(kind: &RowKind) -> bool {

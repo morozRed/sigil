@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +28,8 @@ pub struct TodaySummary {
     waker: Option<rune::Waker>,
     paths: Option<Paths>,
     pub lines: Vec<Line>,
+    /// The agent's last run failed, so the Summary says so instead of showing nothing.
+    pub failed: bool,
 }
 
 impl TodaySummary {
@@ -47,6 +50,7 @@ impl TodaySummary {
             if self.worker.take().is_some() {
                 self.lines.clear();
             }
+            self.failed = false;
             return;
         }
         match &self.worker {
@@ -75,11 +79,13 @@ impl TodaySummary {
         let Some(worker) = &self.worker else {
             return false;
         };
+        let failed = worker.failed.load(Ordering::Relaxed);
+        let moved = std::mem::replace(&mut self.failed, failed) != failed;
         let Some(lines) = worker.results.try_iter().last() else {
-            return false;
+            return moved;
         };
         if lines == self.lines {
-            return false;
+            return moved;
         }
         self.lines = lines;
         true
@@ -93,6 +99,8 @@ struct Worker {
     config: Arc<Mutex<Config>>,
     stop: Option<oneshot::Sender<()>>,
     phase: Arc<Mutex<Phase>>,
+    /// Whether the agent's last recorded run failed. Written by the worker after each job.
+    failed: Arc<AtomicBool>,
     #[cfg(test)]
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -112,6 +120,8 @@ impl Worker {
         let (stop, mut cancelled) = oneshot::channel();
         let phase = Arc::new(Mutex::new(Phase::Preparing));
         let running = phase.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let failing = failed.clone();
         let thread = std::thread::Builder::new()
             .name("sigil-today-summary".into())
             .spawn(move || {
@@ -166,9 +176,19 @@ impl Worker {
                             Some(answer)
                         },
                     );
+                    // The status reads the agent's record and may probe the login PATH, so it is
+                    // asked here and never on the UI thread.
+                    let agent = config.summary.agent.as_ref().expect("configured worker");
+                    let now_failed = matches!(
+                        sigil_acp::status(&paths, &config, agent),
+                        sigil_acp::AgentStatus::Failed { .. }
+                    );
+                    let changed = failing.swap(now_failed, Ordering::Relaxed) != now_failed;
                     if let Err(error) = answer {
                         log(error);
                         publish(Vec::new());
+                    } else if changed && let Some(waker) = &waker {
+                        waker();
                     }
                 }
             })?;
@@ -180,6 +200,7 @@ impl Worker {
             config,
             stop: Some(stop),
             phase,
+            failed,
             #[cfg(test)]
             thread: Some(thread),
         })

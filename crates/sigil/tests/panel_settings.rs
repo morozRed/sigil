@@ -18,6 +18,7 @@ const CONFIG: &str = "# my settings\nhotkey: cmd+shift+space # summon\n\nbrief:\
 fn tree(home: &Path, mark: &str, out: &Path) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/settings.json");
     let run = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home)
         .env("HOME", home)
         .env_remove("CLAUDE_CONFIG_DIR")
