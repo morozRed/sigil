@@ -60,18 +60,16 @@ impl Card {
             AgentState::WaitingOnYou => {
                 let time = elapsed(span(live.since));
                 let mut parts = vec!["needs you".to_owned()];
-                parts.extend(ask.map(str::to_owned));
+                parts.extend(ask.map(|ask| asked(ask, usize::MAX)));
                 parts.extend(place_if_titled);
+                // The time comes before the ask, so a line cut short loses the ask's end only.
                 let said =
-                    ask.map_or_else(String::new, |ask| match ask.strip_prefix(QUESTION_TOOL) {
-                        Some(question) => format!(": “{}”", clipped(question, ASK_LIMIT)),
-                        None => format!(": {}", clipped(ask, ASK_LIMIT)),
-                    });
+                    ask.map_or_else(String::new, |ask| format!(" · {}", asked(ask, ASK_LIMIT)));
                 let line = Line::new([
                     (headline.clone(), Tone::Highlight),
                     (" needs you".to_owned(), Tone::Waiting),
-                    (said, Tone::Waiting),
                     (format!(" · {time}"), Tone::Plain),
+                    (said, Tone::Waiting),
                 ]);
                 (Status::Waiting, time, parts, line)
             }
@@ -147,6 +145,15 @@ fn done_words(reason: &DoneReason) -> &'static str {
         DoneReason::Interrupted => "was interrupted",
         DoneReason::Stale => "has had no events",
         DoneReason::Ended(_) => "ended",
+    }
+}
+
+/// What a waiting agent asks: a question as a quote without its tool's name, any other ask (a
+/// permission, such as `Bash: cargo test`) as it is, each clipped to `limit` characters.
+fn asked(ask: &str, limit: usize) -> String {
+    match ask.strip_prefix(QUESTION_TOOL) {
+        Some(question) => format!("“{}”", clipped(question, limit)),
+        None => clipped(ask, limit),
     }
 }
 

@@ -249,6 +249,8 @@ fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
         Tab::Settings => ("Settings", Vec::new()),
     };
     let style = SUMMARY_TYPE;
+    // The Today summary is sentences, which wrap; an Agents line is a status, kept to one row.
+    let wrap = if tab == Tab::Today { SUMMARY_WRAP } else { 1 };
     let empty = lines.is_empty().then(|| {
         let words = no_summary(state, tab);
         match glare.filter(|_| state.summing_up()) {
@@ -277,7 +279,7 @@ fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
                 .key(format!("summary-line-{at}"))
                 .font(style)
                 .color(INK_2.into())
-                .max_lines(SUMMARY_WRAP)
+                .max_lines(wrap)
                 .mt(if at == 0 { 0.0 } else { SUMMARY_GAP })
         }))
 }

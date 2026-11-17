@@ -59,7 +59,7 @@ fn a_waiting_card_says_what_it_asks_and_where() {
     assert_eq!(card.time, "3m");
     assert_eq!(
         card.line.text,
-        "Fix router race needs you: Bash: cargo test · 3m"
+        "Fix router race needs you · 3m · Bash: cargo test"
     );
 }
 
@@ -208,13 +208,12 @@ fn a_question_reads_as_a_short_quote_without_the_tool_name() {
         "{}",
         card.line.text
     );
-    assert!(
-        card.line
-            .text
-            .contains("needs you: “Corretto has a fixed build"),
-        "{}",
-        card.line.text
-    );
+    let starts = "Java 17 RCE needs you · 3m · “Corretto has a fixed build";
+    assert!(card.line.text.starts_with(starts), "{}", card.line.text);
     assert!(card.line.text.chars().count() < 100, "{}", card.line.text);
-    assert!(card.line.text.ends_with(" · 3m"), "{}", card.line.text);
+    assert!(
+        card.detail.starts_with("needs you · “Corretto"),
+        "{}",
+        card.detail
+    );
 }

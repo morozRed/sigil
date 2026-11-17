@@ -111,6 +111,7 @@ fn row_at(s: &Host, at: usize) -> El {
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .child(
                     text(card.headline.clone())
                         .key("headline")
