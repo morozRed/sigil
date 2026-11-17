@@ -25,7 +25,7 @@ pub const INK_2: Rgb = Rgb(0x8e8e8e);
 pub const INK_3: Rgb = Rgb(0x5f5f5f);
 pub const ORANGE: Rgb = Rgb(0xff6a1f);
 /// How much `PLATE` tints the glass below the field row: 0 is clear glass, 1 the solid plate.
-pub const GLASS_TINT: f32 = 0.6;
+pub const GLASS_TINT: f32 = 0.3;
 
 pub const EASE: CubicBezier = CubicBezier::new(0.2, 0.8, 0.2, 1.0);
 pub const ROLL: CubicBezier = CubicBezier::new(0.55, 0.0, 0.15, 1.0);

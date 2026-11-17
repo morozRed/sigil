@@ -47,7 +47,7 @@ fn plate(field_row: El, below: Option<El>) -> El {
         .key("plate")
         .w(WIDTH)
         .radius(CORNER)
-        .system_material(SystemMaterial::Glass)
+        .system_material(SystemMaterial::Popover)
         .child(field_row.fill(PLATE.into()))
         .children(below.map(|below| below.fill(Color::from(PLATE).alpha(GLASS_TINT))))
 }
