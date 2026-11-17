@@ -6,6 +6,7 @@ fn sigil(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("SIGIL_HOME", home)
         .env("HOME", home)
+        .env("SIGIL_LOGIN_PATH", "off")
         .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap()
@@ -233,6 +234,34 @@ fn agents_add_list_policy_and_remove() {
     ok(home.path(), &["config", "unset", "summary.agent"]);
     ok(home.path(), &["agents", "remove", "mine"]);
     assert!(!ok(home.path(), &["agents", "list"]).contains("mine"));
+}
+
+#[test]
+fn the_built_in_claude_is_listed_and_picked_without_an_agents_entry() {
+    let home = home();
+    let list = ok(home.path(), &["agents", "list"]);
+    let claude = list.lines().find(|l| l.starts_with("claude")).expect(&list);
+    assert!(claude.starts_with("claude  built in  "), "{claude}");
+    // The command is `npx`, so the status depends on this machine: either found or not.
+    assert!(
+        claude.contains("not tried yet") || claude.contains("not found: "),
+        "{claude}"
+    );
+
+    ok(
+        home.path(),
+        &["config", "set", "summary.agent", "claude", "--yes"],
+    );
+    assert_eq!(
+        ok(home.path(), &["config", "get", "summary.agent"]).trim(),
+        "claude"
+    );
+    let said = fails(
+        home.path(),
+        &["config", "set", "brief.agent", "nope", "--yes"],
+        1,
+    );
+    assert!(said.contains("Known agents: claude"), "{said}");
 }
 
 #[test]

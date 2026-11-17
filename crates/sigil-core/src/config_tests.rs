@@ -16,20 +16,16 @@ fn commented_agent_example_parses() {
     let config = Config::parse(&example).expect("the example in the file is valid");
     let claude = &config.agents[0];
     assert_eq!(claude.id.as_str(), "claude");
-    assert_eq!(
-        claude.env["ANTHROPIC_API_KEY"],
-        EnvValue::Secret {
-            keychain: SecretRef {
-                service: "sigil-notes".into(),
-                account: "anthropic".into()
-            }
-        }
-    );
-    assert_eq!(
-        claude.env["PATH"],
-        EnvValue::Plain("/opt/homebrew/bin:/usr/bin:/bin".into())
-    );
+    assert_eq!(claude.command, PathBuf::from("npx"));
+    assert_eq!(claude.env, BTreeMap::new());
     assert_eq!(claude.policy, PermissionPolicy::NotesAndCwd);
+    let built_in = Config::default();
+    let built_in = built_in.agent(&claude.id).expect("built in");
+    assert_eq!(
+        built_in.profile().args,
+        claude.args,
+        "the example is the built-in"
+    );
 }
 
 #[test]

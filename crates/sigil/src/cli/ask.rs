@@ -56,7 +56,7 @@ impl Ask {
         if let Some(warning) = home_warning(ask.cwd(), std::env::home_dir().as_deref()) {
             say(&warning);
         }
-        let launch = sigil_acp::launch(profile)?;
+        let launch = sigil_acp::launch(profile.profile())?;
         let finished = sigil_acp::ask(paths, &launch, ask, stream, sigil_acp::interrupted())?;
 
         let session = &finished.session;

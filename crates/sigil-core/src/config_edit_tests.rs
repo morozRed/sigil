@@ -289,7 +289,7 @@ fn the_commented_agent_example_is_not_touched_by_add_agent() {
     {
         assert!(added.lines().any(|l| l == line), "lost {line:?}");
     }
-    let example = "# agents:\n#   - id: claude\n#     command: /opt/homebrew/bin/claude-code-acp\n";
+    let example = "# agents:\n#   - id: claude\n#     command: npx\n";
     assert!(added.contains(example));
 }
 

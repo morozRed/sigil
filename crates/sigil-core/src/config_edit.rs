@@ -17,9 +17,6 @@ use crate::yaml_edit::{
     append_items, has_block, quote_flow, quote_scalar, remove_key, replace_value, set_scalar,
 };
 
-/// The agent id that works without an `agents:` entry. `sigil-acp` supplies its profile.
-const BUILT_IN_AGENT: &str = "claude";
-
 /// Every scalar in the config file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Setting {
@@ -215,9 +212,12 @@ fn check(setting: Setting, old: &Config, raw: &str) -> std::result::Result<Value
         }
         SettingKind::Agent => {
             let id: AgentId = raw.parse()?;
-            if id.as_str() != BUILT_IN_AGENT && !old.agents.iter().any(|a| a.id == id) {
-                let mut known = vec![BUILT_IN_AGENT.to_owned()];
-                known.extend(old.agents.iter().map(|a| a.id.to_string()));
+            if old.agent(&id).is_none() {
+                let known: Vec<String> = old
+                    .known_agents()
+                    .iter()
+                    .map(|a| a.id().to_string())
+                    .collect();
                 return Err(format!(
                     "no agent {id}; add it first. Known agents: {}",
                     known.join(", ")

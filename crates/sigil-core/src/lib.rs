@@ -7,6 +7,7 @@ mod error;
 mod fault;
 pub mod frontmatter;
 pub mod hint;
+mod known_agents;
 pub mod note;
 pub mod paths;
 pub mod store;
@@ -17,6 +18,7 @@ pub use config::Config;
 pub use config_edit::{Setting, SettingKind};
 pub use error::{Error, Result};
 pub use frontmatter::Parsed;
+pub use known_agents::{BuiltIn, KnownAgent};
 pub use note::{
     AgentId, AgentTool, CaptureContext, Draft, HookId, Intent, Note, NoteId, NoteKind, SCHEMA,
     SessionId, Source, Tag,
