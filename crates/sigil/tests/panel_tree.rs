@@ -457,9 +457,16 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
 
     let agents = at("cmd3");
     assert_eq!(selected(&agents), ["tab-agents"]);
-    assert_eq!(
-        text_of(&agents, "empty").as_deref(),
-        Some("No agents tracked yet.")
+    // The words say whether tracking is on, which the machine's agent settings decide.
+    let empty = text_of(&agents, "empty").unwrap_or_default();
+    assert!(
+        [
+            "No agents tracked yet.",
+            "Nothing is tracked. Turn on tracking in Settings.",
+            "Tracking is on. A Claude Code or Codex session shows here once it starts.",
+        ]
+        .contains(&empty.as_str()),
+        "{empty}"
     );
 
     let cycle = |mark: &str| selected(&at(mark));

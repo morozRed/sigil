@@ -98,8 +98,13 @@ impl Host {
                     self.watch_modifiers();
                 }
                 Effect::Hide => {
-                    self.me.hide();
-                    self.modifiers = None;
+                    // A headless run reports no visible window, so it hides at once.
+                    if opening::animates() && self.me.is_visible() {
+                        self.panel.opening.start_close(self.now(tx));
+                        tx.wake_after(Duration::ZERO);
+                    } else {
+                        self.hide_now();
+                    }
                 }
                 Effect::Focus => self.me.focus(),
                 Effect::SaveDraft(draft) => self.store.save_draft(draft),
@@ -137,6 +142,13 @@ impl Host {
                 Effect::Quit => self.me.quit(),
             }
         }
+    }
+
+    /// Hides the window, which hands focus back to the app the panel came over.
+    fn hide_now(&mut self) {
+        self.panel.opening.end_close();
+        self.me.hide();
+        self.modifiers = None;
     }
 
     /// Feeds the modifiers held in the app in front to the tabs, as the window would.
@@ -275,7 +287,21 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     reloaded.unwrap_or(false)
         | toast_gone
         | tabs_changed
+        | closing(s, now, tx)
         | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
+}
+
+/// Plays the close while the panel is still on screen, and hides it at the end. A summon during
+/// the close started a new opening, which has no close.
+fn closing(s: &mut Host, now: Instant, tx: &mut Tx) -> bool {
+    if s.panel.shown || !s.panel.opening.closing() {
+        return false;
+    }
+    if s.panel.opening.closed(now) {
+        s.hide_now();
+        return false;
+    }
+    opening::tick(&mut s.panel.opening, now, tx)
 }
 
 /// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the

@@ -351,9 +351,25 @@ pub fn body(state: &TabsState) -> El {
         &agents.label
     }));
     match (agents.rows.len(), agents.loaded) {
-        (0, true) => shown.child(empty_line("No agents tracked yet.")),
+        (0, true) => shown.child(empty_line(empty_words(state))),
         (0, false) => shown,
         (count, _) => shown.child(list(count, agents.generation)),
+    }
+}
+
+/// Why the list is empty, which depends on whether Settings has tracking on.
+fn empty_words(state: &TabsState) -> &'static str {
+    use sigil_agents::tracking::Status;
+    let Some(read) = state.settings.tracking.as_ref() else {
+        return "No agents tracked yet.";
+    };
+    let on = [AgentTool::ClaudeCode, AgentTool::Codex]
+        .into_iter()
+        .any(|tool| *read.status(tool) == Status::Installed);
+    if on {
+        "Tracking is on. A Claude Code or Codex session shows here once it starts."
+    } else {
+        "Nothing is tracked. Turn on tracking in Settings."
     }
 }
 

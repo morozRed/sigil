@@ -63,6 +63,25 @@ impl Panel {
         }
     }
 
+    /// A click on a Hooks row picks it. A hook's row opens or closes its fields, and any other
+    /// row does what Enter does.
+    pub fn press_hook_item(&mut self, id: &str) -> Vec<Effect> {
+        if self.mode != Mode::Capture {
+            self.cancel_edit();
+        }
+        self.problem = None;
+        self.tabs.hooks.picked = Some(id.to_owned());
+        self.tabs.picked = self.tabs.hooks.picked_path();
+        let Some(item) = self.tabs.hooks.picked_item() else {
+            return Vec::new();
+        };
+        if item.kind == RowKind::Hook {
+            self.tabs.hooks.toggle_expand();
+            return Vec::new();
+        }
+        self.enter_item(item)
+    }
+
     fn enter_item(&mut self, item: Item) -> Vec<Effect> {
         let hooks = &self.tabs.hooks;
         match (item.kind, item.hook) {

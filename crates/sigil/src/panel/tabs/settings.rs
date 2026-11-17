@@ -33,6 +33,8 @@ pub enum RowKind {
     Tag(Tag),
     AddTag,
     OpenConfig,
+    /// The `n`th choice while an agent setting is being picked.
+    Choice(usize),
 }
 
 impl RowKind {
@@ -71,11 +73,16 @@ impl Row {
     }
 
     fn label(name: &str) -> Row {
+        Row::label_saying(name, "")
+    }
+
+    /// A section label with a dim line at its right end that says what the section is for.
+    fn label_saying(name: &str, what: &str) -> Row {
         Row::new(
-            format!("label-{}", name.to_lowercase()),
+            format!("label-{}", id_part(&name.to_lowercase()).replace(' ', "-")),
             RowKind::Label,
             name,
-            "",
+            what,
         )
     }
 
@@ -85,6 +92,33 @@ impl Row {
             ..Row::new(id.to_owned(), kind, words, "")
         }
     }
+}
+
+/// What an agent setting does, said above its choices.
+pub fn agent_purpose(setting: Setting) -> &'static str {
+    match setting {
+        Setting::BriefAgent => "Writes the morning brief from your notes",
+        Setting::SummaryAgent => "Sums up today's notes on the Today tab",
+        _ => "",
+    }
+}
+
+/// The rows while an agent setting is being picked: what it does, then the choices.
+pub fn choice_rows(setting: Setting, choices: &[crate::panel::editing::Choice]) -> Vec<Row> {
+    use crate::panel::editing::{Choice, choice_id};
+    let mut rows = vec![Row::label_saying(setting.title(), agent_purpose(setting))];
+    for (at, choice) in choices.iter().enumerate() {
+        let (left, right) = match choice {
+            Choice::Agent { id, command } => (id.clone(), command.clone()),
+            Choice::Off => ("None".to_owned(), "turns it off".to_owned()),
+            Choice::AddAgent => (
+                "Add an agent…".to_owned(),
+                "no ACP agent is set up yet".to_owned(),
+            ),
+        };
+        rows.push(Row::new(choice_id(at), RowKind::Choice(at), left, right));
+    }
+    rows
 }
 
 /// What the tracking status files said, read off the UI thread.
@@ -207,7 +241,10 @@ pub fn rows(
             format_value(setting, config),
         ));
     }
-    rows.push(Row::label("Agents"));
+    rows.push(Row::label_saying(
+        "Agents",
+        "ACP agents that write the Brief and the Summary",
+    ));
     for agent in &config.agents {
         rows.push(Row::new(
             format!("agent-{}", agent.id),
@@ -226,7 +263,10 @@ pub fn rows(
         "Add agent…",
         "",
     ));
-    rows.push(Row::label("Tracking"));
+    rows.push(Row::label_saying(
+        "Tracking",
+        "Lists Claude Code and Codex sessions on the Agents tab",
+    ));
     for tool in [AgentTool::ClaudeCode, AgentTool::Codex] {
         let words = tracking.map_or_else(|| "Checking…".to_owned(), |read| read.words(tool));
         rows.push(Row::new(
@@ -236,7 +276,10 @@ pub fn rows(
             words,
         ));
     }
-    rows.push(Row::label("Tags"));
+    rows.push(Row::label_saying(
+        "Tags",
+        "Words that tag a note as you type",
+    ));
     for rule in &config.hint.tags {
         rows.push(Row::new(
             format!("tag-{}", id_part(&rule.tag.to_string())),

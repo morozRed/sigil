@@ -1,11 +1,12 @@
 use rune::{Color, Cx, El, TextStyle, col, edit_access, el, row, text_input};
+use sigil::ui::keycap::{self, Part};
 
 use super::editing::FieldNote;
 use super::tabs::Tab;
 use super::{Host, below, hint, keys, opening, toast};
 use sigil::ui::plate::FIELD_TYPE;
 use sigil::ui::tokens::{
-    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, WIDTH,
+    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, SEG_ON, WIDTH,
 };
 
 /// The design's `.r-input` padding, kept on the right and, with no badge, on the left.
@@ -16,13 +17,21 @@ pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let tail = note(&panel.field_note())
         .or_else(|| toast::text(&panel.toast))
         .unwrap_or_else(|| hint::text(&panel.hint));
-    let row = field_row(opening::badge(&panel.opening, now), field(s), tail);
+    let chip = panel.editing_label().map(|label| chip(&label));
+    let row = field_row(opening::badge(&panel.opening, now), chip, field(s), tail);
     let settings = if panel.tabs.tab == Tab::Settings {
         panel.settings_rows()
     } else {
         Vec::new()
     };
-    opening::pose(&panel.opening, now).apply(plate(row, below::view(&panel.tabs, &settings)))
+    let highlight = panel.settings_highlight();
+    // The close folds the rows up first.
+    let below = if panel.opening.closing() {
+        None
+    } else {
+        below::view(&panel.tabs, &settings, highlight.as_deref())
+    };
+    opening::pose(&panel.opening, now).apply(plate(row, below))
 }
 
 /// A column, so rows below the field extend it, where `ui::plate::plate` is a single 48 pt row.
@@ -37,22 +46,52 @@ fn plate(field_row: El, below: Option<El>) -> El {
         .children(below)
 }
 
-fn field_row(badge: Option<El>, field: El, tail: El) -> El {
+fn field_row(badge: Option<El>, chip: Option<El>, field: El, tail: El) -> El {
     let row = row().key("field-row").h(FIELD_ROW).pr(FIELD_PAD).center_y();
     let row = match badge {
         Some(badge) => row.child(el().key("inset").w(FIELD_INSET).h_full().child(badge)),
         None => row.pl(FIELD_PAD),
     };
-    row.child(field).child(tail.ml(FIELD_GAP))
+    row.children(chip).child(field).child(tail.ml(FIELD_GAP))
 }
 
-/// A refusal or what the mode expects, at the right end where the hint sits.
+/// Names what the field edits while a Settings or Hooks mode holds it, so the field no longer
+/// reads as the capture field.
+fn chip(label: &str) -> El {
+    row()
+        .key("editing")
+        .h(26.0)
+        .px(9.0)
+        .mr(10.0)
+        .center_y()
+        .radius(7.0)
+        .fill(SEG_ON.into())
+        .border(1.0, Color::from(ORANGE).alpha(0.45))
+        .child(
+            rune::text(label.to_owned())
+                .font(TextStyle::new(13.5, 500.0).lh(13.5))
+                .color(INK.into()),
+        )
+}
+
+/// A refusal or what the mode expects, at the right end where the hint sits. Keys draw as caps.
 fn note(note: &Option<FieldNote>) -> Option<El> {
     note.as_ref().map(|note| {
-        rune::text(note.words.clone())
+        let ink = if note.warn { ORANGE } else { INK_3 };
+        row()
             .key("note")
-            .font(TextStyle::new(13.0, 400.0))
-            .color(if note.warn { ORANGE } else { INK_3 }.into())
+            .gap(12.0)
+            .center_y()
+            .label(note.words.clone())
+            .children(keycap::parts(&note.words).into_iter().map(|part| {
+                match part {
+                    Part::Words(words) => rune::text(words.to_owned())
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(ink.into())
+                        .truncate(),
+                    Part::Key(key, does) => keycap::hint(key, does),
+                }
+            }))
     })
 }
 

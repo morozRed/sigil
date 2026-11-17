@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use rune::{Color, El, Latest, ScrollSpec, TextStyle, col, row, text};
+use rune::{Color, El, Latest, ScrollSpec, TextStyle, Tx, col, row, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_2, INK_3, ORANGE, SEG};
 use sigil_core::Paths;
 use sigil_hooks::edit::{self, Field};
@@ -18,6 +18,7 @@ use sigil_hooks::{Action, Hooks, LoadError, RunLog};
 
 use super::TabsState;
 use super::hook_rows::{Item, RowKind};
+use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
 use crate::summary::{Line, templates};
 
@@ -262,7 +263,7 @@ fn list(state: &TabsState, items: &[Item]) -> El {
     let height: f32 = items.iter().map(|item| item.height()).sum();
     let line = |item: &Item| {
         let picked = hooks.picked.as_deref() == Some(item.id.as_str());
-        match (&item.kind, item.hook) {
+        let line = match (&item.kind, item.hook) {
             (RowKind::Hook, Some(at)) => hook_line(&hooks.rows[at], picked),
             (RowKind::Field(field), Some(at)) => {
                 let value = hooks.rows[at]
@@ -276,7 +277,8 @@ fn list(state: &TabsState, items: &[Item]) -> El {
                 small_line(&item.id, "Set up morning brief", "", picked, false)
             }
             _ => small_line(&item.id, "New hook…", "", picked, false),
-        }
+        };
+        clickable(line, item.id.clone())
     };
     let (own, actions): (Vec<&Item>, Vec<&Item>) =
         items.iter().partition(|item| item.hook.is_some());
@@ -290,6 +292,19 @@ fn list(state: &TabsState, items: &[Item]) -> El {
         })
         .child(col().key("rows").children(own.into_iter().map(line)))
         .child(col().key("actions").children(actions.into_iter().map(line)))
+}
+
+/// A click picks the row and acts on it, then hands focus back to the field.
+pub fn clickable(line: El, id: String) -> El {
+    line.role("button")
+        .focusable(false)
+        .hover(Color::WHITE.alpha(0.035))
+        .cursor(rune::Cursor::Pointer)
+        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            let effects = s.panel.press_hook_item(&id);
+            s.run(effects, tx);
+            tx.focus("field", false);
+        })
 }
 
 fn fill(picked: bool) -> Color {

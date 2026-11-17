@@ -141,6 +141,11 @@ impl Panel {
     /// A hidden panel is summoned. A shown panel that holds keys is hidden, and one that does
     /// not takes them back, so a hotkey press never hides a panel the user was about to type in.
     pub fn on_hotkey(&mut self) -> Vec<Effect> {
+        // Recording a new hotkey hears the current one as a chord, never as a dismiss.
+        if self.shown && matches!(self.mode, Mode::Recording { .. }) {
+            self.problem = Some("That is the hotkey now · press another or esc".to_owned());
+            return Vec::new();
+        }
         match (self.shown, self.keys) {
             (false, _) => {
                 self.shown = true;

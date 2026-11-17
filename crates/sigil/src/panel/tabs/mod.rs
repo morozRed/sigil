@@ -234,9 +234,8 @@ impl TabsState {
         if self.tab == Tab::Hooks {
             self.hooks.request();
         }
-        if self.tab == Tab::Settings {
-            self.settings.request();
-        }
+        // The Agents tab says whether tracking is on, so the files are read on every summon.
+        self.settings.request();
     }
 
     pub fn request_summary(&self) {
@@ -273,8 +272,11 @@ impl TabsState {
         match self.tab {
             Tab::Today => !self.today_summary.lines.is_empty(),
             Tab::Brief => !self.brief.summary().is_empty(),
-            Tab::Agents => self.agents.loaded,
-            Tab::Hooks => self.hooks.loaded,
+            // An empty Summary would only say there is nothing, where the list offers actions.
+            Tab::Agents => self.agents.loaded && !self.agents.rows.is_empty(),
+            Tab::Hooks => {
+                self.hooks.loaded && self.hooks.rows.iter().any(|row| row.time.contains(':'))
+            }
             // Only a list, so Summary has nothing to show.
             Tab::Settings => false,
         }
@@ -447,6 +449,7 @@ impl TabsState {
         if landed {
             self.hooks.settle();
             if self.tab == Tab::Hooks {
+                self.hooks.pick_first();
                 self.picked = self.hooks.picked_path();
             }
             self.drop_gone_pick();

@@ -191,8 +191,9 @@ fn enter_on_a_number_starts_editing_with_the_value_selected() {
     assert_eq!(p.active_edit().text, "10");
     assert_eq!(
         p.field_note().map(|n| n.words),
-        Some("↵ set Summary refresh · esc cancel".to_owned())
+        Some("↵ set · esc cancel".to_owned())
     );
+    assert_eq!(p.editing_label().as_deref(), Some("Summary refresh"));
 }
 
 #[test]
@@ -322,9 +323,15 @@ fn a_long_reason_is_truncated() {
 fn naming_an_agent_for_the_brief_asks_twice() {
     let (mut p, now) = settings(CODEX);
     open(&mut p, "setting-brief.agent");
-    type_value(&mut p, now, "codex");
-    let first = p.on_input_submit(now);
-    assert!(first.is_empty(), "the first Enter only asks: {first:?}");
+    assert!(matches!(p.mode, Mode::Choosing { at: 0, .. }));
+    let rows = p.settings_rows();
+    assert_eq!(
+        rows.iter().map(|row| row.left.as_str()).collect::<Vec<_>>(),
+        ["Brief agent", "codex"],
+        "the agents to pick from, under what the setting does"
+    );
+    let first = enter(&mut p);
+    assert!(first.is_empty(), "picking only asks: {first:?}");
     assert_eq!(
         p.field_note().map(|n| n.words),
         Some("Sends your notes to codex's provider · ↵ confirm · esc cancel".to_owned())
@@ -337,28 +344,58 @@ fn naming_an_agent_for_the_brief_asks_twice() {
 fn typing_after_the_question_withdraws_it() {
     let (mut p, now) = settings(CODEX);
     open(&mut p, "setting-summary.agent");
-    type_value(&mut p, now, "codex");
-    p.on_input_submit(now);
+    enter(&mut p);
+    assert!(matches!(p.mode, Mode::Confirming { .. }));
     type_value(&mut p, now, "x");
-    assert!(matches!(p.mode, Mode::Editing { .. }));
-    assert!(p.on_input_submit(now).is_empty(), "it asks again");
+    assert!(
+        matches!(p.mode, Mode::Choosing { .. }),
+        "back to the choices"
+    );
+    assert!(enter(&mut p).is_empty(), "it asks again");
+    assert!(matches!(p.mode, Mode::Confirming { .. }));
+}
+
+#[test]
+fn with_no_agent_configured_the_only_choice_adds_one() {
+    let (mut p, _) = settings("");
+    open(&mut p, "setting-summary.agent");
+    assert_eq!(p.agent_choices(Setting::SummaryAgent), [Choice::AddAgent]);
+    enter(&mut p);
+    assert!(matches!(
+        p.mode,
+        Mode::Editing {
+            target: Target::AddAgent,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_click_on_a_choice_picks_it() {
+    let (mut p, _) = settings(CODEX);
+    open(&mut p, "setting-brief.agent");
+    assert!(p.press_settings_row("choice-0").is_empty());
     assert!(matches!(p.mode, Mode::Confirming { .. }));
 }
 
 #[test]
 fn unsetting_an_agent_needs_no_confirmation() {
-    let (mut p, now) = settings("brief:\n  agent: claude\n");
+    let (mut p, _) = settings(&format!("{CODEX}brief:\n  agent: codex\n"));
     open(&mut p, "setting-brief.agent");
-    p.value.clear();
-    assert_eq!(p.on_input_submit(now), vec![set(Setting::BriefAgent, None)]);
+    assert_eq!(
+        p.agent_choices(Setting::BriefAgent).last(),
+        Some(&Choice::Off)
+    );
+    p.on_field_key(&press(Key::Down));
+    assert_eq!(enter(&mut p), vec![set(Setting::BriefAgent, None)]);
 }
 
 #[test]
 fn escape_cancels_the_question_and_keeps_the_panel() {
     let (mut p, now) = settings(CODEX);
     open(&mut p, "setting-brief.agent");
-    type_value(&mut p, now, "codex");
-    p.on_input_submit(now);
+    enter(&mut p);
+    let _ = now;
     assert!(p.on_escape().is_empty());
     assert_eq!(p.mode, Mode::Capture);
     assert!(p.shown);
@@ -371,8 +408,9 @@ fn a_chord_setting_records_the_next_chord() {
     assert!(matches!(p.mode, Mode::Recording { saving: false, .. }));
     assert_eq!(
         p.field_note().map(|n| n.words),
-        Some("Press the new shortcut · esc cancel".to_owned())
+        Some("esc cancel".to_owned())
     );
+    assert_eq!(p.placeholder(), "Press the new shortcut");
     let chord = KeyEvent {
         key: Key::Command('k'),
         mods: Mods {
@@ -722,4 +760,21 @@ fn a_click_on_a_section_label_does_nothing() {
     assert!(p.press_settings_row("label-general").is_empty());
     assert_eq!(p.mode, Mode::Capture);
     assert_eq!(p.tabs.settings.picked.as_deref(), Some("setting-hotkey"));
+}
+
+#[test]
+fn the_hotkey_while_recording_is_heard_as_a_chord_not_a_dismiss() {
+    let (mut p, _) = settings("");
+    p.shown = true;
+    p.keys = true;
+    open(&mut p, "setting-hotkey");
+    assert!(p.on_hotkey().is_empty(), "the panel stays");
+    assert!(p.shown);
+    assert!(matches!(p.mode, Mode::Recording { .. }));
+    assert!(
+        p.field_note()
+            .unwrap()
+            .words
+            .starts_with("That is the hotkey now")
+    );
 }

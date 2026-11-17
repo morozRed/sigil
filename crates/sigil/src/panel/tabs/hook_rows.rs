@@ -150,6 +150,25 @@ impl HookList {
         true
     }
 
+    /// A click on a hook's row: open its fields, or close them when they show.
+    pub fn toggle_expand(&mut self) -> bool {
+        let Some(at) = self.picked_item().and_then(|item| item.hook) else {
+            return false;
+        };
+        if self.expanded.as_deref() == Some(self.rows[at].key.as_str()) {
+            self.collapse()
+        } else {
+            self.expand()
+        }
+    }
+
+    /// Picks the first row when nothing is picked, so the highlight shows where Enter lands.
+    pub fn pick_first(&mut self) {
+        if self.picked_item().is_none() {
+            self.picked = self.items().first().map(|item| item.id.clone());
+        }
+    }
+
     /// Forgets the pick and the expansion, as leaving the tab does.
     pub fn reset_view(&mut self) {
         self.picked = None;

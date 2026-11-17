@@ -12,8 +12,20 @@ pub fn on_submit(s: &mut Host, tx: &mut Tx) {
     s.run(effects, tx);
 }
 
+/// A key during the close ends it at once, so the panel stops holding the keyboard.
+fn cut_close(s: &mut Host) -> bool {
+    if s.panel.shown || !s.panel.opening.closing() {
+        return false;
+    }
+    s.hide_now();
+    true
+}
+
 /// The field hears every key before its editor does.
 pub fn on_field_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if cut_close(s) {
+        return true;
+    }
     if matches!(event.key, Key::Text(_)) {
         s.perf.key(tx.input_time());
     }
@@ -24,6 +36,9 @@ pub fn on_field_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The window hears a key first when nothing has focus, and again after the field passed it on.
 pub fn on_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if cut_close(s) {
+        return true;
+    }
     if tx.focused().is_none() {
         let now = s.now(tx);
         opening::on_key(&mut s.panel.opening, now);

@@ -72,6 +72,12 @@ pub enum Mode {
         turn: HookTurn,
         agent: String,
     },
+    /// An agent setting: the list below the field holds the agents to pick from, and `at` is
+    /// the one Enter picks.
+    Choosing {
+        setting: Setting,
+        at: usize,
+    },
     /// The next chord pressed becomes the value.
     Recording {
         setting: Setting,
@@ -98,6 +104,23 @@ fn field_hint(field: Field) -> Option<&'static str> {
         Field::Missed => Some("skip or 12h"),
         _ => None,
     }
+}
+
+/// One line of an agent setting's list of choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Agent {
+        id: String,
+        command: String,
+    },
+    /// Unset the agent, which turns the feature off.
+    Off,
+    /// No agent is configured, so the way on is to add one.
+    AddAgent,
+}
+
+pub fn choice_id(at: usize) -> String {
+    format!("choice-{at}")
 }
 
 /// The words at the field row's right end that a mode or a refusal takes over from the hint.
@@ -147,11 +170,74 @@ impl Panel {
                 target: Target::HookField { field, .. },
                 ..
             } => field_hint(field).unwrap_or(PLACEHOLDER),
+            Mode::Editing {
+                target: Target::Setting(setting),
+                ..
+            } => match setting.kind() {
+                SettingKind::Path => "~/Documents/Sigil",
+                SettingKind::Minutes => "Minutes",
+                SettingKind::Seconds => "Seconds",
+                SettingKind::Hours => "Hours",
+                _ => PLACEHOLDER,
+            },
+            Mode::Choosing { .. } => "Pick one below with ↑ ↓ or a click",
+            Mode::Recording { .. } => "Press the new shortcut",
             _ => PLACEHOLDER,
         }
     }
 
+    /// What the field edits, shown as a chip in front of it while a mode holds the field.
+    pub fn editing_label(&self) -> Option<String> {
+        let label = match &self.mode {
+            Mode::Capture | Mode::HookConfirm { .. } => return None,
+            Mode::Editing { target, .. } => match target {
+                Target::Setting(setting) => setting.title().to_owned(),
+                Target::AddAgent => "New agent".to_owned(),
+                Target::AddTag => "New tag rule".to_owned(),
+                Target::HookField { field, .. } => field.title().to_owned(),
+                Target::NewHook => "New hook".to_owned(),
+            },
+            Mode::Confirming { setting, .. }
+            | Mode::Choosing { setting, .. }
+            | Mode::Recording { setting, .. } => setting.title().to_owned(),
+        };
+        Some(label)
+    }
+
+    /// The agents an agent setting can name, then "None" when it names one now. With no agent
+    /// configured, the only choice is to add one.
+    pub fn agent_choices(&self, setting: Setting) -> Vec<Choice> {
+        let mut choices: Vec<Choice> = self
+            .config
+            .current
+            .agents
+            .iter()
+            .map(|agent| Choice::Agent {
+                id: agent.id.to_string(),
+                command: agent.command.display().to_string(),
+            })
+            .collect();
+        if choices.is_empty() {
+            choices.push(Choice::AddAgent);
+        }
+        if !setting.get(&self.config.current).is_empty() {
+            choices.push(Choice::Off);
+        }
+        choices
+    }
+
+    /// The row the Settings list highlights: the choice while choosing, else the pick.
+    pub fn settings_highlight(&self) -> Option<String> {
+        match self.mode {
+            Mode::Choosing { at, .. } => Some(choice_id(at)),
+            _ => self.tabs.settings.picked.clone(),
+        }
+    }
+
     pub fn settings_rows(&self) -> Vec<Row> {
+        if let Mode::Choosing { setting, .. } = self.mode {
+            return settings::choice_rows(setting, &self.agent_choices(setting));
+        }
         let restart: Vec<&str> = self.config.restart_needed.to_vec();
         settings::rows(
             &self.config.current,
@@ -172,23 +258,30 @@ impl Panel {
         }
         match &self.mode {
             Mode::Capture => None,
-            Mode::Editing { target, .. } => Some(note(match target {
-                Target::Setting(setting) => format!("↵ set {} · esc cancel", setting.title()),
-                Target::AddAgent => "↵ add agent · esc cancel".to_owned(),
-                Target::AddTag => "↵ add rule · esc cancel".to_owned(),
-                Target::HookField { field, .. } => match field_hint(*field) {
-                    Some(hint) => format!("↵ set {} · {hint} · esc cancel", field.title()),
-                    None => format!("↵ set {} · esc cancel", field.title()),
-                },
-                Target::NewHook => "↵ create hook · esc cancel".to_owned(),
-            })),
+            Mode::Editing {
+                target: Target::HookField { field, .. },
+                ..
+            } if field_hint(*field).is_some() => Some(note(format!(
+                "{} · ↵ set · esc cancel",
+                field_hint(*field).unwrap_or_default()
+            ))),
+            Mode::Editing { target, .. } => Some(note(
+                match target {
+                    Target::Setting(_) | Target::HookField { .. } => "↵ set · esc cancel",
+                    Target::AddAgent => "↵ add · esc cancel",
+                    Target::AddTag => "↵ add · esc cancel",
+                    Target::NewHook => "↵ create · esc cancel",
+                }
+                .to_owned(),
+            )),
+            Mode::Choosing { .. } => Some(note("↵ pick · esc cancel".to_owned())),
             Mode::HookConfirm { agent, .. } => Some(note(format!(
                 "Sends your notes to {agent}'s provider · space or ↵ confirm · esc cancel"
             ))),
             Mode::Confirming { value, .. } => Some(note(format!(
                 "Sends your notes to {value}'s provider · ↵ confirm · esc cancel"
             ))),
-            Mode::Recording { .. } => Some(note("Press the new shortcut · esc cancel".to_owned())),
+            Mode::Recording { .. } => Some(note("esc cancel".to_owned())),
         }
     }
 
@@ -214,11 +307,16 @@ impl Panel {
         match self.mode.clone() {
             Mode::Capture => self.on_text_changed(now),
             // A chord arrives as keys the mode swallowed, so any text here is stray.
-            Mode::Recording { .. } => {
+            Mode::Recording { .. } | Mode::Choosing { .. } => {
                 self.value.clear();
                 Vec::new()
             }
             // Typing again withdraws a confirmation, which was for the old value.
+            Mode::Confirming { setting, .. } if setting.kind() == SettingKind::Agent => {
+                self.value.clear();
+                self.mode = Mode::Choosing { setting, at: 0 };
+                Vec::new()
+            }
             Mode::Confirming { setting, .. } => {
                 self.mode = Mode::Editing {
                     target: Target::Setting(setting),
@@ -239,7 +337,7 @@ impl Panel {
     pub fn on_input_submit(&mut self, now: Instant) -> Vec<Effect> {
         match self.mode.clone() {
             Mode::Capture => self.on_submit(now),
-            Mode::Recording { .. } => Vec::new(),
+            Mode::Recording { .. } | Mode::Choosing { .. } => Vec::new(),
             mode if mode.saving() => Vec::new(),
             Mode::HookConfirm { turn, .. } => self.confirm_hook(turn),
             Mode::Editing { target, .. } => self.submit_value(target),
@@ -324,6 +422,62 @@ impl Panel {
             Mode::Editing { .. } | Mode::Confirming { .. } => None,
             Mode::HookConfirm { .. } => self.hook_confirm_key(event),
             Mode::Recording { .. } => Some(self.record(event)),
+            Mode::Choosing { setting, at } => self.choosing_key(event, setting, at),
+        }
+    }
+
+    /// Up and Down move through the choices and Enter takes one. Typing does nothing, and any
+    /// other key, such as ⌘1, is left to the tabs.
+    fn choosing_key(
+        &mut self,
+        event: &KeyEvent,
+        setting: Setting,
+        at: usize,
+    ) -> Option<Vec<Effect>> {
+        let mods = event.mods;
+        let bare = !(mods.shift || mods.cmd || mods.alt || mods.ctrl);
+        let count = self.agent_choices(setting).len();
+        match &event.key {
+            Key::Up | Key::Down if bare => {
+                let next = if matches!(event.key, Key::Up) {
+                    (at + count - 1) % count
+                } else {
+                    (at + 1) % count
+                };
+                self.mode = Mode::Choosing { setting, at: next };
+                Some(vec![Effect::RevealRow(choice_id(next))])
+            }
+            Key::Enter if bare => Some(self.choose(setting, at)),
+            Key::Text(_) if !mods.cmd => Some(Vec::new()),
+            _ => None,
+        }
+    }
+
+    fn choose(&mut self, setting: Setting, at: usize) -> Vec<Effect> {
+        let Some(choice) = self.agent_choices(setting).into_iter().nth(at) else {
+            return Vec::new();
+        };
+        match choice {
+            Choice::Agent { id, .. } => {
+                // Naming an agent sends it notes, so it waits for a second Enter.
+                self.mode = Mode::Confirming {
+                    setting,
+                    value: id,
+                    saving: false,
+                };
+                Vec::new()
+            }
+            Choice::Off => self.start_saving(
+                Target::Setting(setting),
+                Ok(ConfigEdit::Set {
+                    setting,
+                    value: None,
+                }),
+            ),
+            Choice::AddAgent => {
+                self.start_editing(Target::AddAgent, String::new());
+                Vec::new()
+            }
         }
     }
 
@@ -355,6 +509,13 @@ impl Panel {
 
     /// A click on a Settings row picks it and does what Enter would.
     pub fn press_settings_row(&mut self, id: &str) -> Vec<Effect> {
+        if let Mode::Choosing { setting, .. } = self.mode {
+            let rows = self.settings_rows();
+            return match rows.iter().find(|row| row.id == id).map(|row| &row.kind) {
+                Some(RowKind::Choice(at)) => self.choose(setting, *at),
+                _ => Vec::new(),
+            };
+        }
         if self.mode != Mode::Capture {
             self.cancel_edit();
         }
@@ -399,7 +560,9 @@ impl Panel {
 
     fn enter_row(&mut self, kind: RowKind) -> Vec<Effect> {
         match kind {
-            RowKind::Label | RowKind::RestartNeeded | RowKind::Tag(_) => Vec::new(),
+            RowKind::Label | RowKind::RestartNeeded | RowKind::Tag(_) | RowKind::Choice(_) => {
+                Vec::new()
+            }
             RowKind::ConfigError | RowKind::OpenConfig => vec![Effect::OpenConfig],
             RowKind::Setting(setting) => match setting.kind() {
                 SettingKind::Bool => {
@@ -414,6 +577,18 @@ impl Panel {
                         setting,
                         saving: false,
                     };
+                    Vec::new()
+                }
+                SettingKind::Agent => {
+                    let current = setting.get(&self.config.current);
+                    let at = self
+                        .agent_choices(setting)
+                        .iter()
+                        .position(
+                            |choice| matches!(choice, Choice::Agent { id, .. } if *id == current),
+                        )
+                        .unwrap_or(0);
+                    self.mode = Mode::Choosing { setting, at };
                     Vec::new()
                 }
                 _ => {
@@ -516,6 +691,9 @@ impl Panel {
                 target,
                 saving: false,
             },
+            Mode::Confirming { setting, .. } if setting.kind() == SettingKind::Agent => {
+                Mode::Choosing { setting, at: 0 }
+            }
             Mode::Confirming { setting, .. } => Mode::Editing {
                 target: Target::Setting(setting),
                 saving: false,
@@ -524,7 +702,7 @@ impl Panel {
                 setting,
                 saving: false,
             },
-            other @ (Mode::Capture | Mode::HookConfirm { .. }) => other,
+            other @ (Mode::Capture | Mode::HookConfirm { .. } | Mode::Choosing { .. }) => other,
         };
     }
 

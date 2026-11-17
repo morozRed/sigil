@@ -89,16 +89,21 @@ body {
 /* Settings is a gear at the row's right end. Picked, it sits on the segment fill. */
 .tab.gear { display: inline-flex; align-items: center; }
 .tab.gear[aria-selected="true"] { background: var(--seg); }
-.seg { display: flex; background: var(--seg); border-radius: 8px; padding: 3px; }
+.seg { display: flex; gap: 2px; background: #161616; border: 1px solid #2a2a2a; border-radius: 9px; padding: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.5); }   /* a recessed tray, the picked view a raised key */
 .seg button {
   font: 500 13.5px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
   padding: 7px 12px; border-radius: 6px; cursor: pointer;
 }
-.seg button[aria-pressed="true"] { background: var(--seg-on); color: var(--ink); }
+.seg button[aria-pressed="true"] { color: var(--ink); background: linear-gradient(#313131, #252525);
+  box-shadow: inset 0 0 0 1px #3c3c3c, inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55); }
+.tab.gear[aria-selected="true"] { background: linear-gradient(#313131, #252525);
+  box-shadow: inset 0 0 0 1px #3c3c3c, inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55); }
 
 .r-body { padding: 18px 20px 26px; min-height: 120px; }
 .label { font-size: 13.5px; color: var(--ink-2); margin: 0 0 12px; }
-.summary { margin: 0; font-size: 27px; line-height: 39px; font-weight: 500; letter-spacing: -.028em; color: var(--ink-2); }
+/* Every tab's Summary reads in the capture field's size. An empty one is a dim line, as the lists say it. */
+.summary { margin: 0; font-size: 17px; line-height: 27px; font-weight: 450; letter-spacing: -.01em; color: var(--ink-2); }
 .summary .hi { color: var(--ink); }
 .summary .warn { color: var(--orange); }
 .list { margin: 0; padding: 0; list-style: none; }
@@ -110,8 +115,20 @@ body {
   height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 0 20px; border-top: 1px solid var(--hair); font-size: 12.5px; color: var(--ink-3); white-space: nowrap;
 }
-.keys { display: flex; gap: 20px; }
-.keys b { font-weight: 500; color: var(--ink-2); margin-right: 5px; }
+.keys { display: flex; gap: 8px; align-items: center; }
+.keys > span { padding: 2px 4px; border-radius: 8px; cursor: pointer; }
+.keys > span:hover { background: rgba(255,255,255,.04); }
+/* A key is a raised cap (ui/keycap.rs): lit top edge, darker base, soft drop shadow. */
+.cap, .keys b {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px;
+  margin-right: 7px; border-radius: 6px; font: 500 12px/1 inherit; font-family: inherit; color: var(--ink-2);
+  background: linear-gradient(#313131, #252525); border: 1px solid #3c3c3c;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55);
+}
+/* What a mode edits, in front of the field, so it no longer reads as the capture field. */
+.chip { flex: none; height: 26px; padding: 0 9px; margin-right: 10px; display: inline-flex; align-items: center;
+  border-radius: 7px; background: var(--seg-on); border: 1px solid rgba(255,106,31,.45); font-size: 13.5px; font-weight: 500; color: var(--ink); }
+.chip[hidden] { display: none; }
 
 /* ---------- Settings and Hooks rows ----------
    Rows reach 8 pt past the text so the pick's fill does not eat the 20 pt inset.
@@ -126,10 +143,16 @@ body {
 }
 .srow .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow .r { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.srow, .hrow { cursor: pointer; }
+.srow:hover, .hrow:hover { background: rgba(255,255,255,.035); }
 .srow.pick, .hrow.pick { background: var(--seg); }
+.srow .chev { flex: none; color: var(--ink-3); }      /* opens an editor or a choice */
+.srow.pick .r, .srow.pick .chev { color: var(--ink-2); }
 .srow.warn .l { color: var(--orange); }
 .slabel { height: 34px; padding: 0 8px; display: flex; align-items: flex-end; }
 .slabel span { margin-bottom: 6px; font-size: 13.5px; line-height: 16px; color: var(--ink-2); }
+.slabel { justify-content: space-between; gap: 12px; }
+.slabel .about { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hrow { display: grid; grid-template-columns: 56px 1fr; gap: 12px; height: 52px; padding: 7px 8px; border-radius: 7px; }
 .hrow time { font-size: 14.5px; line-height: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .hrow .ti { font-size: 14.5px; line-height: 20px; color: var(--ink); }
@@ -210,6 +233,7 @@ body {
   <div id="shell">
     <div class="content" id="content">
       <div class="r-input">
+        <span class="chip" id="chip" hidden></span>
         <input id="input" autocomplete="off" spellcheck="false" aria-label="Note" placeholder="What just happened?">
         <span class="hint" id="hint">↵ save</span>
       </div>
@@ -308,24 +332,33 @@ const track = { claude: 'Installed', codex: 'Not installed' };
 const fmt = ([, , raw, kind, , unit]) => kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : raw + (unit ? ' ' + unit : '');
 const cfgRow = key => cfg.find(c => c[0] === key);
 
+const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab" };
 function settingsItems() {
   const it = [];
+  if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
+    const c = st.target.cfg;
+    it.push({ label: c[1], about: purpose[c[0]] });
+    agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.id, right: a.cmd, choice: a.id }));
+    if (!agentRows.length) it.push({ id: 'choice-add', left: 'Add an agent…', right: 'no ACP agent is set up yet', choice: '+' });
+    if (c[2]) it.push({ id: 'choice-off', left: 'None', right: 'turns it off', choice: '' });
+    return it;
+  }
   if (st.notices) {
     it.push({ id: 'notice-error', left: 'config.yaml has an error: line 9: mapping values are not allowed here', warn: true });
     it.push({ id: 'notice-restart', left: 'Restart Sigil to apply: notes_dir', warn: true, nopick: true });
   }
   it.push({ label: 'General' });
-  cfg.forEach(c => it.push({ id: 'setting-' + c[0], left: c[1], right: fmt(c), cfg: c }));
-  it.push({ label: 'Agents' });
+  cfg.forEach(c => it.push({ id: 'setting-' + c[0], left: c[1], right: fmt(c), cfg: c, opens: c[3] !== 'bool' }));
+  it.push({ label: 'Agents', about: 'ACP agents that write the Brief and the Summary' });
   agentRows.forEach(a => it.push({ id: 'agent-' + a.id, left: a.id, right: `${a.cmd} · ${a.policy}`, agent: a }));
-  it.push({ id: 'add-agent', left: 'Add agent…' });
-  it.push({ label: 'Tracking' });
+  it.push({ id: 'add-agent', left: 'Add agent…', opens: true });
+  it.push({ label: 'Tracking', about: 'Lists Claude Code and Codex sessions on the Agents tab' });
   it.push({ id: 'track-claude-code', left: 'Claude Code', right: track.claude, tool: 'claude' });
   it.push({ id: 'track-codex', left: 'Codex', right: track.codex + (track.codex === 'Installed' ? '' : ' · enable hooks in config.toml'), tool: 'codex' });
-  it.push({ label: 'Tags' });
+  it.push({ label: 'Tags', about: 'Words that tag a note as you type' });
   tagRows.forEach(([t, w]) => it.push({ id: 'tag-' + t, left: '#' + t, right: w }));
-  it.push({ id: 'add-tag', left: 'Add tag rule…' });
-  it.push({ id: 'open-config', left: 'Open config.yaml' });
+  it.push({ id: 'add-tag', left: 'Add tag rule…', opens: true });
+  it.push({ id: 'open-config', left: 'Open config.yaml', opens: true });
   return it;
 }
 
@@ -355,13 +388,13 @@ const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks'
 const pickable = it => !it.label && !it.nopick;
 
 function rowHTML(it) {
-  if (it.label) return `<div class="slabel"><span>${it.label}</span></div>`;
+  if (it.label) return `<div class="slabel"><span>${it.label}</span>${it.about ? `<span class="about">${it.about}</span>` : ''}</div>`;
   const pick = it.id === st.pick ? ' pick' : '';
   if (it.hook) {
     const h = it.hook;
     return `<div class="hrow${pick}${h.on ? '' : ' off'}" data-id="${it.id}"><time>${h.on ? h.time : 'Off'}</time><span><span class="ti">${h.title}</span>${h.on && h.day ? `<span class="day">${h.day}</span>` : ''}<span class="res">${h.res}</span></span></div>`;
   }
-  return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r">${it.right}</span>` : ''}</div>`;
+  return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r">${it.right}</span>` : ''}${it.opens ? '<span class="chev">›</span>' : ''}</div>`;
 }
 
 function renderBody() {
@@ -405,9 +438,10 @@ function foot() {
 function modeNote() {
   const t = st.target;
   if (st.problem) return { words: st.problem, warn: true };
-  if (st.mode === 'edit') return { words: `↵ set ${t.title} · esc cancel` };
+  if (st.mode === 'edit') return { words: '↵ set · esc cancel' };
+  if (st.mode === 'choose') return { words: '↵ pick · esc cancel' };
   if (st.mode === 'confirm') return { words: `Sends your notes to ${input.value.trim()}'s provider · ↵ confirm · esc cancel` };
-  if (st.mode === 'record') return { words: 'Press the new shortcut · esc cancel' };
+  if (st.mode === 'record') return { words: 'esc cancel' };
   if (st.saved) return { words: 'Saved' };
   return null;
 }
@@ -435,17 +469,27 @@ function enterMode(mode, target, seed) {
   st.mode = mode; st.target = target; st.problem = '';
   input.value = seed || '';
   input.placeholder = target && target.placeholder || 'What just happened?';
+  $('#chip').textContent = target && target.title || ''; $('#chip').hidden = !(target && target.title);
   if (seed) input.select();
   updateStrip();
 }
 function leaveMode() {
   if (!st.mode) return;
+  if (st.mode === 'choose') { st.pick = st.target.back; st.mode = null; renderBody(); }
   st.mode = null; st.target = null; st.problem = '';
   input.value = draft; input.placeholder = 'What just happened?';
+  $('#chip').hidden = true;
   updateStrip();
 }
 function commitValue() {
   const t = st.target, v = input.value.trim();
+  if (st.mode === 'choose') {                    // a picked agent asks before notes go to its provider
+    const it = settingsItems().find(i => i.id === st.pick);
+    if (!it) return;
+    if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'New agent', placeholder: 'id command [args…]', add: 'agent' }); }
+    if (!it.choice) { t.cfg[2] = ''; leaveMode(); saved(); return renderBody(); }
+    input.value = it.choice; st.mode = 'confirm'; return updateStrip();
+  }
   if (t.kind === 'num' && !/^\d+$/.test(v)) { st.problem = `${t.key} takes a whole number of ${t.unitName}`; return updateStrip(); }
   if (t.kind === 'agent' && v && st.mode === 'edit') { st.mode = 'confirm'; return updateStrip(); }   // two steps: note text goes to a provider
   if (t.field) { t.row.f[t.field] = v; if (t.field === 'Title') t.row.title = v; }
@@ -465,7 +509,11 @@ function enterRow() {
   if (it.cfg) {
     const c = it.cfg;
     if (c[3] === 'bool') { c[2] = c[2] === 'true' ? 'false' : 'true'; saved(); renderBody(); }
-    else if (c[3] === 'chord') enterMode('record', { title: c[1], cfg: c });
+    else if (c[3] === 'chord') enterMode('record', { title: c[1], cfg: c, placeholder: 'Press the new shortcut' });
+    else if (c[3] === 'agent') {
+      enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
+      st.pick = 'choice-' + Math.max(0, agentRows.findIndex(a => a.id === c[2])); renderBody();
+    }
     else enterMode('edit', { title: c[1], key: c[0], kind: c[3], unitName: c[4], cfg: c }, c[2]);
   } else if (it.agent) { it.agent.policy = it.agent.policy === 'notes only' ? 'notes and cwd' : 'notes only'; saved(); renderBody(); }
   else if (it.id === 'add-agent') enterMode('edit', { title: 'agent', placeholder: 'id command [args…]', add: 'agent' });
@@ -566,7 +614,7 @@ const goTab = t => {
 input.addEventListener('input', () => {
   st.problem = '';
   if (st.mode === 'confirm') st.mode = 'edit';   // typing again withdraws a confirmation
-  if (st.mode === 'record') input.value = '';
+  if (st.mode === 'record' || st.mode === 'choose') input.value = '';
   updateStrip();
 });
 input.addEventListener('keydown', e => {
@@ -584,6 +632,8 @@ input.addEventListener('keydown', e => {
     e.preventDefault();
     const i = order.indexOf(st.tab), d = e.shiftKey ? -1 : 1;
     goTab(order[(i + d + order.length) % order.length]);
+  } else if (st.mode === 'choose' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault(); pickKey(e);
   } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab === 'hooks' && st.view === 'list'))) {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
     else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
@@ -612,7 +662,9 @@ document.addEventListener('keydown', e => {
 document.querySelector('.r-tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; leaveMode(); goTab(b.dataset.tab); input.focus(); });
 $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
 // A click picks the row and does what Enter does, as in the panel.
-body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r || st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
+body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r) return;
+  if (st.mode === 'choose') { st.pick = r.dataset.id; commitValue(); renderBody(); return input.focus(); }
+  if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
 document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
 $('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
 $('#t-slow').addEventListener('change', e => document.documentElement.style.setProperty('--k', e.target.checked ? 7 : 1.4));

@@ -361,10 +361,7 @@ fn enter_on_a_field_starts_editing_with_its_current_value() {
     );
     assert_eq!(p.value.text, "08:30");
     assert_eq!(p.active_edit().text, "08:30");
-    assert_eq!(
-        note(&p).as_deref(),
-        Some("↵ set Time of day · HH:MM · esc cancel")
-    );
+    assert_eq!(note(&p).as_deref(), Some("HH:MM · ↵ set · esc cancel"));
     let _ = fs::remove_dir_all(&paths.home);
 }
 
@@ -501,7 +498,7 @@ fn new_hook_asks_for_a_title_and_creates_it() {
         }
     );
     assert_eq!(p.placeholder(), "Title of the new hook");
-    assert_eq!(note(&p).as_deref(), Some("↵ create hook · esc cancel"));
+    assert_eq!(note(&p).as_deref(), Some("↵ create · esc cancel"));
 
     assert!(
         p.on_input_submit(now).is_empty(),
