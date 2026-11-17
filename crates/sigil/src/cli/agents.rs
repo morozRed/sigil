@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
+use sigil_acp::AgentStatus;
 use sigil_core::config::{AgentProfile, EnvValue, PermissionPolicy, SecretRef};
 use sigil_core::config_edit;
 use sigil_core::{AgentId, Config, Paths};
@@ -124,7 +125,7 @@ impl AgentsCommand {
         match self {
             AgentsCommand::List => Ok(list(&config, &paths)),
             AgentsCommand::Check { id, timeout } => {
-                let launch = sigil_acp::launch(sigil_acp::find(&config, Some(&id))?)?;
+                let launch = sigil_acp::launch(sigil_acp::find(&config, Some(&id))?.profile())?;
                 let timeout = Duration::from_secs(timeout);
                 let checked = sigil_acp::check(&paths, &launch, timeout, sigil_acp::interrupted())?;
                 let name = match (&checked.name, &checked.version) {
@@ -241,14 +242,13 @@ fn is_executable(command: &Path) -> bool {
 }
 
 fn list(config: &Config, paths: &Paths) -> ExitCode {
-    if config.agents.is_empty() {
-        println!(
-            "No agents yet. Add one under agents: in {}.",
-            paths.config_file().display()
-        );
-        return ExitCode::SUCCESS;
-    }
-    for profile in &config.agents {
+    for agent in config.known_agents() {
+        let status = status_words(&sigil_acp::status(paths, config, agent.id()));
+        if agent.is_built_in() {
+            println!("{}  built in  {status}", agent.id());
+            continue;
+        }
+        let profile = agent.profile();
         let mut line = format!("{}  {}", profile.id, profile.command.display());
         for arg in &profile.args {
             line.push(' ');
@@ -265,13 +265,18 @@ fn list(config: &Config, paths: &Paths) -> ExitCode {
         if !secrets.is_empty() {
             line.push_str(&format!("  keychain {}", secrets.join(",")));
         }
-        match sigil_acp::profile::command(profile) {
-            Ok(_) => line.push_str("  ok"),
-            Err(error) => line.push_str(&format!("  not ready: {error}")),
-        }
-        println!("{line}");
+        println!("{line}  {status}");
     }
     ExitCode::SUCCESS
+}
+
+fn status_words(status: &AgentStatus) -> String {
+    match status {
+        AgentStatus::NotFound(reason) => format!("not found: {reason}"),
+        AgentStatus::Untried => "not tried yet".into(),
+        AgentStatus::Worked { at } => format!("worked {at:.0}"),
+        AgentStatus::Failed { at, reason } => format!("failed {at:.0}: {reason}"),
+    }
 }
 
 fn policy_name(policy: PermissionPolicy) -> &'static str {

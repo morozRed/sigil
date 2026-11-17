@@ -66,7 +66,8 @@ pub fn ask_unattended_until(
             "an unattended agent's working folder must be inside notes/".into(),
         ));
     }
-    let mut profile = launch(find(config, Some(agent)).map_err(failed)?).map_err(failed)?;
+    let mut profile =
+        launch(find(config, Some(agent)).map_err(failed)?.profile()).map_err(failed)?;
     profile.policy = PermissionPolicy::NotesOnly;
     let timed_out = AtomicBool::new(false);
     let finished = ask(paths, &profile, request, |_| {}, async {
