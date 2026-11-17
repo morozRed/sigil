@@ -2,9 +2,14 @@
 //! been held long enough to show the tab numbers. Nothing here touches Rune's clock, so the
 //! caller passes the time every transition happens at.
 
+pub mod agent_card;
 pub mod agents;
+pub mod agents_view;
 pub mod brief;
+pub mod hook_rows;
 pub mod hooks;
+pub mod settings;
+pub mod settings_view;
 pub mod today;
 
 use std::path::{Path, PathBuf};
@@ -16,6 +21,7 @@ use crate::summary::today::TodaySummary;
 pub use agents::Agents;
 pub use brief::BriefTab;
 pub use hooks::HookList;
+pub use settings::SettingsTab;
 pub use today::Today;
 
 /// The design's `modsTimer`.
@@ -28,10 +34,17 @@ pub enum Tab {
     Brief,
     Agents,
     Hooks,
+    Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Brief, Tab::Agents, Tab::Hooks];
+    pub const ALL: [Tab; 5] = [
+        Tab::Today,
+        Tab::Brief,
+        Tab::Agents,
+        Tab::Hooks,
+        Tab::Settings,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -39,6 +52,7 @@ impl Tab {
             Tab::Brief => "Brief",
             Tab::Agents => "Agents",
             Tab::Hooks => "Hooks",
+            Tab::Settings => "Settings",
         }
     }
 
@@ -48,6 +62,7 @@ impl Tab {
             Tab::Brief => "tab-brief",
             Tab::Agents => "tab-agents",
             Tab::Hooks => "tab-hooks",
+            Tab::Settings => "tab-settings",
         }
     }
 
@@ -58,6 +73,7 @@ impl Tab {
             Tab::Brief => '2',
             Tab::Agents => '3',
             Tab::Hooks => '4',
+            Tab::Settings => '5',
         }
     }
 
@@ -89,6 +105,7 @@ pub enum Keyed {
     Taken,
     RefreshHooks,
     RefreshSummary,
+    RefreshTracking,
     Picked(String),
     Open(PathBuf),
 }
@@ -96,7 +113,9 @@ pub enum Keyed {
 #[derive(Default)]
 pub struct TabsState {
     pub tab: Tab,
-    pub view: View,
+    /// The view the user picked. `None` shows a tab's Summary once it has one, and its list
+    /// until then.
+    view: Option<View>,
     /// ⌘ has been down alone for `REVEAL_AFTER`, so the tab numbers show.
     pub mods_held: bool,
     /// The picked note, by path, so a refresh that shifts the rows keeps the highlight on it.
@@ -112,6 +131,7 @@ pub struct TabsState {
     brief_pending: bool,
     brief_temporary: bool,
     pub hooks: HookList,
+    pub settings: SettingsTab,
 }
 
 impl TabsState {
@@ -123,6 +143,7 @@ impl TabsState {
         self.brief_pending = self.brief_on_summon;
         self.summary_on_summon = true;
         self.picked = None;
+        self.hooks.reset_view();
         self.hold = None;
         self.mods_held = false;
     }
@@ -133,14 +154,17 @@ impl TabsState {
         let changed = self.tab != tab;
         if changed {
             self.picked = None;
+            self.hooks.reset_view();
         }
         self.tab = tab;
         self.hold = None;
         if changed && tab == Tab::Hooks {
             Keyed::RefreshHooks
+        } else if changed && tab == Tab::Settings {
+            Keyed::RefreshTracking
         } else if changed
             && tab == Tab::Today
-            && self.view == View::Summary
+            && self.view != Some(View::List)
             && self.today_summary.enabled()
         {
             Keyed::RefreshSummary
@@ -151,6 +175,11 @@ impl TabsState {
 
     pub fn enable_brief_on_summon(&mut self, enabled: bool) {
         self.brief_on_summon = enabled;
+    }
+
+    #[cfg(test)]
+    pub fn brief_on_summon(&self) -> bool {
+        self.brief_on_summon
     }
 
     pub fn show_brief(&mut self) {
@@ -192,6 +221,7 @@ impl TabsState {
         self.today_summary.set_waker(waker.clone());
         self.brief.set_waker(waker.clone());
         self.hooks.set_waker(waker.clone());
+        self.settings.set_waker(waker.clone());
         self.agents.set_waker(waker.clone());
         self.today.set_waker(waker);
     }
@@ -206,29 +236,61 @@ impl TabsState {
         if self.tab == Tab::Hooks {
             self.hooks.request();
         }
+        // The Agents tab says whether tracking is on, so the files are read on every summon.
+        self.settings.request();
     }
 
     pub fn request_summary(&self) {
-        if self.tab == Tab::Today && self.view == View::Summary {
+        if self.tab == Tab::Today && self.view != Some(View::List) {
             self.today_summary.request();
         }
     }
 
+    /// A view the user picked, which holds even when the Summary has nothing to show yet.
     pub fn set_view(&mut self, view: View) {
-        if self.view != view {
-            self.view = view;
+        if self.view != Some(view) {
+            self.view = Some(view);
             self.picked = None;
+            self.hooks.reset_view();
         }
     }
 
     pub fn effective_view(&self) -> View {
-        let available = match self.tab {
+        if self.tab == Tab::Settings {
+            return View::List;
+        }
+        if let Some(view) = self.view {
+            return view;
+        }
+        if self.summary_ready() {
+            View::Summary
+        } else {
+            View::List
+        }
+    }
+
+    /// Whether the tab's Summary has something to show.
+    /// The Today Summary is on screen and waiting for the agent's lines.
+    pub fn summing_up(&self) -> bool {
+        self.tab == Tab::Today
+            && self.effective_view() == View::Summary
+            && self.today_summary.enabled()
+            && !self.today_summary.failed
+            && self.today_summary.lines.is_empty()
+    }
+
+    pub fn summary_ready(&self) -> bool {
+        match self.tab {
             Tab::Today => !self.today_summary.lines.is_empty(),
             Tab::Brief => !self.brief.summary().is_empty(),
-            Tab::Agents => self.agents.loaded,
-            Tab::Hooks => self.hooks.loaded,
-        };
-        if available { self.view } else { View::List }
+            // An empty Summary would only say there is nothing, where the list offers actions.
+            Tab::Agents => self.agents.loaded && !self.agents.rows.is_empty(),
+            Tab::Hooks => {
+                self.hooks.loaded && self.hooks.rows.iter().any(|row| row.time.contains(':'))
+            }
+            // Only a list, so Summary has nothing to show.
+            Tab::Settings => false,
+        }
     }
 
     /// `field_empty` is whether nothing but whitespace is typed. Only then do Up, Down and Enter
@@ -244,6 +306,7 @@ impl TabsState {
         let list_keys =
             field_empty && !(shift || cmd || alt || ctrl) && self.effective_view() == View::List;
         match &event.key {
+            Key::Command(',') if cmd => self.select(Tab::Settings),
             Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
                 Some(tab) => self.select(tab),
                 None => Keyed::Ignored,
@@ -273,7 +336,7 @@ impl TabsState {
             Tab::Today => (&self.today.rows[next].path, &self.today.rows[next].key),
             Tab::Agents => (&self.agents.rows[next].path, &self.agents.rows[next].key),
             Tab::Hooks => (&self.hooks.rows[next].path, &self.hooks.rows[next].key),
-            Tab::Brief => unreachable!("the Brief tab has no rows"),
+            Tab::Brief | Tab::Settings => unreachable!("the tab has no path-keyed rows"),
         };
         self.picked = Some(path.clone());
         Keyed::Picked(key.clone())
@@ -325,6 +388,9 @@ impl TabsState {
 
     /// Drops the pick when `path` is the note it opens, a note that turned out to be gone.
     pub fn forget(&mut self, path: &Path) {
+        if self.hooks.picked_path().as_deref() == Some(path) {
+            self.hooks.picked = None;
+        }
         if self.opened().as_deref() == Some(path) || self.picked.as_deref() == Some(path) {
             self.picked = None;
         }
@@ -392,6 +458,11 @@ impl TabsState {
     pub fn take_hooks(&mut self) -> bool {
         let landed = self.hooks.take();
         if landed {
+            self.hooks.settle();
+            if self.tab == Tab::Hooks {
+                self.hooks.pick_first();
+                self.picked = self.hooks.picked_path();
+            }
             self.drop_gone_pick();
         }
         landed
@@ -400,7 +471,8 @@ impl TabsState {
     /// Takes every list that landed. Whether the view changed.
     pub fn take_landed(&mut self) -> bool {
         let (today, agents, hooks) = (self.take_today(), self.take_agents(), self.take_hooks());
-        self.today_summary.take() || today || agents || hooks
+        let settings = self.settings.take();
+        self.today_summary.take() || today || agents || hooks || settings
     }
 }
 

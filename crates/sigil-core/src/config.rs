@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::note::{AgentId, Tag};
 
-pub const DEFAULT_FILE: &str = r#"# Sigil settings. Sigil writes this file once and never overwrites it.
+pub const DEFAULT_FILE: &str = r#"# Sigil settings. When you change a setting in the panel or with `sigil config set`, Sigil
+# edits that one value in place and keeps your comments.
 # Delete a section to get its defaults back.
 
 # The chord that summons the panel.
@@ -17,15 +18,14 @@ hotkey: cmd+shift+space
 # state/ always stays next to this file.
 # notes_dir: ~/Documents/Sigil
 
-# Agents Sigil talks to over ACP. Keep keys in the Keychain, never in this file.
+# Agents Sigil talks to over ACP. `claude` is built in, runs the adapter below and uses your
+# Claude Code login, so it needs no entry. An entry with the same id replaces the built-in.
+# Keep keys in the Keychain, never in this file.
 agents: []
 # agents:
 #   - id: claude
-#     command: /opt/homebrew/bin/claude-code-acp
-#     args: []
-#     env:
-#       PATH: /opt/homebrew/bin:/usr/bin:/bin
-#       ANTHROPIC_API_KEY: { keychain: { service: sigil-notes, account: anthropic } }
+#     command: npx
+#     args: [--yes, "@agentclientprotocol/claude-agent-acp@0.106.0"]
 #     policy: notes_and_cwd   # or notes_only; edits and commands are always refused
 
 # The save hint. The first rule with a word in the line tags the note.

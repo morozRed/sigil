@@ -29,6 +29,7 @@ use crate::Error;
 use crate::policy::{Policy, ReadGauge, Verdict};
 use crate::profile::Launch;
 use crate::session::{Activity, AgentSession, Attached, Outcome, StopReason};
+use crate::status;
 
 /// With `EXIT_GRACE` and `TERM_GRACE`, a stuck agent is gone 2 s after `session/cancel`, as SG-06
 /// requires. The Claude adapter answered a cancel in 44 ms in spike A3.
@@ -148,7 +149,23 @@ pub struct Checked {
 
 /// Spawns the agent, sends `initialize` only, then stops it. It gives up after `timeout`, or
 /// when `stop` resolves, and kills the agent's process group either way.
+/// The outcome is recorded for `status`, unless the caller stopped the check.
 pub fn check(
+    paths: &Paths,
+    launch: &Launch,
+    timeout: Duration,
+    stop: impl Future<Output = ()>,
+) -> Result<Checked, Error> {
+    let result = check_agent(paths, launch, timeout, stop);
+    match &result {
+        Ok(_) => status::record(paths, launch, Ok(())),
+        Err(Error::Agent { reason, .. }) if reason.starts_with("interrupted") => {}
+        Err(error) => status::record(paths, launch, Err(&error.to_string())),
+    }
+    result
+}
+
+fn check_agent(
     paths: &Paths,
     launch: &Launch,
     timeout: Duration,
@@ -201,7 +218,28 @@ pub fn check(
 
 /// Runs one prompt turn and saves its transcript however the turn ends. `stop` resolving
 /// cancels the turn. An error means no session started, so there is nothing to save.
+/// The outcome is recorded for `status`: a turn that ends, or fails, counts; one the caller
+/// cancelled or the model cut short does not say whether the agent works.
 pub fn ask(
+    paths: &Paths,
+    launch: &Launch,
+    ask: Ask,
+    on_event: impl FnMut(Event) + Send + 'static,
+    stop: impl Future<Output = ()>,
+) -> Result<Finished, Error> {
+    let result = ask_agent(paths, launch, ask, on_event, stop);
+    match &result {
+        Err(error) => status::record(paths, launch, Err(&error.to_string())),
+        Ok(finished) => match &finished.session.outcome {
+            Some(Outcome::Stopped(StopReason::EndTurn)) => status::record(paths, launch, Ok(())),
+            Some(Outcome::Failed(reason)) => status::record(paths, launch, Err(reason)),
+            _ => {}
+        },
+    }
+    result
+}
+
+fn ask_agent(
     paths: &Paths,
     launch: &Launch,
     ask: Ask,

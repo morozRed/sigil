@@ -6,6 +6,8 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser};
 use install::Uninstall;
 
+mod track;
+
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)");
 
 #[derive(Parser)]
@@ -40,6 +42,7 @@ commands! {
     Add in add,
     Show in show,
     Hooks in hooks,
+    Config in config,
     Ask in ask, Agents in agents,
     Search in search,
     Index in index,

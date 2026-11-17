@@ -1069,14 +1069,14 @@ Native lanes send their first key 60 ms or more after the chord. Keys in the fir
 
 - [ ] Show the Summary and List control at the right of the tabs row, per the design. It is a segmented control on `SEG` with 3 pt padding and 8 pt corners, buttons in 13.5 pt weight 500, the pressed one on `SEG_ON` in `INK`. Clicking it returns focus to the field. The default view is Summary.
 - [ ] The Summary view draws up to three lines at 27 over 39 pt, weight 500, letter spacing minus 0.028 em, in `INK_2`, with names and states in `INK` and anything waiting on you in `ORANGE`, as the design's `.summary` does.
-- [ ] `summary/templates.rs` writes the Agents and Hooks summaries from data, with no agent call. Agents reads like `codex needs one answer from you.` and `claude-code is running in rune/docs.` Hooks reads like `Morning brief at 8:30.` and `End-of-day changelog at 18:00.` No line states a percent.
+- [ ] `panel/tabs/agent_card.rs` writes the Agents summary from data and `summary/templates.rs` the Hooks summary, with no agent call. Agents lists up to three sessions, waiting first, then running, then finished, and reads like `Fix router race needs you: Bash cargo test · 3m` and `Assess read models finished 5m ago`. It never says "No agents running" while a recent session exists. Hooks reads like `Morning brief at 8:30.` and `End-of-day changelog at 18:00.` No line states a percent.
 - [ ] Brief's Summary shows the brief note's `summary` frontmatter lines from SG-15. A brief without one shows List.
 - [ ] `summary/today.rs` writes Today's summary with a short agent run over today's notes and sessions, through `sigil_acp` with `prompts/today.md`, a 60 s timeout and the unattended policy. It caches the result in `state/summary/today-<date>.yaml`, keyed by a digest of today's note ids and mtimes. A summon with a stale cache shows the cached lines or List and starts one refresh off the UI thread. At most one refresh runs at a time, and at most one every 10 minutes, which is a plan default, not a measured number.
 - [ ] Today's agent summary is off until `summary.agent` in `config.yaml` names a profile. Having a profile for `sigil ask` does not turn it on, because the refresh sends today's note text to that agent's provider. Today falls back to List when `summary.agent` is unset, when no cache exists yet, or when the last run failed. A summon never waits on the agent.
 
 **You see.**
 
-- [ ] Summon. Today reads `The router race is fixed.` and `codex needs one answer from you.`, with `fixed.` in white and the waiting line in orange. ⌘3 reads `codex needs one answer from you.` Clicking List shows the rows from SG-11.
+- [ ] Summon. Today reads `The router race is fixed.` and `codex needs one answer from you.`, with `fixed.` in white and the waiting line in orange. ⌘3 reads `Fix router race needs you: Bash cargo test · 3m`. Clicking List shows the rows from SG-11.
 
 **Verify, unit.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
 
@@ -1232,6 +1232,23 @@ Native lanes send their first key 60 ms or more after the chord. Keys in the fir
 - [ ] Bugbot triage done.
 - [ ] Rebased onto current trunk after the verdict, patch-id unchanged.
 - [ ] The owner squash-merges SG-18 on the root's clean verdict.
+
+## Configure Sigil from the panel and the CLI (SG-19)
+
+**Depends on.** SG-15 and SG-16 (hooks, brief and summary), SG-11 (tabs). The code landed on Linux with no GPU, so every box below is open: no panel-driving test and no visual check has run.
+
+**You see.** A fifth Settings tab (⌘5 or ⌘,) whose rows edit `config.yaml` through the one capture field, Hooks tab actions (Space on/off, ⌘R run, → fields, ⌘E open, New hook…, Set up morning brief), and `sigil config`, `sigil agents add|remove|policy|track` and `sigil hooks enable|disable|new|show|set` for the same edits. `docs/design/summon.html` shows every state.
+
+**Verify, unit and live.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+
+- [ ] On macOS run `cargo test -p sigil --test panel_tree --test panel_settings --test panel_hooks_actions --test panel_hooks --test panel_brief --test panel_summary --test panel_url`. They drive the built binary through Rune and need Metal. Save the transcript as `sg19-panel-tests.txt`.
+- [ ] Native. Start the app with the default chord and confirm the hotkey registers at launch, with no `Conflict` in the log. The launch chord now goes through a runtime `register_shortcut` and no longer through `App::global_shortcut`, so it can be rebound live.
+- [ ] Native. In Settings, record a new Summon hotkey. Pass when the old chord stops summoning, the new one summons, and `config.yaml` holds the new chord with its comments intact.
+- [ ] Native. Record a chord another app already holds. Pass when the field shows the refusal in orange, the old chord keeps working, and `config.yaml` is unchanged.
+- [ ] Headless or native. The capture draft is never touched by a settings edit. Type a draft, press Esc, summon, open Settings, edit a value and press Esc to cancel. Pass when the draft is back, unchanged, in the field on the Today tab, and `state/draft.md` was not rewritten.
+- [ ] Headless. `sigil panel --snap` of the Settings tab, and of each state in the mockup's State menu (picked, editing, recording, confirming, a refused value, the config error and restart notices). Pass when each matches `docs/design/summon.html` in layout, tokens and wording. Save them as `sg19-settings-<state>.png`. Do the same for the Hooks tab with a disabled hook, an expanded hook and the New hook… row.
+- [ ] Perf. Re-measure first frame and Esc latency against the speed targets in `docs/roadmap.md`. A summon now does one extra `stat` to see whether `config.yaml` changed. Pass when first frame stays within 33 ms and Esc to the app stays under 200 ms, and hidden idle stays under 0.1% CPU with at most 1 wakeup per second.
+- [ ] CLI. `sigil agents track install claude-code` against a copy of a real `~/.claude/settings.json`, with `HOME` pointed at the copy. Pass when only Sigil's hook entries are added, every other key and its order survives, a `.sigil-backup` is left, and `track remove` restores the original bytes.
 
 ## Close the program
 

@@ -9,6 +9,7 @@ use sigil_core::frontmatter::{self, Parsed};
 use sigil_core::writer::{Mode, create_dirs_synced, write_atomic};
 use sigil_core::{AgentTool, Note, NoteId, NoteKind, Paths, Source, Store};
 
+use crate::detail::Excerpt;
 use crate::live::LiveSession;
 use crate::transcript::Tail;
 
@@ -79,8 +80,13 @@ pub fn upsert(
     };
     let ended = live.state.is_done().then(|| live.since.to_string());
     let update = |path: &Path, base: &str| -> Result<String, String> {
-        let mut text = set_ended(base, ended.as_deref())
+        let mut text = set_managed(base, Managed::Ended, ended.as_deref())
             .ok_or_else(|| format!("{} has no frontmatter Sigil can edit", path.display()))?;
+        // A title never breaks the update: when it cannot be applied safely, the note keeps
+        // its header and the state and last message still land.
+        if let Some(retitled) = retitle(&text, live) {
+            text = retitled;
+        }
         if let Some(block) = tail
             .as_ref()
             .and_then(|tail| block(live.tool, transcript, tail))
@@ -183,20 +189,32 @@ fn read_owned(
     )
 }
 
-fn fresh(live: &LiveSession, id: NoteId, transcript: Option<&Path>) -> String {
+/// The first line of the note, the one the index and the Today tab show as its title.
+fn header(live: &LiveSession, title: Option<&str>) -> String {
     let branch = live
         .branch
         .as_ref()
         .map(|branch| format!(" ({branch})"))
         .unwrap_or_default();
-    let header = format!(
-        "{} session in {}{branch}\n",
-        live.tool.as_str(),
-        live.project()
-    );
+    match title {
+        Some(title) => format!(
+            "{title} · {} in {}{branch}",
+            live.tool.as_str(),
+            live.project()
+        ),
+        None => format!(
+            "{} session in {}{branch}",
+            live.tool.as_str(),
+            live.project()
+        ),
+    }
+}
+
+fn fresh(live: &LiveSession, id: NoteId, transcript: Option<&Path>) -> String {
+    let title = live.detail.title.as_ref().map(Excerpt::as_str);
     let mut note = Note::with_id(
         id,
-        header,
+        header(live, title) + "\n",
         Source::Ingest {
             tool: live.tool,
             session: live.session.clone(),
@@ -206,6 +224,9 @@ fn fresh(live: &LiveSession, id: NoteId, transcript: Option<&Path>) -> String {
     let mut extra = Mapping::new();
     let mut put = |key: &str, value: String| extra.insert(key.into(), Value::String(value));
     put("started", live.started.to_string());
+    if let Some(title) = title {
+        put(Managed::SessionTitle.key(), title.to_owned());
+    }
     if let Some(transcript) = transcript {
         put("transcript", transcript.display().to_string());
     }
@@ -214,7 +235,74 @@ fn fresh(live: &LiveSession, id: NoteId, transcript: Option<&Path>) -> String {
     frontmatter::render(&note)
 }
 
-fn set_ended(text: &str, value: Option<&str>) -> Option<String> {
+/// The frontmatter lines Sigil edits in place. A closed set, so the editor can never be pointed
+/// at a key the user owns.
+#[derive(Clone, Copy)]
+enum Managed {
+    Ended,
+    /// The title Sigil last wrote into the header, so it can tell its own header from the user's.
+    SessionTitle,
+}
+
+impl Managed {
+    fn key(self) -> &'static str {
+        match self {
+            Managed::Ended => "ended",
+            Managed::SessionTitle => "session_title",
+        }
+    }
+
+    /// How the value reads on its line. A timestamp stays plain; a title is quoted when it
+    /// needs to be.
+    fn scalar(self, value: &str) -> String {
+        match self {
+            Managed::Ended => value.to_owned(),
+            Managed::SessionTitle => match serde_yaml_ng::to_string(value) {
+                Ok(text) if !text.trim_end().contains('\n') => text.trim_end().to_owned(),
+                _ => format!("{value:?}"),
+            },
+        }
+    }
+}
+
+/// Moves the header to the session's title, but only while the header is still the one Sigil
+/// wrote for the title the note recorded. A header the user has edited stays theirs, and the
+/// recorded title moves on so this check settles. `None` leaves the note as it is.
+fn retitle(text: &str, live: &LiveSession) -> Option<String> {
+    let title = live.detail.title.as_ref()?.as_str();
+    let (yaml, _) = frontmatter::split(text).ok()??;
+    let recorded: Mapping = serde_yaml_ng::from_str(yaml).ok()?;
+    let recorded = recorded
+        .get(Managed::SessionTitle.key())
+        .and_then(Value::as_str);
+    if recorded == Some(title) {
+        return None;
+    }
+    let edited = set_managed(text, Managed::SessionTitle, Some(title))?;
+    let (_, body) = frontmatter::split(&edited).ok()??;
+    let mut start = edited.len() - body.len();
+    let first = body.split_inclusive('\n').find_map(|line| {
+        let at = start;
+        start += line.len();
+        (!line.trim().is_empty()).then_some((at, line))
+    });
+    let Some((start, line)) = first else {
+        return Some(edited);
+    };
+    let (content, ending) = line.split_at(line.trim_end_matches(['\n', '\r']).len());
+    if content != header(live, recorded) {
+        return Some(edited);
+    }
+    Some(format!(
+        "{}{}{ending}{}",
+        &edited[..start],
+        header(live, Some(title)),
+        &edited[start + line.len()..]
+    ))
+}
+
+fn set_managed(text: &str, key: Managed, value: Option<&str>) -> Option<String> {
+    let name = key.key();
     let (yaml, _) = frontmatter::split(text).ok()??;
     let newline = if text.starts_with("---\r\n") {
         "\r\n"
@@ -223,8 +311,8 @@ fn set_ended(text: &str, value: Option<&str>) -> Option<String> {
     };
     let start = 3 + newline.len();
     let mut expected: Mapping = serde_yaml_ng::from_str(yaml).ok()?;
-    if expected.get("ended").and_then(Value::as_str) == value
-        && (value.is_some() || !expected.contains_key("ended"))
+    if expected.get(name).and_then(Value::as_str) == value
+        && (value.is_some() || !expected.contains_key(name))
     {
         return Some(text.to_owned());
     }
@@ -242,9 +330,10 @@ fn set_ended(text: &str, value: Option<&str>) -> Option<String> {
         indent(line) == top
             && line
                 .split_once(':')
-                .is_some_and(|(key, _)| matches!(key.trim(), "ended" | "'ended'" | "\"ended\""))
+                .is_some_and(|(key, _)| key.trim().trim_matches(['\'', '"']) == name)
     });
-    let rendered = value.map(|value| format!("{}ended: {value}{newline}", " ".repeat(top)));
+    let rendered =
+        value.map(|value| format!("{}{name}: {}{newline}", " ".repeat(top), key.scalar(value)));
     match (found, rendered.as_deref()) {
         (Some(i), Some(line)) => lines[i] = line,
         (Some(i), None) => {
@@ -254,9 +343,9 @@ fn set_ended(text: &str, value: Option<&str>) -> Option<String> {
         (None, None) => {}
     }
     if let Some(value) = value {
-        expected.insert("ended".into(), value.into());
+        expected.insert(name.into(), value.into());
     } else {
-        expected.remove("ended");
+        expected.remove(name);
     }
     let edited = lines.concat();
     let actual: Mapping = serde_yaml_ng::from_str(&edited).ok()?;
@@ -280,7 +369,7 @@ fn block(tool: AgentTool, transcript: Option<&Path>, tail: &Tail) -> Option<Stri
                 AgentTool::ClaudeCode => "Claude Code",
                 AgentTool::Codex => "Codex",
             };
-            format!("Last message from {name}, copied from its transcript:\n\n{quoted}")
+            format!("Last message from {name}:\n\n{quoted}")
         }
         Tail::Missing => match transcript {
             Some(path) => format!("The transcript was missing at `{}`.\n", path.display()),

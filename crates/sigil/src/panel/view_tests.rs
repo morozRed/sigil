@@ -4,13 +4,14 @@ use super::{field_row, plate};
 use sigil::ui::tokens::{FIELD_INSET, WIDTH};
 
 fn without_a_badge(_: &(), _: &mut Cx<()>) -> El {
-    let row = field_row(None, el().key("field").grow(1.0), el().key("tail"));
+    let row = field_row(None, None, el().key("field").grow(1.0), el().key("tail"));
     plate(row, None)
 }
 
 fn with_a_badge(_: &(), _: &mut Cx<()>) -> El {
     let row = field_row(
         Some(el().key("badge")),
+        None,
         el().key("field").grow(1.0),
         el().key("tail"),
     );

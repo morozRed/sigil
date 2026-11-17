@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use sigil_core::config::{AgentProfile, EnvValue, PermissionPolicy, SecretRef};
-use sigil_core::{AgentId, Config};
+use sigil_core::{AgentId, Config, KnownAgent};
 
-use crate::Error;
+use crate::{Error, login_path};
 
 /// `env` holds secrets read from the Keychain, so `Debug` prints only its keys.
 #[derive(Clone)]
@@ -31,40 +30,37 @@ impl std::fmt::Debug for Launch {
     }
 }
 
-/// The pin is the adapter version spike A3 checked.
-static CLAUDE: LazyLock<AgentProfile> = LazyLock::new(|| AgentProfile {
-    id: "claude".parse().expect("claude is a valid agent id"),
-    command: "npx".into(),
-    args: vec![
-        "--yes".into(),
-        "@agentclientprotocol/claude-agent-acp@0.106.0".into(),
-    ],
-    env: BTreeMap::new(),
-    policy: PermissionPolicy::default(),
-});
-
-/// The named profile, or the only one when none is named.
-pub fn find<'a>(config: &'a Config, id: Option<&AgentId>) -> Result<&'a AgentProfile, Error> {
-    let known = || config.agents.iter().map(|a| a.id.clone()).collect();
-    match id {
-        Some(id) => config
-            .agents
+/// The named agent (configured, else built in), or the only configured one when none is named.
+pub fn find<'a>(config: &'a Config, id: Option<&AgentId>) -> Result<KnownAgent<'a>, Error> {
+    let known = || {
+        config
+            .known_agents()
             .iter()
-            .find(|a| &a.id == id)
-            .or_else(|| (*id == CLAUDE.id).then_some(&*CLAUDE))
-            .ok_or_else(|| Error::UnknownAgent {
-                id: id.clone(),
-                known: known(),
-            }),
+            .map(|a| a.id().clone())
+            .collect()
+    };
+    match id {
+        Some(id) => config.agent(id).ok_or_else(|| Error::UnknownAgent {
+            id: id.clone(),
+            known: known(),
+        }),
         None => match &config.agents[..] {
-            [only] => Ok(only),
+            [only] => Ok(config.agent(&only.id).expect("a configured agent is known")),
             _ => Err(Error::NoAgentChosen { known: known() }),
         },
     }
 }
 
 pub fn launch(profile: &AgentProfile) -> Result<Launch, Error> {
-    let command = command(profile)?;
+    launch_with(profile, login_path::on_miss)
+}
+
+/// `launch` with the login shell's `PATH` supplied by `login`, which runs only on a miss.
+fn launch_with(
+    profile: &AgentProfile,
+    login: impl FnOnce() -> Option<OsString>,
+) -> Result<Launch, Error> {
+    let found = resolve_with(profile, login)?;
     let mut env = BTreeMap::new();
     for (name, value) in &profile.env {
         let value = match value {
@@ -79,27 +75,72 @@ pub fn launch(profile: &AgentProfile) -> Result<Launch, Error> {
         };
         env.insert(name.clone(), value);
     }
+    // A launcher such as `npx` must find `node` the way the command itself was found.
+    if let Some(login) = found.login_path {
+        env.entry("PATH".to_owned())
+            .or_insert_with(|| login.to_string_lossy().into_owned());
+    }
     Ok(Launch {
         agent: profile.id.clone(),
-        command,
+        command: found.command,
         args: profile.args.clone(),
         env,
         policy: profile.policy,
     })
 }
 
-/// The profile's command, found on the profile's own `PATH` when it sets one. Found up front so a
-/// missing agent fails with its name, not as a broken pipe mid-handshake. Reads no secret.
+/// The profile's command, found on the profile's own `PATH` when it sets one, else on the
+/// process `PATH`, else on the login shell's. Found up front so a missing agent fails with its
+/// name, not as a broken pipe mid-handshake. Reads no secret. It may start the login shell (see
+/// `login_path`), so call it on a worker, not the UI thread.
 pub fn command(profile: &AgentProfile) -> Result<PathBuf, Error> {
-    let search = match profile.env.get("PATH") {
+    resolve_with(profile, login_path::on_miss).map(|found| found.command)
+}
+
+struct Found {
+    command: PathBuf,
+    /// The login shell's `PATH`, when the command was found only there.
+    login_path: Option<OsString>,
+}
+
+fn resolve_with(
+    profile: &AgentProfile,
+    login: impl FnOnce() -> Option<OsString>,
+) -> Result<Found, Error> {
+    let own = match profile.env.get("PATH") {
         Some(EnvValue::Plain(path)) => Some(OsString::from(path)),
-        _ => std::env::var_os("PATH"),
+        _ => None,
     };
-    resolve_command(&profile.command, search.as_deref()).map_err(|reason| Error::Command {
+    let fail = |reason| Error::Command {
         agent: profile.id.clone(),
         command: profile.command.clone(),
         reason,
-    })
+    };
+    let search = own.clone().or_else(|| std::env::var_os("PATH"));
+    let missing = match resolve_command(&profile.command, search.as_deref()) {
+        Ok(command) => {
+            return Ok(Found {
+                command,
+                login_path: None,
+            });
+        }
+        Err(reason) => reason,
+    };
+    // A PATH the profile pins is the user's word. Only a bare command on an inherited PATH is
+    // worth asking the login shell about.
+    if own.is_some() || profile.command.components().count() > 1 {
+        return Err(fail(missing));
+    }
+    match login() {
+        Some(login) => match resolve_command(&profile.command, Some(&login)) {
+            Ok(command) => Ok(Found {
+                command,
+                login_path: Some(login),
+            }),
+            Err(_) => Err(fail("it is not on PATH or your login shell's PATH".into())),
+        },
+        None => Err(fail(missing)),
+    }
 }
 
 fn resolve_command(command: &Path, search: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {

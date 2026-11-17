@@ -29,11 +29,7 @@ impl Line {
     }
 
     pub fn styled(line: &str) -> Self {
-        let waiting = line
-            .find(" needs ")
-            .filter(|&at| line[at..].contains(" from you"))
-            .or_else(|| line.find(" is waiting on you"));
-        if let Some(at) = waiting {
+        if let Some(at) = waiting_at(line) {
             return Self::new([
                 (line[..at].replace("**", ""), Tone::Highlight),
                 (line[at..].replace("**", ""), Tone::Waiting),
@@ -54,10 +50,22 @@ impl Line {
         }))
     }
 
+    /// Whether the line says an agent is waiting on the user.
+    pub fn waits(line: &str) -> bool {
+        waiting_at(line).is_some()
+    }
+
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             spans: Vec::new(),
         }
     }
+}
+
+/// Where "codex needs one answer from you" or "… is waiting on you" starts its waiting part.
+fn waiting_at(line: &str) -> Option<usize> {
+    line.find(" needs ")
+        .filter(|&at| line[at..].contains(" from you"))
+        .or_else(|| line.find(" is waiting on you"))
 }

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use rune::{Color, El, GrowthSpec, Latest, ScrollSpec, TextStyle, col, row, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_3, SEG};
-use sigil_core::Paths;
+use sigil_core::{NoteKind, Paths};
 use sigil_index::{Hit, Index};
 
 use super::TabsState;
@@ -79,7 +79,15 @@ impl Today {
         self.latest.request_opt(paths, |paths| {
             let read = Index::open_or_rebuild(&paths, |index| index.today());
             match read {
-                Ok(fresh) => Some(fresh.value.into_iter().map(Row::new).collect()),
+                // Agent sessions have the Agents tab; the list is what the user captured.
+                Ok(fresh) => Some(
+                    fresh
+                        .value
+                        .into_iter()
+                        .filter(|hit| hit.kind != NoteKind::AgentSession)
+                        .map(Row::new)
+                        .collect(),
+                ),
                 Err(error) => {
                     eprintln!("sigil panel: today's notes were not read: {error}");
                     None

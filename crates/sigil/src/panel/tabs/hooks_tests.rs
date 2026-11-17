@@ -164,6 +164,7 @@ fn a_list_that_changes_nothing_is_not_a_change() {
             day: None,
             result: "not run yet".into(),
             failed: false,
+            ..Row::default()
         }]
     };
     assert!(
@@ -197,6 +198,7 @@ fn with_rows(names: &[&str]) -> TabsState {
                 day: None,
                 result: String::new(),
                 failed: false,
+                ..Row::default()
             })
             .collect(),
     );
@@ -268,7 +270,7 @@ fn a_refresh_that_reorders_hooks_keeps_the_pick_on_its_file() {
 }
 
 #[test]
-fn a_list_that_lands_without_the_picked_hook_drops_the_pick() {
+fn a_list_that_lands_without_the_picked_hook_moves_the_pick_to_the_first_row() {
     let paths = paths("gone");
     let kept = hook(&paths, "kept", "Kept", DAILY);
     let gone = hook(&paths, "gone", "Gone", EVENING);
@@ -285,7 +287,7 @@ fn a_list_that_lands_without_the_picked_hook_drops_the_pick() {
     landed(&mut tabs);
 
     assert_eq!(shown(&tabs), ["Kept"]);
-    assert_eq!(tabs.picked, None);
+    assert_eq!(tabs.picked.as_ref(), Some(&kept), "never the gone file");
     assert_eq!(kept, paths.hooks().join("kept.yaml"));
     let _ = fs::remove_dir_all(&paths.home);
 }

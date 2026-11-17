@@ -37,6 +37,12 @@ const STALL_LIMIT: f32 = 1.0;
 const DRAW: CubicBezier = CubicBezier::new(0.45, 0.0, 0.2, 1.0);
 /// CSS `ease-out`, the curve `.r-input > *` fades on.
 const EASE_OUT: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+/// The close, the design's `hide()` sped up so a dismiss feels quick: the rows fold up, then the
+/// opening's roll and star play backwards.
+const FOLD: f32 = 0.2;
+const UNROLL: f32 = 0.3;
+const CLOSE_END: f32 = FOLD + UNROLL;
+
 /// Stage 4's downward extension of the plate and window.
 const EXTEND: Spring = Spring::new(0.25, 0.0);
 
@@ -75,6 +81,8 @@ pub struct OpeningState {
     rested: bool,
     /// A snap that no commit has drawn yet.
     unseen: bool,
+    /// The close began here: the opening plays backwards, then the window hides.
+    closing: Option<Instant>,
 }
 
 impl OpeningState {
@@ -86,7 +94,29 @@ impl OpeningState {
             anchored: reduced,
             rested: reduced,
             unseen: false,
+            closing: None,
         }
+    }
+
+    /// Esc or the hotkey: the rows fold up, the field rolls back into the star and the star
+    /// undraws. `closed` says when the window can hide.
+    pub fn start_close(&mut self, now: Instant) {
+        self.closing.get_or_insert(now);
+    }
+
+    /// The window hid, so the close is over.
+    pub fn end_close(&mut self) {
+        self.closing = None;
+    }
+
+    pub fn closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
+    /// The close has played out.
+    pub fn closed(&self, now: Instant) -> bool {
+        self.closing
+            .is_some_and(|since| now.saturating_duration_since(since).as_secs_f32() >= CLOSE_END)
     }
 
     /// True until the first visible frame starts the clock.
@@ -192,6 +222,19 @@ pub fn arrive(state: &mut OpeningState, arrival: &Arrival, drawn: Instant) {
 
 /// Called from `poll` before each frame. True when the pose changed, so the view is rebuilt.
 pub fn tick(state: &mut OpeningState, now: Instant, tx: &mut Tx) -> bool {
+    if let Some(since) = state.closing {
+        let elapsed = now.saturating_duration_since(since).as_secs_f32();
+        tx.wake_after(Duration::ZERO);
+        // The fold rides the extension spring. Rune lands the layout of a commit no input caused,
+        // as the close's polls are, so the fold asks for its motion. After it, the window holds
+        // the field row.
+        if elapsed >= FOLD {
+            tx.instant();
+        } else {
+            tx.animated();
+        }
+        return true;
+    }
     let step = state.step(now);
     if let Some(after) = step.wake {
         tx.wake_after(after);
@@ -312,6 +355,16 @@ impl Pose {
         }
     }
 
+    /// `elapsed` into the close. While the rows fold the plate keeps its settled layout, and the
+    /// caller drops the rows. Then the opening runs backwards to its first frame.
+    fn closing(elapsed: f32) -> Pose {
+        if elapsed < FOLD {
+            return Pose::SETTLED;
+        }
+        let back = ((elapsed - FOLD) / UNROLL).clamp(0.0, 1.0);
+        Pose::at(REST_AT * (1.0 - back))
+    }
+
     /// Lays `plate`, the settled panel, out as this frame's opening. Before stage 4 it is
     /// a clipped window onto the settled panel, as the design's `.content` inside `#shell`, and
     /// the star rides above it, outside the clip. Extended, the shell is the settled panel's own
@@ -388,6 +441,9 @@ impl Pose {
 }
 
 pub fn pose(state: &OpeningState, now: Instant) -> Pose {
+    if let Some(since) = state.closing {
+        return Pose::closing(now.saturating_duration_since(since).as_secs_f32());
+    }
     if state.snapped {
         Pose::SETTLED
     } else {
@@ -400,6 +456,11 @@ pub fn pose(state: &OpeningState, now: Instant) -> Pose {
 /// would fade with the row.
 pub fn badge(_state: &OpeningState, _now: Instant) -> Option<El> {
     Some(el().key("badge"))
+}
+
+/// Whether a dismiss plays the close, or hides at once.
+pub fn animates() -> bool {
+    !reduces_motion()
 }
 
 /// `defaults` and the `SIGIL_REDUCE_MOTION=1` override, which is what a headless run has.

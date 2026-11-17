@@ -20,6 +20,12 @@ pub fn hotkey(problem: &str) -> Notification {
     Notification::new("hotkey", "Sigil hotkey is not working").body(problem)
 }
 
+/// A `config.yaml` that does not parse stops the panel at launch, which in an app with no Dock
+/// icon nobody would see. One fixed id, so a relaunch replaces the earlier banner.
+pub fn config_error(problem: &str) -> Notification {
+    Notification::new("config", "Sigil could not read config.yaml").body(problem)
+}
+
 /// What `sigil notify` posts. With a note the id is the note's, so a second notification for the
 /// same note replaces the first, and the click opens it.
 pub fn message(

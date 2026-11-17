@@ -2,7 +2,11 @@
 
 mod below;
 mod context;
+mod editing;
+mod glare;
 mod hint;
+mod hook_actions;
+mod hooks_host;
 mod keys;
 #[cfg(test)]
 mod mod_tests;
@@ -10,6 +14,9 @@ mod mod_tests;
 mod motion_tests;
 mod opening;
 mod perf;
+mod reload;
+mod settings_host;
+mod settings_io;
 mod state;
 mod tabs;
 mod toast;
@@ -32,6 +39,7 @@ use crate::app;
 use crate::app::url::{self, Url};
 use hint::HintState;
 use perf::Perf;
+use reload::{Hotkey, Loader};
 use sigil::ui::tokens::{CORNER, FIELD_ROW, WIDTH};
 use state::{Effect, Panel};
 
@@ -40,11 +48,17 @@ struct Host {
     panel: Panel,
     me: AppHandle<Host>,
     store: StoreHandle,
+    /// Where this panel lives. The current `Config` is `panel.config.current`.
+    paths: Paths,
+    loader: Loader,
+    hotkey: Hotkey,
     perf: Perf,
     origin: Instant,
     /// The clock of the frame being built, which the view cannot read from `Cx`.
     frame_now: Instant,
     arrival: opening::Arrival,
+    /// Hears ⌘ while the panel shows. The panel never activates Sigil, so its window does not.
+    modifiers: Option<sigil_mac::ModifierMonitor>,
 }
 
 impl Host {
@@ -69,6 +83,8 @@ impl Host {
                         self.arrival.expect();
                     }
                 }
+                Effect::CheckConfig => self.check_config(),
+                Effect::ReloadConfig => self.reload_config(),
                 Effect::Place => self.me.place(
                     DisplayTarget::UnderPointer,
                     OverlayPlacement::Edge {
@@ -78,8 +94,19 @@ impl Host {
                         inset: 0.0,
                     },
                 ),
-                Effect::Show => self.me.show(),
-                Effect::Hide => self.me.hide(),
+                Effect::Show => {
+                    self.me.show();
+                    self.watch_modifiers();
+                }
+                Effect::Hide => {
+                    // A headless run reports no visible window, so it hides at once.
+                    if opening::animates() && self.me.is_visible() {
+                        self.panel.opening.start_close(self.now(tx));
+                        tx.wake_after(Duration::ZERO);
+                    } else {
+                        self.hide_now();
+                    }
+                }
                 Effect::Focus => self.me.focus(),
                 Effect::SaveDraft(draft) => self.store.save_draft(draft),
                 Effect::Commit(draft) => self.store.commit(draft),
@@ -88,6 +115,24 @@ impl Host {
                 Effect::RefreshAgents => self.panel.tabs.agents.request(),
                 Effect::RefreshHooks => self.panel.tabs.hooks.request(),
                 Effect::RefreshSummary => self.panel.tabs.request_summary(),
+                Effect::RefreshTracking => self.panel.tabs.settings.request(),
+                Effect::ApplyEdit(edit) => self.apply_edit(edit),
+                Effect::ChangeTracking { tool, install } => self.change_tracking(tool, install),
+                Effect::ToggleHook { path, enable } => self.toggle_hook(path, enable),
+                Effect::RunHook { id } => self.run_hook(id, tx),
+                Effect::ApplyHookEdit { path, field, value } => {
+                    self.apply_hook_edit(path, field, value)
+                }
+                Effect::CreateHook { title } => self.create_hook(title),
+                Effect::SetupBrief => self.setup_brief(tx),
+                Effect::Toast(words) => {
+                    let wake = self.panel.show_toast(self.now(tx), words);
+                    self.run(wake, tx);
+                }
+                Effect::OpenConfig => {
+                    let file = self.paths.config_file();
+                    self.run([Effect::Open(file)], tx);
+                }
                 Effect::Wake(after) => tx.wake_after(after),
                 Effect::Open(path) => {
                     if !open_if_present(&path, open) {
@@ -98,6 +143,31 @@ impl Host {
                 Effect::Quit => self.me.quit(),
             }
         }
+    }
+
+    /// Hides the window, which hands focus back to the app the panel came over.
+    fn hide_now(&mut self) {
+        self.panel.opening.end_close();
+        self.me.hide();
+        self.modifiers = None;
+    }
+
+    /// Feeds the modifiers held in the app in front to the tabs, as the window would.
+    fn watch_modifiers(&mut self) {
+        if self.modifiers.is_some() {
+            return;
+        }
+        let me = self.me.clone();
+        self.modifiers = sigil_mac::ModifierMonitor::start(move |held| {
+            let mods = rune::Mods {
+                cmd: held.cmd,
+                shift: held.shift,
+                alt: held.alt,
+                ctrl: held.ctrl,
+                ..rune::Mods::default()
+            };
+            me.update(move |host: &mut Host, tx| keys::on_mods(host, mods, tx));
+        });
     }
 
     fn on_written(&mut self, written: Written, tx: &mut Tx) {
@@ -120,15 +190,23 @@ impl Host {
 struct Setup {
     paths: Paths,
     config: Config,
+    /// The stamp of the file `config` was read from.
+    stamp: reload::Stamp,
+    /// The chord to register, which `window` replaces with the default for one that is no chord.
+    hotkey: String,
 }
 
 impl Setup {
     fn load() -> sigil_core::Result<Setup> {
         let home = home_dir(std::env::var_os("SIGIL_HOME"), std::env::var_os("HOME"))?;
-        let config = Config::load(&home.join("config.yaml"))?;
+        let file = home.join("config.yaml");
+        let stamp = reload::stamp(&file);
+        let config = Config::load(&file)?;
         Ok(Setup {
             paths: Paths::new(home, &config),
+            hotkey: config.hotkey.clone(),
             config,
+            stamp,
         })
     }
 
@@ -142,7 +220,7 @@ impl Setup {
     ) -> Result<Host, Box<dyn std::error::Error>> {
         self.paths.ensure()?;
         let paths = self.paths.clone();
-        let store = Store::new(self.paths);
+        let store = Store::new(self.paths.clone());
         let restored = store.load_draft().unwrap_or_else(|error| {
             eprintln!("sigil panel: the saved draft was not restored: {error}");
             None
@@ -152,21 +230,32 @@ impl Setup {
             writer.update(move |host: &mut Host, tx| host.on_written(written, tx));
         })?;
         let origin = Instant::now();
+        let starter = me.clone();
         let mut host = Host {
             panel: Panel::new(origin, restored, HintState::new(&self.config)),
             me,
             store,
+            paths: self.paths,
+            loader: Loader::default(),
+            hotkey: Hotkey::new(self.hotkey),
             perf,
             origin,
             frame_now: origin,
             arrival,
+            modifiers: None,
         };
+        host.panel.config = reload::ConfigState::new(self.config.clone(), self.stamp);
         host.panel.tabs.attach(paths.clone());
         host.panel
             .tabs
             .enable_brief_on_summon(self.config.brief.open_on_summon);
         host.panel.tabs.brief.request();
+        host.panel
+            .tabs
+            .settings
+            .attach(paths.clone(), self.config.clone());
         host.panel.tabs.today_summary.attach(paths, self.config);
+        starter.update(|host: &mut Host, _| host.start_hotkey());
         Ok(host)
     }
 }
@@ -191,6 +280,7 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     let now = s.at(clock);
     // `frame_now` is still the clock of the frame the hook last reported.
     let drawn = std::mem::replace(&mut s.frame_now, now);
+    let reloaded = s.loader.take().map(|landed| s.on_config_read(landed, tx));
     let (toast_gone, mut effects) = s.panel.on_toast_due(now);
     effects.extend(s.panel.on_autosave_due(now));
     let (tabs_changed, wake) = s.panel.on_tabs_due(now);
@@ -199,7 +289,34 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
     if s.panel.shown {
         opening::arrive(&mut s.panel.opening, &s.arrival, drawn);
     }
-    toast_gone | tabs_changed | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
+    reloaded.unwrap_or(false)
+        | toast_gone
+        | tabs_changed
+        | closing(s, now, tx)
+        | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
+        | glare_tick(s, tx)
+}
+
+/// Asks for the next frame while a waiting line glares. Nothing polls once its lines land.
+fn glare_tick(s: &Host, tx: &mut Tx) -> bool {
+    let on = view::glaring(s);
+    if on {
+        tx.wake_after(glare::FRAME);
+    }
+    on
+}
+
+/// Plays the close while the panel is still on screen, and hides it at the end. A summon during
+/// the close started a new opening, which has no close.
+fn closing(s: &mut Host, now: Instant, tx: &mut Tx) -> bool {
+    if s.panel.shown || !s.panel.opening.closing() {
+        return false;
+    }
+    if s.panel.opening.closed(now) {
+        s.hide_now();
+        return false;
+    }
+    opening::tick(&mut s.panel.opening, now, tx)
 }
 
 /// Hands `path` to `opener` unless the note was deleted while the panel stayed open, which the
@@ -227,6 +344,7 @@ fn open(path: PathBuf) {
 }
 
 fn attach_waker(s: &mut Host, waker: Waker) {
+    s.loader.set_waker(waker.clone());
     s.panel.tabs.set_waker(waker);
 }
 
@@ -258,23 +376,26 @@ fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
 
 /// A dead hotkey in an app with no Dock icon is invisible, so say why on stderr and as a
 /// notification.
-fn report_shortcut_errors(me: &AppHandle<Host>, hotkey: &str, config_file: &str) {
-    for error in me.take_shortcut_errors() {
-        match error {
-            ShortcutError::Conflict => {
-                let owner = hotkey
-                    .parse::<Shortcut>()
-                    .ok()
-                    .and_then(|chord| me.shortcut_owner(&chord));
-                tell(&format!(
-                    "Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
-                    owner.as_deref().unwrap_or("unknown"),
-                ));
-            }
-            other => tell(&format!(
-                "{hotkey} did not register ({other}). Set `hotkey` in {config_file}."
-            )),
+fn report_shortcut_error(
+    me: &AppHandle<Host>,
+    error: &ShortcutError,
+    hotkey: &str,
+    config_file: &str,
+) {
+    match error {
+        ShortcutError::Conflict => {
+            let owner = hotkey
+                .parse::<Shortcut>()
+                .ok()
+                .and_then(|chord| me.shortcut_owner(&chord));
+            tell(&format!(
+                "Conflict, {hotkey} is taken (owner: {}). Set `hotkey` in {config_file} to a free chord.",
+                owner.as_deref().unwrap_or("unknown"),
+            ));
         }
+        other => tell(&format!(
+            "{hotkey} did not register ({other}). Set `hotkey` in {config_file}."
+        )),
     }
 }
 
@@ -333,7 +454,10 @@ pub fn run(rune_args: Vec<String>) -> ExitCode {
     let setup = match Setup::load() {
         Ok(setup) => setup,
         Err(error) => {
+            // No Dock icon, so nobody watches stderr. A stale notes_dir would split the notes,
+            // so the panel still stops.
             eprintln!("sigil panel: {error}");
+            app::notify::post(&app::notify::config_error(&error.to_string()));
             return ExitCode::FAILURE;
         }
     };
@@ -360,7 +484,7 @@ pub fn run(rune_args: Vec<String>) -> ExitCode {
     }
 }
 
-fn window(setup: Setup) -> WindowSpec<Host> {
+fn window(mut setup: Setup) -> WindowSpec<Host> {
     let spec = AppSpec {
         poll: Some(poll),
         setup: Some(attach_waker),
@@ -373,25 +497,18 @@ fn window(setup: Setup) -> WindowSpec<Host> {
     if let Some(warning) = warning {
         eprintln!("{warning}");
     }
+    setup.hotkey = hotkey;
     let app = App::new(spec).windowless();
     let me = app.handle();
-    let ready = me.clone();
     let frames = perf.clone();
     let arrival = opening::Arrival::default();
     let (seen, window, headless) = (arrival.clone(), me.clone(), rune::is_headless());
     let app = app
         .fit_content_height()
-        .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut Host, keys, _| s.panel.on_focus(keys))
         .on_modifiers(keys::on_mods)
         .on_open_url(on_url)
-        .on_ready({
-            let hotkey = hotkey.clone();
-            move |_| {
-                report_shortcut_errors(&ready, &hotkey, &config_file);
-                sync_schedules();
-            }
-        })
+        .on_ready(|_| sync_schedules())
         .on_frame_encoded(move |frame| {
             frames.frame(frame);
             // Rune draws a hidden launcher's frames too, so only a frame drawn while the

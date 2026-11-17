@@ -2,7 +2,7 @@ use rune_mac::notify::{Click, Notification};
 use sigil_core::NoteId;
 
 use super::launch_services::open_args;
-use super::notify::{click_link, hotkey, message};
+use super::notify::{click_link, config_error, hotkey, message};
 
 const ID: &str = "01J8ZQ3K5V7M2N4P6R8T0W1XYZ";
 
@@ -59,6 +59,15 @@ fn the_hotkey_notification_has_a_fixed_id_and_the_problem_as_body() {
     assert_eq!(
         hotkey(problem),
         Notification::new("hotkey", "Sigil hotkey is not working").body(problem)
+    );
+}
+
+#[test]
+fn the_config_notification_has_a_fixed_id_and_the_problem_as_body() {
+    let problem = "/h/config.yaml: unknown field `hotkeys` at line 3";
+    assert_eq!(
+        config_error(problem),
+        Notification::new("config", "Sigil could not read config.yaml").body(problem)
     );
 }
 

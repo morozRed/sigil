@@ -2,9 +2,11 @@
 //! prompt turn, and saves the turn as an `agent_session` note.
 
 mod client;
+mod login_path;
 pub mod policy;
 pub mod profile;
 pub mod session;
+mod status;
 #[cfg(feature = "test-support")]
 mod test_support;
 mod unattended;
@@ -21,6 +23,7 @@ pub use client::{
 pub use policy::{Policy, READ_CAP, ReadGauge, Verdict};
 pub use profile::{Launch, find, launch};
 pub use session::{Activity, AgentSession, Attached, Outcome, StopReason};
+pub use status::{AgentStatus, status};
 #[cfg(feature = "test-support")]
 pub use test_support::fake_agent_path;
 pub use unattended::{UnattendedError, ask_unattended, ask_unattended_until};
@@ -58,16 +61,14 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let list = |known: &[AgentId]| match known {
-            [] => "config.yaml lists no agents".to_owned(),
+            [] => "no agents are known".to_owned(),
             known => {
                 let ids: Vec<&str> = known.iter().map(AgentId::as_str).collect();
-                format!("config.yaml lists {}", ids.join(", "))
+                format!("known agents: {}", ids.join(", "))
             }
         };
         match self {
-            Error::UnknownAgent { id, known } => {
-                write!(f, "no agent {id}; {}, and claude is built in", list(known))
-            }
+            Error::UnknownAgent { id, known } => write!(f, "no agent {id}; {}", list(known)),
             Error::NoAgentChosen { known } => {
                 write!(f, "name an agent with --agent; {}", list(known))
             }

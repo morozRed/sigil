@@ -15,7 +15,7 @@ fn refresh(
         paths,
         config,
         now,
-        publish,
+        &|published: Published| publish(published.lines),
         || false,
         |prompt, timeout| Some(ask(prompt, timeout)),
     )
@@ -164,4 +164,118 @@ fn shutdown_does_not_wait_for_a_blocked_index_update() {
     thread.join().unwrap();
     shutdown.expect("worker shutdown waited for the index writer");
     assert!(!paths.state.join("summary").exists());
+}
+
+#[test]
+fn a_swapped_config_keeps_the_worker_and_the_lines_and_naming_no_agent_stops_it() {
+    let (_home, paths, config, _) = setup();
+    let mut summary = TodaySummary::default();
+    summary.set_config(config.clone());
+    assert!(!summary.enabled(), "nothing to spawn before attach");
+    summary.attach(paths, Config::default());
+    assert!(!summary.enabled(), "no agent named");
+
+    summary.set_config(config.clone());
+    assert!(summary.enabled(), "naming an agent starts it");
+    summary.lines = vec![Line::plain("kept")];
+    let mut slower = config.clone();
+    slower.summary.refresh_minutes = 99;
+    summary.set_config(slower);
+    assert!(summary.enabled());
+    assert_eq!(summary.lines, [Line::plain("kept")]);
+    let held = summary
+        .worker
+        .as_ref()
+        .unwrap()
+        .config
+        .lock()
+        .unwrap()
+        .clone();
+    assert_eq!(held.summary.refresh_minutes, 99);
+
+    summary.set_config(Config::default());
+    assert!(!summary.enabled());
+    assert!(summary.lines.is_empty());
+}
+
+#[test]
+fn a_failed_summary_run_is_flagged_so_the_panel_can_say_why_it_is_empty() {
+    let (_home, paths, mut config, _) = setup();
+    note(&paths, &Zoned::now(), "A note to sum up.");
+    config.agents.push(sigil_core::config::AgentProfile {
+        id: "fake".parse().unwrap(),
+        command: sigil_acp::fake_agent_path().to_path_buf(),
+        args: vec!["--crash-after".into(), "0".into()],
+        env: Default::default(),
+        policy: Default::default(),
+    });
+    let mut summary = TodaySummary::default();
+    summary.attach(paths, config);
+    assert!(!summary.failed);
+    summary.request();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !summary.failed {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the failure never showed"
+        );
+        summary.take();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(summary.lines.is_empty());
+}
+
+#[test]
+fn a_long_reply_is_cut_to_three_lines_that_keep_the_waiting_one() {
+    let long = format!(
+        "In sigil, the **glare** landed {}",
+        "and then more words ".repeat(12)
+    );
+    let reply =
+        format!("{long}\nSecond line.\nThird line.\nclaude-code needs one answer from you.");
+    let lines = parse_lines(reply).unwrap();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].starts_with("In sigil, the **glare** landed"));
+    assert!(lines[0].ends_with('…') && lines[0].chars().count() <= MAX_LINE);
+    assert!(!lines[0].ends_with(" …"));
+    assert_eq!(lines[1], "Second line.");
+    assert_eq!(lines[2], "claude-code needs one answer from you.");
+}
+
+#[test]
+fn a_cut_through_bold_drops_the_unpaired_markers() {
+    let reply = format!("Fixed it, and **{} the end**.", "word ".repeat(30));
+    let lines = parse_lines(reply).unwrap();
+    assert!(!lines[0].contains("**"), "{}", lines[0]);
+    assert!(lines[0].chars().count() <= MAX_LINE);
+}
+
+#[test]
+fn an_empty_reply_is_still_rejected() {
+    assert!(parse_lines("  \n\n".into()).is_err());
+}
+
+#[test]
+fn the_summary_says_when_the_agent_wrote_it() {
+    let (_home, paths, config, now) = setup();
+    note(&paths, &now, "A note.");
+    let seen = RefCell::new(Vec::new());
+    let publish = |next: Published| seen.borrow_mut().push(next);
+    let ask = |_: String, _: Duration| Some(Ok("Done.".to_owned()));
+    super::refresh(&paths, &config, &now, &publish, || false, ask).unwrap();
+    let last = seen.borrow().last().map(|p| p.generated.clone());
+    assert_eq!(last, Some(Some("09:00".to_owned())));
+    assert_eq!(
+        seen.borrow()[0].generated,
+        None,
+        "nothing was generated before"
+    );
+
+    seen.borrow_mut().clear();
+    super::refresh(&paths, &config, &now, &publish, || false, |_, _| None).unwrap();
+    assert_eq!(
+        seen.borrow()[0].generated.as_deref(),
+        Some("09:00"),
+        "the cache keeps it"
+    );
 }

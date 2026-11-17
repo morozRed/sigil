@@ -3,17 +3,29 @@ use rune::{Key, KeyEvent, Mods, Tx};
 use super::{Host, opening};
 
 pub fn on_change(s: &mut Host, tx: &mut Tx) {
-    let effects = s.panel.on_text_changed(s.now(tx));
+    let effects = s.panel.on_input_changed(s.now(tx));
     s.run(effects, tx);
 }
 
 pub fn on_submit(s: &mut Host, tx: &mut Tx) {
-    let effects = s.panel.on_submit(s.now(tx));
+    let effects = s.panel.on_input_submit(s.now(tx));
     s.run(effects, tx);
+}
+
+/// A key during the close ends it at once, so the panel stops holding the keyboard.
+fn cut_close(s: &mut Host) -> bool {
+    if s.panel.shown || !s.panel.opening.closing() {
+        return false;
+    }
+    s.hide_now();
+    true
 }
 
 /// The field hears every key before its editor does.
 pub fn on_field_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if cut_close(s) {
+        return true;
+    }
     if matches!(event.key, Key::Text(_)) {
         s.perf.key(tx.input_time());
     }
@@ -24,6 +36,9 @@ pub fn on_field_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The window hears a key first when nothing has focus, and again after the field passed it on.
 pub fn on_key(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if cut_close(s) {
+        return true;
+    }
     if tx.focused().is_none() {
         let now = s.now(tx);
         opening::on_key(&mut s.panel.opening, now);
@@ -43,7 +58,7 @@ pub fn on_mods(s: &mut Host, mods: Mods, tx: &mut Tx) {
     s.run(effects, tx);
 }
 
-/// Tab, ⌘1 to ⌘4 and, with nothing typed, Up, Down and Enter belong to the tabs. The field's
+/// Tab, ⌘1 to ⌘5, ⌘, and, with nothing typed, Up, Down and Enter belong to the tabs. The field's
 /// editor would take Up, Down and Enter, and focus traversal would take Tab, before the window
 /// heard them, so the tabs hear them here.
 fn tabs(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -58,7 +73,7 @@ fn escape(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(event.key, Key::Escape) {
         return false;
     }
-    let effects = s.panel.on_dismiss();
+    let effects = s.panel.on_escape();
     s.run(effects, tx);
     true
 }

@@ -1,9 +1,12 @@
-use rune::{Color, Cx, El, col, edit_access, el, row, text_input};
+use rune::{Color, Cx, El, TextStyle, col, edit_access, el, row, text_input};
+use sigil::ui::keycap::{self, Part};
 
+use super::editing::FieldNote;
+use super::tabs::Tab;
 use super::{Host, below, hint, keys, opening, toast};
-use sigil::ui::plate::{FIELD_TYPE, PLACEHOLDER};
+use sigil::ui::plate::FIELD_TYPE;
 use sigil::ui::tokens::{
-    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, WIDTH,
+    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, SEG_ON, WIDTH,
 };
 
 /// The design's `.r-input` padding, kept on the right and, with no badge, on the left.
@@ -11,9 +14,30 @@ const FIELD_PAD: f32 = 20.0;
 
 pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (panel, now) = (&s.panel, s.frame_now);
-    let tail = toast::text(&panel.toast).unwrap_or_else(|| hint::text(&panel.hint));
-    let row = field_row(opening::badge(&panel.opening, now), field(s), tail);
-    opening::pose(&panel.opening, now).apply(plate(row, below::view(&panel.tabs)))
+    let tail = note(&panel.field_note())
+        .or_else(|| toast::text(&panel.toast))
+        .unwrap_or_else(|| hint::text(&panel.hint));
+    let chip = panel.editing_label().map(|label| chip(&label));
+    let row = field_row(opening::badge(&panel.opening, now), chip, field(s), tail);
+    let settings = if panel.tabs.tab == Tab::Settings {
+        panel.settings_rows()
+    } else {
+        Vec::new()
+    };
+    let highlight = panel.settings_highlight();
+    // The close folds the rows up first.
+    let below = if panel.opening.closing() {
+        None
+    } else {
+        let glare = glaring(s).then(|| now.saturating_duration_since(s.origin).as_secs_f32());
+        below::view(&panel.tabs, &settings, highlight.as_deref(), glare)
+    };
+    opening::pose(&panel.opening, now).apply(plate(row, below))
+}
+
+/// Whether a waiting line plays its glare: on screen, not closing, and motion allowed.
+pub fn glaring(s: &Host) -> bool {
+    s.panel.shown && !s.panel.opening.closing() && s.panel.tabs.summing_up() && opening::animates()
 }
 
 /// A column, so rows below the field extend it, where `ui::plate::plate` is a single 48 pt row.
@@ -28,24 +52,68 @@ fn plate(field_row: El, below: Option<El>) -> El {
         .children(below)
 }
 
-fn field_row(badge: Option<El>, field: El, tail: El) -> El {
+fn field_row(badge: Option<El>, chip: Option<El>, field: El, tail: El) -> El {
     let row = row().key("field-row").h(FIELD_ROW).pr(FIELD_PAD).center_y();
     let row = match badge {
         Some(badge) => row.child(el().key("inset").w(FIELD_INSET).h_full().child(badge)),
         None => row.pl(FIELD_PAD),
     };
-    row.child(field).child(tail.ml(FIELD_GAP))
+    row.children(chip).child(field).child(tail.ml(FIELD_GAP))
 }
 
+/// Names what the field edits while a Settings or Hooks mode holds it, so the field no longer
+/// reads as the capture field.
+fn chip(label: &str) -> El {
+    row()
+        .key("editing")
+        .h(26.0)
+        .px(9.0)
+        .mr(10.0)
+        .center_y()
+        .radius(7.0)
+        .fill(SEG_ON.into())
+        .border(1.0, Color::from(ORANGE).alpha(0.45))
+        .child(
+            rune::text(label.to_owned())
+                .font(TextStyle::new(13.5, 500.0).lh(13.5))
+                .color(INK.into()),
+        )
+}
+
+/// A refusal or what the mode expects, at the right end where the hint sits. Keys draw as caps.
+fn note(note: &Option<FieldNote>) -> Option<El> {
+    note.as_ref().map(|note| {
+        let ink = if note.warn { ORANGE } else { INK_3 };
+        row()
+            .key("note")
+            .gap(12.0)
+            .center_y()
+            .label(note.words.clone())
+            .children(keycap::parts(&note.words).into_iter().map(|part| {
+                match part {
+                    Part::Words(words) => rune::text(words.to_owned())
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(ink.into())
+                        .truncate(),
+                    Part::Key(key, does) => keycap::hint(key, does),
+                }
+            }))
+    })
+}
+
+/// The field is bound to the capture text or, in a Settings edit, to the value being edited.
+/// Either way it keeps its key, so focus stays where it is.
 fn field(s: &Host) -> El {
-    text_input(&s.panel.edit, FIELD_TYPE)
+    text_input(s.panel.active_edit(), FIELD_TYPE)
         .key("field")
         .single_line()
         .grow(1.0)
+        // Held to the row, so a long line scrolls under the caret instead of widening the plate.
+        .shrink()
         .color(INK.into())
-        .placeholder(PLACEHOLDER, INK_3.into())
+        .placeholder(s.panel.placeholder(), INK_3.into())
         .caret(ORANGE.into(), Color::WHITE.alpha(0.2))
-        .on_edit(edit_access(|s: &mut Host| &mut s.panel.edit))
+        .on_edit(edit_access(|s: &mut Host| s.panel.active_edit_mut()))
         .on_input_change(keys::on_change)
         .on_input_key(keys::on_field_key)
         .on_submit(keys::on_submit)

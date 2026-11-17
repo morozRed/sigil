@@ -85,29 +85,91 @@ body {
   transition: max-width 140ms var(--ease), margin-left 140ms var(--ease), opacity 120ms linear;
 }
 #panel.mods .tab .num { max-width: 28px; margin-left: 6px; opacity: 1; }
-.seg { display: flex; background: var(--seg); border-radius: 8px; padding: 3px; }
+.tabs-end { display: flex; align-items: center; gap: 6px; }
+/* Settings is a gear at the row's right end. Picked, it sits on the segment fill. */
+.tab.gear { display: inline-flex; align-items: center; }
+.tab.gear[aria-selected="true"] { background: var(--seg); }
+.seg { display: flex; gap: 2px; background: #161616; border: 1px solid #2a2a2a; border-radius: 9px; padding: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.5); }   /* a recessed tray, the picked view a raised key */
 .seg button {
   font: 500 13.5px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
   padding: 7px 12px; border-radius: 6px; cursor: pointer;
 }
-.seg button[aria-pressed="true"] { background: var(--seg-on); color: var(--ink); }
+.seg button[aria-pressed="true"] { color: var(--ink); background: linear-gradient(#313131, #252525);
+  box-shadow: inset 0 0 0 1px #3c3c3c, inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55); }
+.tab.gear[aria-selected="true"] { background: linear-gradient(#313131, #252525);
+  box-shadow: inset 0 0 0 1px #3c3c3c, inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55); }
 
 .r-body { padding: 18px 20px 26px; min-height: 120px; }
 .label { font-size: 13.5px; color: var(--ink-2); margin: 0 0 12px; }
-.summary { margin: 0; font-size: 27px; line-height: 39px; font-weight: 500; letter-spacing: -.028em; color: var(--ink-2); }
+/* Every tab's Summary reads in the capture field's size. An empty one is a dim line, as the lists say it. */
+.summary { margin: 0; font-size: 17px; line-height: 27px; font-weight: 450; letter-spacing: -.01em; color: var(--ink-2); }
 .summary .hi { color: var(--ink); }
 .summary .warn { color: var(--orange); }
 .list { margin: 0; padding: 0; list-style: none; }
 .list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
 .list time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .list .warn { color: var(--orange); }
+/* The Agents tab's two-line row (agents_view.rs): the headline over what the session is doing, 52 pt in all. */
+.list .two { min-width: 0; }
+.list .two > span, .list .two > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .two > small { font-size: 13px; line-height: 18px; color: var(--ink-3); }
+.list .two > small.warn { color: var(--orange); }
 
 .r-foot {
   height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 0 20px; border-top: 1px solid var(--hair); font-size: 12.5px; color: var(--ink-3); white-space: nowrap;
 }
-.keys { display: flex; gap: 20px; }
-.keys b { font-weight: 500; color: var(--ink-2); margin-right: 5px; }
+.keys { display: flex; gap: 8px; align-items: center; }
+.keys > span { padding: 2px 4px; border-radius: 8px; cursor: pointer; }
+.keys > span:hover { background: rgba(255,255,255,.04); }
+/* A key is a raised cap (ui/keycap.rs): lit top edge, darker base, soft drop shadow. */
+.cap, .keys b {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px;
+  margin-right: 7px; border-radius: 6px; font: 500 12px/1 inherit; font-family: inherit; color: var(--ink-2);
+  background: linear-gradient(#313131, #252525); border: 1px solid #3c3c3c;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55);
+}
+/* What a mode edits, in front of the field, so it no longer reads as the capture field. */
+.chip { flex: none; height: 26px; padding: 0 9px; margin-right: 10px; display: inline-flex; align-items: center;
+  border-radius: 7px; background: var(--seg-on); border: 1px solid rgba(255,106,31,.45); font-size: 13.5px; font-weight: 500; color: var(--ink); }
+.chip[hidden] { display: none; }
+
+/* ---------- Settings and Hooks rows ----------
+   Rows reach 8 pt past the text so the pick's fill does not eat the 20 pt inset.
+   Settings: 36 pt rows (7 pt above and below a 22 pt line), 34 pt section labels, 8 rows visible.
+   Hooks: 52 pt rows (a 20 pt title and an 18 pt result line), 36 pt sub-rows. Longer lists scroll. */
+.rows { margin: 0 -8px; overflow: hidden; }
+#body[data-tab="settings"] .rows { height: 288px; }
+#body[data-tab="hooks"] .rows { max-height: 304px; }
+.srow {
+  display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 8px; border-radius: 7px;
+  font-size: 14.5px; line-height: 20px; color: var(--ink);
+}
+.srow .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .r { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.srow, .hrow { cursor: pointer; }
+.srow:hover, .hrow:hover { background: rgba(255,255,255,.035); }
+.srow.pick, .hrow.pick { background: var(--seg); }
+.srow .chev { flex: none; color: var(--ink-3); }      /* opens an editor or a choice */
+.srow.pick .r, .srow.pick .chev { color: var(--ink-2); }
+.srow .r.warn, .srow.pick .r.warn { color: var(--orange); }   /* a failed agent's reason */
+.srow.warn .l { color: var(--orange); }
+.slabel { height: 34px; padding: 0 8px; display: flex; align-items: flex-end; }
+.slabel span { margin-bottom: 6px; font-size: 13.5px; line-height: 16px; color: var(--ink-2); }
+.slabel { justify-content: space-between; gap: 12px; }
+.slabel .about { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hrow { display: grid; grid-template-columns: 56px 1fr; gap: 12px; height: 52px; padding: 7px 8px; border-radius: 7px; }
+.hrow time { font-size: 14.5px; line-height: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.hrow .ti { font-size: 14.5px; line-height: 20px; color: var(--ink); }
+.hrow .day { margin-left: 8px; font-size: 14.5px; line-height: 20px; color: var(--ink-3); }
+.hrow .res { display: block; font-size: 13px; line-height: 18px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hrow .res.warn { color: var(--orange); }
+.hrow.off time, .hrow.off .ti { color: var(--ink-3); }   /* a disabled hook dims, and its time reads "Off" */
+.srow.sub { padding-left: 76px; }                         /* sub-rows line up under the title */
+.srow.sub .l { color: var(--ink-2); }
+.hint.warn, .hint.warn b { color: var(--orange); }
+.seg[hidden] { display: none; }
 
 /* everything below the input waits for the panel to extend */
 .r-tabs, .r-body, .r-foot { opacity: 0; transform: translateY(-4px); transition: opacity calc(160ms * var(--k)) ease-out, transform calc(220ms * var(--k)) var(--ease); }
@@ -155,6 +217,7 @@ body {
   border-radius: 12px; background: #161616; border: 1px solid #262626; font-size: 12.5px; color: var(--ink-2);
 }
 .controls button { font: inherit; color: var(--ink); background: #232323; border: 1px solid #2e2e2e; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+.controls select { font: inherit; color: var(--ink); background: #232323; border: 1px solid #2e2e2e; border-radius: 7px; padding: 4px 6px; }
 .controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .controls :focus-visible, .tab:focus-visible, .seg button:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
 .stages { display: flex; gap: 12px; margin: 0; padding: 0; list-style: none; color: var(--ink-3); }
@@ -176,6 +239,7 @@ body {
   <div id="shell">
     <div class="content" id="content">
       <div class="r-input">
+        <span class="chip" id="chip" hidden></span>
         <input id="input" autocomplete="off" spellcheck="false" aria-label="Note" placeholder="What just happened?">
         <span class="hint" id="hint">↵ save</span>
       </div>
@@ -186,15 +250,18 @@ body {
           <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+3">Agents<span class="num">⌘3</span></button>
           <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+4">Hooks<span class="num">⌘4</span></button>
         </div>
-        <div class="seg" id="seg">
-          <button data-view="summary" aria-pressed="true">Summary</button>
-          <button data-view="list" aria-pressed="false">List</button>
+        <div class="tabs-end">
+          <div class="seg" id="seg">
+            <button data-view="summary" aria-pressed="true">Summary</button>
+            <button data-view="list" aria-pressed="false">List</button>
+          </div>
+          <button class="tab gear" role="tab" data-tab="settings" aria-label="Settings" aria-selected="false" aria-keyshortcuts="Meta+5 Meta+Comma"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span class="num">⌘5</span></button>
         </div>
       </div>
       <div class="r-body" id="body"></div>
       <div class="r-foot">
         <span>Saved locally the moment you type</span>
-        <span class="keys"><span><b>↵</b>open</span><span><b>⌘1–4</b>switch</span><span><b>esc</b>hide</span></span>
+        <span class="keys" id="keys"></span>
       </div>
     </div>
   </div>
@@ -210,6 +277,7 @@ body {
   <ol class="stages" aria-label="Opening stages"><li data-s="1">1 Sigil</li><li data-s="2">2 Roll</li><li data-s="3">3 Field</li><li data-s="4">4 Extend</li></ol>
   <button id="b-summon" type="button">Summon  ⌘⇧Space</button>
   <label><input type="checkbox" id="t-slow" autocomplete="off"> Slow motion</label>
+  <label>State <select id="mock" autocomplete="off"></select></label>
 </footer>
 
 <script>
@@ -231,27 +299,168 @@ const tabs = {
     list: [['Shipped', 'auth token refresh race, focus return, draft restore'], ['Waiting', '<span class="warn">codex retry policy question</span>'], ['Next', 'benchmark virtual_rows']],
   },
   agents: {
-    label: '2 agents running',
-    summary: [S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
-    list: [['codex', '<span class="warn">waiting on you</span> · rune/router'], ['claude', '60% · rune/docs atlas']],
+    label: '1 waiting on you · 1 agent running',
+    // agent_card.rs words both: a headline is the session's title, else project/branch.
+    summary: [S('hi', 'Fix router race ') + S('warn', 'needs you: Bash: cargo test') + S('', ' · 3m'), S('hi', 'Atlas on rune/docs ') + S('', 'has run 12m on “make the summary say what…”'), S('hi', 'Assess read models ') + S('', 'finished 5m ago')],
+    list: [
+      ['codex', '<span class="two"><span>Fix router race</span><small class="warn">needs you · Bash: cargo test · rune/router</small></span>'],
+      ['claude', '<span class="two"><span>Atlas on rune/docs</span><small>running 12m · “make the summary say what each session is doing” · rune/docs</small></span>'],
+      ['claude', '<span class="two"><span>Assess read models</span><small>finished turn 5m ago · last reply: “Found two slow queries”</small></span>'],
+    ],
   },
   hooks: {
     label: 'Next runs',
     summary: [S('hi', 'Morning brief ') + S('', 'at 8:30.'), S('hi', 'End-of-day changelog ') + S('', 'at 18:00.')],
-    list: [['08:30', 'Morning brief'], ['18:00', 'End-of-day changelog']],
   },
+  settings: { label: 'Settings' },
 };
 const order = Object.keys(tabs);
-const st = { tab: 'today', view: 'summary', shown: false };
+/* st.pick is a row id, kept across renders as the panel keeps it by row id.
+   st.mode is the field's mode: null (the capture field), edit, confirm or record.
+   The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
+const st = { tab: 'today', view: 'summary', shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, noBrief: false, summaryFailed: false, saved: false };
+let draft = '';
+
+/* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
+const cfg = [
+  ['hotkey', 'Summon hotkey', 'cmd+shift+space', 'chord'],
+  ['notes_dir', 'Notes folder', '~/Documents/Sigil', 'path'],
+  ['brief.agent', 'Brief agent', 'claude', 'agent'],
+  ['brief.open_on_summon', 'Open on Brief', 'true', 'bool'],
+  ['summary.agent', 'Summary agent', '', 'agent'],
+  ['summary.refresh_minutes', 'Summary refresh', '30', 'num', 'minutes', 'min'],
+  ['summary.timeout_seconds', 'Summary timeout', '90', 'num', 'seconds', 's'],
+  ['updates.check', 'Check for updates', 'true', 'bool'],
+  ['updates.interval_hours', 'Update interval', '24', 'num', 'hours', 'h'],
+  ['updates.install', 'Install updates', 'false', 'bool'],
+];
+/* config.known_agents(): the built-in Claude Code, then the agents config.yaml lists. `status` is what sigil_acp::status
+   read off the UI thread: ready, found · not tried yet, not found, or the reason the last run failed (orange). */
+const agentRows = [
+  { id: 'claude', label: 'Claude Code', about: 'uses your Claude Code login', provider: 'Anthropic', status: 'ready', builtIn: true },
+  { id: 'codex', label: 'codex', cmd: '/opt/homebrew/bin/codex-acp', policy: 'notes and cwd', status: 'not signed in', failed: true },
+];
+const agentWords = a => `${a.builtIn ? a.about : a.cmd} · ${a.status}`;
+const recipient = id => { const a = agentRows.find(x => x.id === id); return a && a.provider ? `${a.label} (${a.provider})` : `${id}'s provider`; };
+const tagRows = [['router', 'router, auth'], ['perf', 'bench, virtual_rows, perf'], ['hooks', 'brief, hook']];
+const track = { claude: 'Installed', codex: 'Not installed' };
+const fmt = ([, , raw, kind, , unit]) => kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : raw + (unit ? ' ' + unit : '');
+const cfgRow = key => cfg.find(c => c[0] === key);
+
+const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab" };
+function settingsItems() {
+  const it = [];
+  if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
+    const c = st.target.cfg;
+    it.push({ label: c[1], about: purpose[c[0]] });
+    agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.label, right: agentWords(a), rwarn: a.failed, choice: a.id }));
+    it.push({ id: 'choice-custom', left: 'Custom agent…', right: 'any ACP agent, by its command', choice: '+' });
+    if (c[2]) it.push({ id: 'choice-off', left: 'None', right: 'turns it off', choice: '' });
+    return it;
+  }
+  if (st.notices) {
+    it.push({ id: 'notice-error', left: 'config.yaml has an error: line 9: mapping values are not allowed here', warn: true });
+    it.push({ id: 'notice-restart', left: 'Restart Sigil to apply: notes_dir', warn: true, nopick: true });
+  }
+  it.push({ label: 'General' });
+  cfg.forEach(c => it.push({ id: 'setting-' + c[0], left: c[1], right: fmt(c), cfg: c, opens: c[3] !== 'bool' }));
+  it.push({ label: 'Agents', about: 'ACP agents that write the Brief and the Summary' });
+  agentRows.forEach(a => it.push({ id: 'agent-' + a.id, left: a.label, right: a.builtIn ? agentWords(a) : `${a.cmd} · ${a.policy} · ${a.status}`, rwarn: a.failed, agent: a }));
+  it.push({ id: 'add-agent', left: 'Custom agent…', opens: true });
+  it.push({ label: 'Tracking', about: 'Lists Claude Code and Codex sessions on the Agents tab' });
+  it.push({ id: 'track-claude-code', left: 'Claude Code', right: track.claude, tool: 'claude' });
+  it.push({ id: 'track-codex', left: 'Codex', right: track.codex + (track.codex === 'Installed' ? '' : ' · enable hooks in config.toml'), tool: 'codex' });
+  it.push({ label: 'Tags', about: 'Words that tag a note as you type' });
+  tagRows.forEach(([t, w]) => it.push({ id: 'tag-' + t, left: '#' + t, right: w }));
+  it.push({ id: 'add-tag', left: 'Add tag rule…', opens: true });
+  it.push({ id: 'open-config', left: 'Open config.yaml', opens: true });
+  return it;
+}
+
+/* Hooks: the rows the tab's actions work on (Space on/off, → fields, New hook…, Set up morning brief) */
+const hookRows = [
+  { id: 'brief', time: '08:30', title: 'Morning brief', day: 'tomorrow', res: 'ran 41 s, today 08:30', on: true,
+    f: { Title: 'Morning brief', 'Time of day': '08:30', Days: 'weekdays', Agent: 'claude', 'If missed': '2h' } },
+  { id: 'changelog', time: '18:00', title: 'End-of-day changelog', day: '', res: 'ran 12 s, yesterday 18:00', on: true,
+    f: { Title: 'End-of-day changelog', 'Time of day': '18:00', Days: 'daily', Agent: 'codex', 'If missed': 'skip' } },
+  { id: 'review', time: '17:00', title: 'Weekly review', day: '', res: 'not run yet', on: false,
+    f: { Title: 'Weekly review', 'Time of day': '17:00', Days: 'fri', Agent: 'claude', 'If missed': 'skip' } },
+];
+function hooksItems() {
+  const it = [];
+  hookRows.filter(h => !(st.noBrief && h.id === 'brief')).forEach(h => {
+    it.push({ id: 'hook-' + h.id, hook: h });
+    if (st.open === h.id) {
+      it.push({ id: `hook-${h.id}-Enabled`, sub: true, left: 'Enabled', right: h.on ? 'On' : 'Off', h, field: 'Enabled' });
+      Object.entries(h.f).forEach(([k, v]) => it.push({ id: `hook-${h.id}-${k}`, sub: true, left: k, right: v, h, field: k }));
+    }
+  });
+  it.push({ id: 'new-hook', left: 'New hook…', plain: true });
+  if (st.noBrief) it.push({ id: 'setup-brief', left: 'Set up morning brief', plain: true });
+  return it;
+}
+const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : [];
+const pickable = it => !it.label && !it.nopick;
+
+function rowHTML(it) {
+  if (it.label) return `<div class="slabel"><span>${it.label}</span>${it.about ? `<span class="about">${it.about}</span>` : ''}</div>`;
+  const pick = it.id === st.pick ? ' pick' : '';
+  if (it.hook) {
+    const h = it.hook;
+    return `<div class="hrow${pick}${h.on ? '' : ' off'}" data-id="${it.id}"><time>${h.on ? h.time : 'Off'}</time><span><span class="ti">${h.title}</span>${h.on && h.day ? `<span class="day">${h.day}</span>` : ''}<span class="res">${h.res}</span></span></div>`;
+  }
+  return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r${it.rwarn ? ' warn' : ''}">${it.right}</span>` : ''}${it.opens ? '<span class="chev">›</span>' : ''}</div>`;
+}
 
 function renderBody() {
   const t = tabs[st.tab];
-  body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
-    ? `<p class="summary">${t.summary.join('<br>')}</p>`
-    : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
+  body.dataset.tab = st.tab;
+  if (st.tab === 'settings') {
+    body.innerHTML = `<div class="rows" id="rows">${settingsItems().map(rowHTML).join('')}</div>`;
+  } else if (st.tab === 'hooks' && st.view === 'list') {
+    body.innerHTML = `<p class="label">${t.label}</p><div class="rows" id="rows">${hooksItems().map(rowHTML).join('')}</div>`;
+  } else {
+    body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
+      ? (st.tab === 'today' && st.summaryFailed
+        ? `<p class="label" style="color:var(--ink-3);margin:0">The summary agent failed · Settings shows why</p>`   // one dim line, in place of nothing
+        : `<p class="summary">${t.summary.join('<br>')}</p>`)
+      : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
+  }
   document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === st.tab));
   document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === st.view));
+  $('#seg').hidden = st.tab === 'settings';
+  foot(); updateStrip(); reveal();
   fit();
+}
+
+/* the pick scrolls into view, as the panel's RevealRow does */
+function reveal() {
+  const rows = $('#rows'), p = rows && rows.querySelector('.pick');
+  if (!rows) return;
+  rows.scrollTop = 0;
+  if (p && p.offsetTop + p.offsetHeight > rows.clientHeight) rows.scrollTop = p.offsetTop + p.offsetHeight - rows.clientHeight;
+}
+
+/* the footer's keys follow what Enter does on the tab (below.rs) */
+function foot() {
+  const k = (a, b) => `<span><b>${a}</b>${b}</span>`;
+  let h = '';
+  if (st.tab === 'settings') h = k('↵', 'change') + k('⌘⌫', 'remove');
+  else if (st.tab === 'hooks' && st.view === 'list') h = k('␣', 'on/off') + k('⌘R', 'run') + k('→', 'edit') + k('⌘E', 'open');
+  else if (st.tab !== 'brief' && st.view === 'list') h = k('↵', 'open');
+  $('#keys').innerHTML = h + k('⌘1–5', 'switch') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
+}
+
+/* The field row's right end. A mode or a refusal takes it over from the save hint, as field_note does. */
+function modeNote() {
+  const t = st.target;
+  if (st.problem) return { words: st.problem, warn: true };
+  if (st.mode === 'edit') return { words: '↵ set · esc cancel' };
+  if (st.mode === 'choose') return { words: '↵ pick · esc cancel' };
+  if (st.mode === 'confirm') return { words: `Sends your notes to ${recipient(input.value.trim())} · ↵ confirm · esc cancel` };
+  if (st.mode === 'record') return { words: 'esc cancel' };
+  if (st.saved) return { words: 'Saved' };
+  return null;
 }
 
 /* what the note will become, folded into the save hint; the default (a plain note) says nothing extra */
@@ -262,8 +471,94 @@ function infer(text) {
   return [kind, tag].filter(Boolean);
 }
 function updateStrip() {
+  const note = modeNote();
+  hint.classList.toggle('warn', !!(note && note.warn));
+  if (note) { hint.textContent = note.words; return; }
   const parts = infer(input.value.trim());
   hint.innerHTML = '↵ save' + (parts.length ? ' as' + parts.map(p => `<b>${p}</b>`).join('') : '');
+}
+
+/* ---------- the field as the value editor ---------- */
+let savedTimer = 0;
+function saved() { st.saved = true; clearTimeout(savedTimer); savedTimer = setTimeout(() => { st.saved = false; updateStrip(); }, 1400); }
+function enterMode(mode, target, seed) {
+  if (!st.mode) draft = input.value;           // the draft is parked, never edited
+  st.mode = mode; st.target = target; st.problem = '';
+  input.value = seed || '';
+  input.placeholder = target && target.placeholder || 'What just happened?';
+  $('#chip').textContent = target && target.title || ''; $('#chip').hidden = !(target && target.title);
+  if (seed) input.select();
+  updateStrip();
+}
+function leaveMode() {
+  if (!st.mode) return;
+  if (st.mode === 'choose') { st.pick = st.target.back; st.mode = null; renderBody(); }
+  st.mode = null; st.target = null; st.problem = '';
+  input.value = draft; input.placeholder = 'What just happened?';
+  $('#chip').hidden = true;
+  updateStrip();
+}
+function commitValue() {
+  const t = st.target, v = input.value.trim();
+  if (st.mode === 'choose') {                    // a picked agent asks before notes go to its provider
+    const it = settingsItems().find(i => i.id === st.pick);
+    if (!it) return;
+    if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' }); }
+    if (!it.choice) { t.cfg[2] = ''; leaveMode(); saved(); return renderBody(); }
+    input.value = it.choice; st.mode = 'confirm'; return updateStrip();
+  }
+  if (t.kind === 'num' && !/^\d+$/.test(v)) { st.problem = `${t.key} takes a whole number of ${t.unitName}`; return updateStrip(); }
+  if (t.kind === 'agent' && v && st.mode === 'edit') { st.mode = 'confirm'; return updateStrip(); }   // two steps: note text goes to a provider
+  if (t.field) { t.row.f[t.field] = v; if (t.field === 'Title') t.row.title = v; }
+  else if (t.cfg) t.cfg[2] = v;
+  leaveMode(); saved(); renderBody();
+}
+function pickKey(e) {
+  const list = items().filter(pickable);
+  const i = list.findIndex(it => it.id === st.pick);
+  const d = e.key === 'ArrowUp' ? -1 : 1;
+  st.pick = list[i < 0 ? (d > 0 ? 0 : list.length - 1) : (i + d + list.length) % list.length].id;
+  renderBody();
+}
+function enterRow() {
+  const it = items().find(i => i.id === st.pick);
+  if (!it) return;
+  if (it.cfg) {
+    const c = it.cfg;
+    if (c[3] === 'bool') { c[2] = c[2] === 'true' ? 'false' : 'true'; saved(); renderBody(); }
+    else if (c[3] === 'chord') enterMode('record', { title: c[1], cfg: c, placeholder: 'Press the new shortcut' });
+    else if (c[3] === 'agent') {
+      enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
+      st.pick = 'choice-' + Math.max(0, agentRows.findIndex(a => a.id === c[2])); renderBody();
+    }
+    else enterMode('edit', { title: c[1], key: c[0], kind: c[3], unitName: c[4], cfg: c }, c[2]);
+  } else if (it.agent && it.agent.builtIn) { /* a built-in has no entry in config.yaml to carry a policy */ }
+  else if (it.agent) { it.agent.policy = it.agent.policy === 'notes only' ? 'notes and cwd' : 'notes only'; saved(); renderBody(); }
+  else if (it.id === 'add-agent') enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' });
+  else if (it.id === 'add-tag') enterMode('edit', { title: 'rule', placeholder: 'tag word [word…]', add: 'tag' });
+  else if (it.tool) { const k = it.tool; track[k] = track[k] === 'Installed' ? 'Not installed' : 'Installed'; saved(); renderBody(); }
+  else if (it.sub && it.field === 'Enabled') { it.h.on = !it.h.on; saved(); renderBody(); }
+  else if (it.sub) enterMode('edit', { title: it.field, row: it.h, field: it.field }, it.right);
+}
+function record(e) {
+  if (e.key === 'Escape') { e.preventDefault(); return leaveMode(); }
+  const fn = /^F\d+$/.test(e.key);
+  if (!fn && !(e.metaKey || e.ctrlKey || e.altKey)) { st.problem = ''; return e.preventDefault(); }
+  e.preventDefault();
+  const name = fn ? e.key.toLowerCase() : e.code === 'Space' ? 'space' : /^(Key|Digit)/.test(e.code) ? e.code.slice(-1).toLowerCase() : null;
+  if (!name) return;
+  st.target.cfg[2] = [e.metaKey && 'cmd', e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', name].filter(Boolean).join('+');
+  leaveMode(); saved(); renderBody();
+}
+function hookKey(e) {
+  const it = items().find(i => i.id === st.pick);
+  if (!it || !it.hook) return false;
+  const h = it.hook;
+  if (e.key === ' ') { h.on = !h.on; if (!h.on && st.open === h.id) st.open = null; saved(); }
+  else if (e.key === 'ArrowRight' && h.on) st.open = h.id;
+  else if (e.key === 'ArrowLeft') st.open = null;
+  else return false;
+  renderBody(); return true;
 }
 
 /* the shell's height is set explicitly so the reveal can animate */
@@ -311,7 +606,7 @@ async function summon() {
 
 async function hide({ msg = '' } = {}) {
   if (!st.shown) return;
-  clearMods();
+  clearMods(); leaveMode();
   const g = ++gen; st.shown = false;
   input.blur();
   if (panel.dataset.stage === 'full') { stage('field'); if (!await later(300, g)) return; }
@@ -328,30 +623,51 @@ async function hide({ msg = '' } = {}) {
 }
 
 /* ---------- keys ---------- */
-input.addEventListener('input', updateStrip);
+// Opening Settings picks its first row, so the highlight shows where Enter lands.
+const goTab = t => {
+  st.tab = t;
+  if (t === 'settings' && !items().some(it => it.id === st.pick)) st.pick = (items().find(pickable) || {}).id ?? null;
+  renderBody();
+};
+input.addEventListener('input', () => {
+  st.problem = '';
+  if (st.mode === 'confirm') st.mode = 'edit';   // typing again withdraws a confirmation
+  if (st.mode === 'record' || st.mode === 'choose') input.value = '';
+  updateStrip();
+});
 input.addEventListener('keydown', e => {
+  if (st.mode === 'record') return record(e);
   if (e.key === 'Enter') {
     e.preventDefault();
-    if (input.value.trim()) { input.value = ''; updateStrip(); hide({ msg: 'Saved locally' }); }
+    if (st.mode === 'confirm') { st.target.cfg[2] = input.value.trim(); leaveMode(); saved(); renderBody(); }
+    else if (st.mode) commitValue();
+    else if (input.value.trim()) { input.value = ''; updateStrip(); hide({ msg: 'Saved locally' }); }
+    else enterRow();
   } else if (e.key === 'Escape') {
-    e.preventDefault(); hide();                       // the draft stays for next time
+    e.preventDefault();
+    if (st.mode) leaveMode(); else hide();             // Esc cancels an edit first; the draft stays for next time
   } else if (e.key === 'Tab') {
     e.preventDefault();
     const i = order.indexOf(st.tab), d = e.shiftKey ? -1 : 1;
-    st.tab = order[(i + d + order.length) % order.length]; renderBody();
+    goTab(order[(i + d + order.length) % order.length]);
+  } else if (st.mode === 'choose' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault(); pickKey(e);
+  } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab === 'hooks' && st.view === 'list'))) {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
+    else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
   }
 });
-/* ⌘1–4 jump to a tab; holding ⌘ alone reveals the numbers */
+/* ⌘1–5 jump to a tab and ⌘, opens Settings; holding ⌘ alone reveals the numbers */
 let modsTimer = 0;
 const clearMods = () => { clearTimeout(modsTimer); panel.classList.remove('mods'); };
 document.addEventListener('keydown', e => {
   if (!st.shown) return;
   if (e.key === 'Meta' || e.key === 'Control') { clearTimeout(modsTimer); modsTimer = setTimeout(() => panel.classList.add('mods'), 250); return; }
   clearTimeout(modsTimer);
-  const n = /^Digit([1-4])$/.exec(e.code);
-  if (n && (e.metaKey || e.ctrlKey) && panel.dataset.stage === 'full') {
-    e.preventDefault(); st.tab = order[+n[1] - 1]; renderBody();
-  }
+  if (st.mode || panel.dataset.stage !== 'full' || !(e.metaKey || e.ctrlKey)) return;
+  const n = /^Digit([1-5])$/.exec(e.code);
+  if (n) { e.preventDefault(); goTab(order[+n[1] - 1]); }
+  else if (e.code === 'Comma') { e.preventDefault(); goTab('settings'); }
 }, true);
 document.addEventListener('keyup', e => { if (e.key === 'Meta' || e.key === 'Control') clearMods(); });
 window.addEventListener('blur', clearMods);
@@ -361,12 +677,44 @@ document.addEventListener('keydown', e => {
   if (chord) { e.preventDefault(); return st.shown ? hide() : summon(); }
   if (!st.shown && e.code === 'Space' && !e.target.closest('.controls')) { e.preventDefault(); summon(); }
 });
-$('#tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; st.tab = b.dataset.tab; renderBody(); input.focus(); });
+document.querySelector('.r-tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; leaveMode(); goTab(b.dataset.tab); input.focus(); });
 $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
+// A click picks the row and does what Enter does, as in the panel.
+body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r) return;
+  if (st.mode === 'choose') { st.pick = r.dataset.id; commitValue(); renderBody(); return input.focus(); }
+  if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
 document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
 $('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
 $('#t-slow').addEventListener('change', e => document.documentElement.style.setProperty('--k', e.target.checked ? 7 : 1.4));
 window.addEventListener('resize', () => { document.documentElement.style.setProperty('--w', W() + 'px'); fit(); });
+
+/* ---------- review states: jump straight to a Settings or Hooks state ---------- */
+const mocks = {
+  'Capture (Today)': () => { goTab('today'); },
+  'Today: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
+  'Agents': () => { st.view = 'list'; goTab('agents'); },
+  'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
+  'Settings: choosing an agent': () => { st.pick = 'setting-brief.agent'; goTab('settings'); enterRow(); },
+  'Settings': () => { st.pick = null; goTab('settings'); },  // goTab picks the first row
+  'Settings: a row picked': () => { st.pick = 'setting-notes_dir'; goTab('settings'); },
+  'Settings: editing a value': () => { st.pick = 'setting-notes_dir'; goTab('settings'); enterRow(); input.value = '~/Documents/Sigil'; input.select(); updateStrip(); },
+  'Settings: recording a hotkey': () => { st.pick = 'setting-hotkey'; goTab('settings'); enterRow(); },
+  'Settings: confirm a provider': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); input.value = 'claude'; commitValue(); },
+  'Settings: a refused value': () => { st.pick = 'setting-summary.refresh_minutes'; goTab('settings'); enterRow(); input.value = 'soon'; commitValue(); },
+  'Settings: config error + restart': () => { st.notices = true; st.pick = 'notice-error'; goTab('settings'); },
+  'Hooks': () => { st.view = 'list'; st.pick = null; goTab('hooks'); },
+  'Hooks: a disabled hook picked': () => { st.view = 'list'; st.pick = 'hook-review'; goTab('hooks'); },
+  'Hooks: a hook expanded': () => { st.view = 'list'; st.pick = 'hook-brief'; st.open = 'brief'; goTab('hooks'); },
+  'Hooks: no brief hook yet': () => { st.view = 'list'; st.noBrief = true; st.pick = 'setup-brief'; goTab('hooks'); },
+};
+function applyMock(name) {
+  leaveMode(); st.notices = false; st.open = null; st.noBrief = false; st.summaryFailed = false; st.saved = false;
+  mocks[name]();
+}
+const sel = $('#mock');
+Object.keys(mocks).forEach(n => sel.add(new Option(n, n)));
+sel.addEventListener('change', () => { applyMock(sel.value); input.focus(); });
+window.mock = name => { sel.value = name; applyMock(name); };   // for screenshots: mock('Settings')
 
 document.documentElement.style.setProperty('--w', W() + 'px');
 renderBody();

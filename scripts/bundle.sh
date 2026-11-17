@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds Sigil Notes.app around target/release/sigil. By default it hands the bundle to Rune's
+# Builds target/release/sigil, then Sigil Notes.app around it. With --bin PATH it skips the build
+# and bundles that executable instead. By default it hands the bundle to Rune's
 # scripts/mac-app, which installs it in ~/Applications, registers the sigil:// scheme and launches
 # it. With --out DIR it only writes the bundle there and touches nothing else.
 set -euo pipefail
@@ -8,11 +9,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 name="Sigil Notes"
 id="io.github.morozred.sigil-notes"
 bin="$root/target/release/sigil"
-suffix="" out=""
+suffix="" out="" built_bin=1
 
 usage() {
   echo "usage: scripts/bundle.sh [--suffix NAME] [--bin PATH] [--out DIR]" >&2
   echo "  --suffix  lane bundle: id and name get the suffix, so it never replaces the real app" >&2
+  echo "  --bin     bundle this executable instead of building target/release/sigil" >&2
   echo "  --out     build the .app in DIR and stop, without installing or launching" >&2
   exit 2
 }
@@ -20,7 +22,7 @@ usage() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --suffix) suffix="${2:?--suffix needs a name}"; shift 2 ;;
-    --bin) bin="${2:?--bin needs a path}"; shift 2 ;;
+    --bin) bin="${2:?--bin needs a path}"; built_bin=0; shift 2 ;;
     --out) out="${2:?--out needs a folder}"; shift 2 ;;
     *) usage ;;
   esac
@@ -30,6 +32,9 @@ if [ -n "$suffix" ]; then
   [[ "$suffix" =~ ^[a-z0-9]+$ ]] || { echo "bundle.sh: --suffix is lowercase letters and digits" >&2; exit 2; }
   name="$name $suffix"
   id="$id.$suffix"
+fi
+if [ "$built_bin" = 1 ]; then
+  (cd "$root" && cargo build --release -p sigil)
 fi
 [ -x "$bin" ] || { echo "bundle.sh: no executable at $bin; run cargo build --release -p sigil" >&2; exit 1; }
 

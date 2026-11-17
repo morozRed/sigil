@@ -3,6 +3,7 @@
 pub mod agent_step;
 mod brief_note;
 pub mod catchup;
+pub mod edit;
 pub mod hook;
 pub mod launchd;
 pub mod overview;

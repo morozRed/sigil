@@ -106,7 +106,11 @@ fn prompt_wait_resume_stop_walks_states() {
 
 #[test]
 fn waiting_then_resumed_is_running_again() {
-    let waiting = LiveSession::start(&event(EventKind::NeedsYou, t(0)), None, NoteId::generate());
+    let waiting = LiveSession::start(
+        &event(EventKind::NeedsYou { ask: None }, t(0)),
+        None,
+        NoteId::generate(),
+    );
     assert_eq!(waiting.state, AgentState::WaitingOnYou);
     let resumed = waiting
         .apply(&event(EventKind::Resumed, t(5)))
@@ -117,10 +121,16 @@ fn waiting_then_resumed_is_running_again() {
     assert_eq!(resumed.apply(&event(EventKind::Resumed, t(9))), None);
 
     let done = resumed
-        .apply(&event(EventKind::TurnDone { interrupted: false }, t(10)))
+        .apply(&event(
+            EventKind::TurnDone {
+                interrupted: false,
+                reply: None,
+            },
+            t(10),
+        ))
         .expect("stop changes the state");
     let again = done
-        .apply(&event(EventKind::Prompted, t(20)))
+        .apply(&event(EventKind::Prompted { prompt: None }, t(20)))
         .expect("a prompt after done runs again");
     assert_eq!(again.state, AgentState::Running);
 }
@@ -210,9 +220,15 @@ fn silent_24h_session_reads_done_stale() {
     let store = LiveStore::new(&home.paths);
     let mut sessions = Vec::new();
     for (id, kind) in [
-        ("running", EventKind::Prompted),
-        ("waiting", EventKind::NeedsYou),
-        ("stopped", EventKind::TurnDone { interrupted: false }),
+        ("running", EventKind::Prompted { prompt: None }),
+        ("waiting", EventKind::NeedsYou { ask: None }),
+        (
+            "stopped",
+            EventKind::TurnDone {
+                interrupted: false,
+                reply: None,
+            },
+        ),
     ] {
         let mut live = LiveSession::start(&event(kind, t(0)), None, NoteId::generate());
         live.session = id.parse().expect("a session id");
@@ -258,7 +274,11 @@ fn silent_24h_session_reads_done_stale() {
 
 #[test]
 fn table_prints_the_plan_example() {
-    let mut live = LiveSession::start(&event(EventKind::Prompted, t(0)), None, NoteId::generate());
+    let mut live = LiveSession::start(
+        &event(EventKind::Prompted { prompt: None }, t(0)),
+        None,
+        NoteId::generate(),
+    );
     assert_eq!(
         table(std::slice::from_ref(&live), t(4 * 60 + 10)),
         "claude-code  running  rune  4m\n"
@@ -347,7 +367,11 @@ fn an_older_event_does_not_overwrite_a_later_one() {
 fn load_names_damaged_files_and_keeps_the_good_ones() {
     let home = home();
     let store = LiveStore::new(&home.paths);
-    let good = LiveSession::start(&event(EventKind::Prompted, t(0)), None, NoteId::generate());
+    let good = LiveSession::start(
+        &event(EventKind::Prompted { prompt: None }, t(0)),
+        None,
+        NoteId::generate(),
+    );
     store.put(&good).expect("writes");
     let dir = home.paths.state.join("agents");
     let bad = dir.join("claude-code-broken.json");
@@ -371,7 +395,11 @@ fn a_fifo_is_reported_without_blocking_session_reads() {
 
     let home = home();
     let store = LiveStore::new(&home.paths);
-    let good = LiveSession::start(&event(EventKind::Prompted, t(0)), None, NoteId::generate());
+    let good = LiveSession::start(
+        &event(EventKind::Prompted { prompt: None }, t(0)),
+        None,
+        NoteId::generate(),
+    );
     store.put(&good).expect("writes");
     let tool = AgentTool::ClaudeCode;
     let session = "fifo".parse().unwrap();
@@ -394,4 +422,59 @@ fn a_fifo_is_reported_without_blocking_session_reads() {
     assert_eq!(loaded.damaged[0].path, path);
     assert!(loaded.damaged[0].reason.contains("not a regular file"));
     assert!(one.unwrap_err().contains("not a regular file"));
+}
+
+#[test]
+fn a_post_tool_use_while_running_changes_nothing() {
+    let prompted = EventKind::Prompted {
+        prompt: Some("fix it".into()),
+    };
+    let running = LiveSession::start(&event(prompted, t(0)), None, NoteId::generate());
+    assert_eq!(running.apply(&event(EventKind::Resumed, t(5))), None);
+}
+
+#[test]
+fn a_queued_prompt_changes_the_detail_and_keeps_the_turn() {
+    let prompt = |text: &str| EventKind::Prompted {
+        prompt: Some(text.into()),
+    };
+    let running = LiveSession::start(&event(prompt("first"), t(0)), None, NoteId::generate());
+    let queued = running
+        .apply(&event(prompt("second"), t(5)))
+        .expect("a new prompt is a change");
+    assert_eq!(queued.state, AgentState::Running);
+    assert_eq!(queued.since, t(0), "the state did not move");
+    assert_eq!(queued.last_event, t(5));
+    assert_eq!(queued.detail.turn_started, Some(t(0)));
+    assert_eq!(
+        queued.detail.prompt.as_ref().map(|p| p.as_str()),
+        Some("second")
+    );
+    assert_eq!(
+        queued.apply(&event(prompt("second"), t(6))),
+        None,
+        "the same prompt again is not a change"
+    );
+}
+
+#[test]
+fn live_json_from_before_the_detail_existed_still_loads() {
+    let old = r#"{
+        "tool": "claude-code",
+        "session": "s1",
+        "cwd": "/Users/you/sources/rune",
+        "branch": "router",
+        "state": "running",
+        "since": "2026-11-11T14:00:00Z",
+        "started": "2026-11-11T13:00:00Z",
+        "last_event": "2026-11-11T14:00:00Z",
+        "note": "01HZX3JQ4M0000000000000000"
+    }"#;
+    let live: LiveSession = serde_json::from_str(old).expect("an old file loads");
+    assert_eq!(live.detail, crate::detail::Detail::default());
+    let again = serde_json::to_string(&live).expect("serialises");
+    assert!(
+        !again.contains("detail"),
+        "an empty detail writes nothing: {again}"
+    );
 }

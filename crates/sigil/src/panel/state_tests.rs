@@ -150,7 +150,12 @@ fn hotkey_toggles_shown_and_hidden() {
     let (mut p, _) = panel();
     assert_eq!(
         p.on_hotkey(),
-        vec![Effect::Capture, Effect::Place, Effect::Show]
+        vec![
+            Effect::Capture,
+            Effect::CheckConfig,
+            Effect::Place,
+            Effect::Show
+        ]
     );
     assert!(p.shown);
     p.on_focus(true);
@@ -439,4 +444,29 @@ fn a_stale_autosave_cannot_clean_the_latest_revision() {
         p.on_dismiss(),
         vec![Effect::SaveDraft(p.draft.clone()), Effect::Hide]
     );
+}
+
+#[test]
+fn a_summon_checks_the_config_file_once_before_the_panel_shows() {
+    let (mut p, _) = panel();
+    let effects = p.on_hotkey();
+    let checks = effects
+        .iter()
+        .filter(|e| **e == Effect::CheckConfig)
+        .count();
+    assert_eq!(checks, 1, "{effects:?}");
+    let at = |e: Effect| effects.iter().position(|x| *x == e).unwrap();
+    assert!(at(Effect::CheckConfig) < at(Effect::Show));
+    p.on_focus(false);
+    assert!(
+        !p.on_hotkey().contains(&Effect::CheckConfig),
+        "a refocus does not stat"
+    );
+}
+
+#[test]
+fn a_forced_reload_is_its_own_effect_apart_from_the_summon_check() {
+    assert_ne!(Effect::ReloadConfig, Effect::CheckConfig);
+    let (mut p, _) = summoned();
+    assert!(!p.on_dismiss().contains(&Effect::ReloadConfig));
 }

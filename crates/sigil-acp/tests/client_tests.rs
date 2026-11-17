@@ -735,3 +735,73 @@ fn ask_checks_its_cwd_and_note_before_any_agent_starts() {
         Err(sigil_acp::Error::Store(_))
     ));
 }
+
+/// What `status` says about the agent this launch runs, as a config naming it.
+fn status_of(home: &Home, launch: &Launch) -> sigil_acp::AgentStatus {
+    let config = Config {
+        agents: vec![sigil_core::config::AgentProfile {
+            id: launch.agent.clone(),
+            command: launch.command.clone(),
+            args: launch.args.clone(),
+            env: BTreeMap::new(),
+            policy: launch.policy,
+        }],
+        ..Config::default()
+    };
+    sigil_acp::status(&home.paths, &config, &launch.agent)
+}
+
+#[test]
+fn a_finished_turn_is_recorded_as_working_and_a_crash_as_failed() {
+    let home = home();
+    let launch = fake(&[]);
+    assert_eq!(status_of(&home, &launch), sigil_acp::AgentStatus::Untried);
+
+    ask(&home, &launch, None);
+    assert!(matches!(
+        status_of(&home, &launch),
+        sigil_acp::AgentStatus::Worked { .. }
+    ));
+    assert!(home.paths.state.join("acp/fake.json").is_file());
+
+    let crashing = fake(&["--updates", "10", "--crash-after", "3"]);
+    ask(&home, &crashing, None);
+    match status_of(&home, &crashing) {
+        sigil_acp::AgentStatus::Failed { reason, .. } => {
+            assert!(reason.contains("exit status: 3"), "{reason}");
+            assert!(!reason.contains('\n'));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The record belongs to the profile that crashed, so the earlier profile reads as untried.
+    assert_eq!(status_of(&home, &launch), sigil_acp::AgentStatus::Untried);
+}
+
+#[test]
+fn a_cancelled_turn_says_nothing_about_whether_the_agent_works() {
+    let home = home();
+    let launch = fake(&["--updates", "2000", "--delay-ms", "5"]);
+    run(&home, &launch, question(&home), Stop::OnFirstText);
+    assert_eq!(status_of(&home, &launch), sigil_acp::AgentStatus::Untried);
+}
+
+#[test]
+fn a_timed_out_check_is_recorded_and_an_interrupted_one_is_not() {
+    let home = home();
+    let mut launch = fake(&[]);
+    launch.command = "/bin/sh".into();
+    launch.args = vec!["-c".into(), "sleep 600".into()];
+
+    let stop = async { tokio::time::sleep(Duration::from_millis(300)).await };
+    sigil_acp::check(&home.paths, &launch, Duration::from_secs(60), stop).unwrap_err();
+    assert_eq!(status_of(&home, &launch), sigil_acp::AgentStatus::Untried);
+
+    let stop = std::future::pending();
+    sigil_acp::check(&home.paths, &launch, Duration::from_millis(300), stop).unwrap_err();
+    match status_of(&home, &launch) {
+        sigil_acp::AgentStatus::Failed { reason, .. } => {
+            assert!(reason.contains("no answer to initialize"), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
+}

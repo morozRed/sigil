@@ -8,6 +8,7 @@ use sigil_core::{AgentTool, Config, Note, NoteId, Paths, Source, Store};
 
 use super::super::super::hint::HintState;
 use super::super::super::state::{Effect, Panel};
+use super::super::agent_card::Status;
 use super::super::{Keyed, Tab};
 use super::*;
 
@@ -39,6 +40,7 @@ fn live(tool: AgentTool, session: &str, state: AgentState, secs_ago: i64) -> Liv
         started: at(secs_ago + 600),
         last_event: at(secs_ago),
         note: NoteId::generate(),
+        detail: Default::default(),
     }
 }
 
@@ -111,7 +113,7 @@ fn snap(sessions: Vec<LiveSession>) -> Snapshot {
 fn texts(snap: &Snapshot) -> Vec<(&'static str, &str)> {
     snap.rows
         .iter()
-        .map(|r| (r.tool, r.text.as_str()))
+        .map(|r| (r.card.tool, r.card.detail.as_str()))
         .collect()
 }
 
@@ -142,7 +144,7 @@ fn waiting_sorts_first() {
         waiting("asking", 300),
         running("older", 400),
     ]);
-    let order: Vec<Status> = shown.rows.iter().map(|r| r.status).collect();
+    let order: Vec<Status> = shown.rows.iter().map(|r| r.card.status).collect();
     assert_eq!(
         order,
         [
@@ -161,27 +163,6 @@ fn waiting_sorts_first() {
 }
 
 #[test]
-fn label_counts_states() {
-    let label = |sessions| snap(sessions).label;
-    assert_eq!(label(vec![]), "Agents");
-    assert_eq!(
-        label(vec![
-            waiting("a", 5),
-            running("b", 5),
-            running("c", 5),
-            done("d", 5)
-        ]),
-        "1 waiting on you · 2 agents running"
-    );
-    assert_eq!(label(vec![running("b", 5)]), "1 agent running");
-    assert_eq!(
-        label(vec![waiting("a", 5), waiting("b", 5)]),
-        "2 waiting on you"
-    );
-    assert_eq!(label(vec![done("d", 5)]), "No agents running");
-}
-
-#[test]
 fn rows_read_as_the_design_words_them() {
     let shown = snap(vec![
         waiting("asking", 90),
@@ -191,34 +172,16 @@ fn rows_read_as_the_design_words_them() {
     assert_eq!(
         texts(&shown),
         [
-            ("codex", "waiting on you · rune/router"),
-            ("claude", "running · rune/router · 12m"),
-            ("claude", "done · 3m ago"),
+            ("codex", "needs you"),
+            ("claude", "running 12m"),
+            ("claude", "finished turn 3m ago"),
         ]
     );
     let mut no_branch = running("plain", 60);
     no_branch.branch = None;
-    assert_eq!(snap(vec![no_branch]).rows[0].text, "running · rune · 1m");
-}
-
-#[test]
-fn elapsed_formats_minutes_and_hours() {
-    for (secs, want) in [
-        (-5, "<1m"),
-        (0, "<1m"),
-        (59, "<1m"),
-        (60, "1m"),
-        (719, "11m"),
-        (3599, "59m"),
-        (3600, "1h"),
-        (3900, "1h 5m"),
-        (86399, "23h 59m"),
-        (86400 * 2, "2d"),
-    ] {
-        assert_eq!(elapsed(secs), want, "{secs} s");
-    }
-    assert_eq!(ago(30), "just now");
-    assert_eq!(ago(7200), "2h ago");
+    let lone = snap(vec![no_branch]);
+    assert_eq!(lone.rows[0].card.headline, "rune");
+    assert_eq!(lone.rows[0].card.detail, "running 1m");
 }
 
 #[test]
@@ -243,7 +206,7 @@ fn stale_session_never_shows_running() {
         ["claude-code-quiet"],
         "past a day, SG-07 calls it done and the list drops it"
     );
-    assert_eq!(agents.rows[0].status, Status::Running);
+    assert_eq!(agents.rows[0].card.status, Status::Running);
 }
 
 #[test]
@@ -351,7 +314,7 @@ fn a_changed_state_bumps_the_generation() {
     store.put(&flipped).expect("put");
     read(&mut agents);
     assert!(agents.generation > generation);
-    assert_eq!(agents.rows[0].status, Status::Waiting);
+    assert_eq!(agents.rows[0].card.status, Status::Waiting);
 }
 
 #[test]
@@ -677,4 +640,23 @@ fn a_moved_note_that_is_gone_drops_the_pick() {
     assert!(panel.tabs.picked.is_some());
     panel.tabs.forget(&moved);
     assert_eq!(panel.tabs.picked, None);
+}
+
+#[test]
+fn the_snapshot_words_the_summary_on_the_worker_and_never_calls_finished_sessions_idle() {
+    let mut titled = running("titled", 800);
+    titled.detail.title = Some(sigil_agents::Excerpt::new("Fix router race").unwrap());
+    let shown = snap(vec![done("finished", 300), titled, waiting("asking", 200)]);
+    let lines: Vec<&str> = shown.summary.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "rune/router needs you · 3m",
+            "Fix router race has run 13m",
+            "rune/router finished 5m ago",
+        ]
+    );
+    let only_done = snap(vec![done("finished", 300)]);
+    assert_eq!(only_done.summary.len(), 1);
+    assert_eq!(only_done.label, "1 finished recently");
 }

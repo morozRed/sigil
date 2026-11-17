@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,18 +21,45 @@ const DEFAULT_PROMPT: &str = include_str!("../../../../defaults/prompts/today.md
 const MAX_CONTEXT: usize = 48_000;
 const MAX_NOTE: usize = 6_000;
 const MAX_LINE: usize = 120;
+const MAX_LINES: usize = 3;
 
 #[derive(Default)]
 pub struct TodaySummary {
     worker: Option<Worker>,
     waker: Option<rune::Waker>,
+    paths: Option<Paths>,
     pub lines: Vec<Line>,
+    /// When the agent wrote `lines`, as local "HH:MM".
+    pub generated: Option<String>,
+    /// The agent's last run failed, so the Summary says so instead of showing nothing.
+    pub failed: bool,
 }
 
 impl TodaySummary {
     pub fn attach(&mut self, paths: Paths, config: Config) {
-        if config.summary.agent.is_some() {
-            self.worker = Worker::spawn(paths, config).map_err(log).ok();
+        self.paths = Some(paths);
+        self.set_config(config);
+    }
+
+    /// Swaps the config of a running summary. The worker keeps its thread, and the cache on disk
+    /// and the lines on screen stay, so a changed refresh interval or timeout costs nothing. A
+    /// job already asking its agent finishes with the config it started with. Naming no agent
+    /// stops the worker, and naming one starts it.
+    pub fn set_config(&mut self, config: Config) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        if config.summary.agent.is_none() {
+            if self.worker.take().is_some() {
+                self.lines.clear();
+                self.generated = None;
+            }
+            self.failed = false;
+            return;
+        }
+        match &self.worker {
+            Some(worker) => *worker.config.lock().unwrap() = config,
+            None => self.worker = Worker::spawn(paths, config).map_err(log).ok(),
         }
     }
 
@@ -55,22 +83,52 @@ impl TodaySummary {
         let Some(worker) = &self.worker else {
             return false;
         };
-        let Some(lines) = worker.results.try_iter().last() else {
-            return false;
+        let failed = worker.failed.load(Ordering::Relaxed);
+        let moved = std::mem::replace(&mut self.failed, failed) != failed;
+        let Some(Published { lines, generated }) = worker.results.try_iter().last() else {
+            return moved;
         };
-        if lines == self.lines {
-            return false;
+        if lines == self.lines && generated == self.generated {
+            return moved;
         }
         self.lines = lines;
+        self.generated = generated;
         true
+    }
+}
+
+/// What the worker hands the panel: the Summary's lines and when the agent wrote them.
+#[derive(Debug, Default, PartialEq)]
+struct Published {
+    lines: Vec<Line>,
+    generated: Option<String>,
+}
+
+impl Published {
+    fn empty() -> Published {
+        Published::default()
+    }
+
+    fn of(cache: &Cache, now: &Zoned) -> Published {
+        Published {
+            lines: cache.lines.iter().map(|line| Line::styled(line)).collect(),
+            generated: cache.generated.map(|at| {
+                let local = at.to_zoned(now.time_zone().clone());
+                format!("{:02}:{:02}", local.hour(), local.minute())
+            }),
+        }
     }
 }
 
 struct Worker {
     requests: SyncSender<Option<rune::Waker>>,
-    results: Receiver<Vec<Line>>,
+    results: Receiver<Published>,
+    /// Read at the start of each job, so `TodaySummary::set_config` applies to the next one.
+    config: Arc<Mutex<Config>>,
     stop: Option<oneshot::Sender<()>>,
     phase: Arc<Mutex<Phase>>,
+    /// Whether the agent's last recorded run failed. Written by the worker after each job.
+    failed: Arc<AtomicBool>,
     #[cfg(test)]
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -83,11 +141,15 @@ enum Phase {
 
 impl Worker {
     fn spawn(paths: Paths, config: Config) -> std::io::Result<Worker> {
+        let config = Arc::new(Mutex::new(config));
+        let shared = config.clone();
         let (requests, jobs) = mpsc::sync_channel::<Option<rune::Waker>>(1);
         let (send, results) = mpsc::channel();
         let (stop, mut cancelled) = oneshot::channel();
         let phase = Arc::new(Mutex::new(Phase::Preparing));
         let running = phase.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let failing = failed.clone();
         let thread = std::thread::Builder::new()
             .name("sigil-today-summary".into())
             .spawn(move || {
@@ -96,6 +158,7 @@ impl Worker {
                     if cancelled.try_recv() != Ok(None) {
                         break;
                     }
+                    let config = shared.lock().unwrap().clone();
                     let publish = |lines| {
                         if send.send(lines).is_ok()
                             && let Some(waker) = &waker
@@ -141,9 +204,21 @@ impl Worker {
                             Some(answer)
                         },
                     );
+                    // The status reads the agent's record and may probe the login PATH, so it is
+                    // asked here and never on the UI thread.
+                    let agent = config.summary.agent.as_ref().expect("configured worker");
+                    // A reply the Summary cannot use fails too, so the panel stops waiting on it.
+                    let now_failed = answer.is_err()
+                        || matches!(
+                            sigil_acp::status(&paths, &config, agent),
+                            sigil_acp::AgentStatus::Failed { .. }
+                        );
+                    let changed = failing.swap(now_failed, Ordering::Relaxed) != now_failed;
                     if let Err(error) = answer {
                         log(error);
-                        publish(Vec::new());
+                        publish(Published::empty());
+                    } else if changed && let Some(waker) = &waker {
+                        waker();
                     }
                 }
             })?;
@@ -152,8 +227,10 @@ impl Worker {
         Ok(Worker {
             requests,
             results,
+            config,
             stop: Some(stop),
             phase,
+            failed,
             #[cfg(test)]
             thread: Some(thread),
         })
@@ -184,13 +261,15 @@ struct Cache {
     digest: String,
     lines: Vec<String>,
     attempted: Option<Timestamp>,
+    /// When the agent wrote `lines`.
+    generated: Option<Timestamp>,
 }
 
 fn refresh(
     paths: &Paths,
     config: &Config,
     now: &Zoned,
-    publish: &impl Fn(Vec<Line>),
+    publish: &impl Fn(Published),
     stopped: impl FnOnce() -> bool,
     ask: impl FnOnce(String, Duration) -> Option<Result<String, String>>,
 ) -> Result<(), String> {
@@ -205,18 +284,20 @@ fn refresh(
     if cache.agent != agent.as_str() {
         cache.digest.clear();
         cache.lines.clear();
+        cache.generated = None;
     }
-    publish(cache.lines.iter().map(|line| Line::styled(line)).collect());
+    publish(Published::of(&cache, now));
 
     let prompt = prompt(paths)?;
     let context = context(paths, now, agent.as_str(), &prompt)?;
     if context.is_empty() {
-        publish(Vec::new());
+        publish(Published::empty());
         return Ok(());
     }
     if context.digest == cache.digest {
         return Ok(());
     }
+    let zoned = now;
     let now = now.timestamp();
     let interval = i64::from(config.summary.refresh_minutes).max(1) * 60;
     if cache.attempted.is_some_and(|at| {
@@ -243,13 +324,15 @@ fn refresh(
         Ok(lines) => {
             cache.digest = context.digest;
             cache.lines = lines;
+            cache.generated = Some(now);
             save_cache(&cache_path, &cache)?;
-            publish(cache.lines.iter().map(|line| Line::styled(line)).collect());
+            publish(Published::of(&cache, zoned));
             Ok(())
         }
         Err(reason) => {
             cache.digest.clear();
             cache.lines.clear();
+            cache.generated = None;
             save_cache(&cache_path, &cache)?;
             Err(reason)
         }
@@ -271,12 +354,23 @@ fn save_cache(path: &Path, cache: &Cache) -> Result<(), String> {
     write_atomic(path, text.as_bytes(), Mode::Replace).map_err(|error| error.to_string())
 }
 
+/// Takes the agent's reply as the Summary's lines. A reply longer than the Summary holds is cut
+/// down rather than thrown away: at most three lines, keeping any line about a waiting agent, and
+/// each shortened at a word to `MAX_LINE` characters.
 fn parse_lines(text: String) -> Result<Vec<String>, String> {
-    let lines: Vec<_> = text
+    let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .map(str::to_owned)
+        .collect();
+    let (waiting, rest): (Vec<&str>, Vec<&str>) =
+        lines.iter().partition(|line| super::Line::waits(line));
+    let waiting = &waiting[..waiting.len().min(MAX_LINES)];
+    let rest = &rest[..rest.len().min(MAX_LINES - waiting.len())];
+    let lines: Vec<String> = rest
+        .iter()
+        .chain(waiting)
+        .map(|line| shorten(line))
         .collect();
     if lines.is_empty() || !valid_lines(&lines) {
         return Err("expected one to three short summary lines".into());
@@ -284,8 +378,29 @@ fn parse_lines(text: String) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// `line` cut at a word to fit `MAX_LINE` characters, ending in "…". A cut that leaves a bold
+/// marker unpaired drops the markers, so no stray `**` shows.
+fn shorten(line: &str) -> String {
+    if line.chars().count() <= MAX_LINE {
+        return line.to_owned();
+    }
+    let limit = line
+        .char_indices()
+        .nth(MAX_LINE - 1)
+        .map_or(line.len(), |(at, _)| at);
+    let cut = line[..limit]
+        .rfind(' ')
+        .filter(|&at| at > 0)
+        .unwrap_or(limit);
+    let mut short = format!("{}…", line[..cut].trim_end_matches([' ', ',', ';', ':']));
+    if !short.matches("**").count().is_multiple_of(2) {
+        short = short.replace("**", "");
+    }
+    short
+}
+
 fn valid_lines(lines: &[String]) -> bool {
-    lines.len() <= 3
+    lines.len() <= MAX_LINES
         && lines.iter().all(|line| {
             !line.trim().is_empty()
                 && line.chars().count() <= MAX_LINE

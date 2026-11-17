@@ -76,7 +76,7 @@ impl fmt::Display for Schedule {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct WeekdaySet(u8);
 
-const DAYS: [(Weekday, &str); 7] = [
+pub(crate) const DAYS: [(Weekday, &str); 7] = [
     (Weekday::Monday, "mon"),
     (Weekday::Tuesday, "tue"),
     (Weekday::Wednesday, "wed"),
