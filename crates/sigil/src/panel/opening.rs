@@ -225,9 +225,13 @@ pub fn tick(state: &mut OpeningState, now: Instant, tx: &mut Tx) -> bool {
     if let Some(since) = state.closing {
         let elapsed = now.saturating_duration_since(since).as_secs_f32();
         tx.wake_after(Duration::ZERO);
-        // The fold rides the extension spring. After it, the window holds the field row.
+        // The fold rides the extension spring. Rune lands the layout of a commit no input caused,
+        // as the close's polls are, so the fold asks for its motion. After it, the window holds
+        // the field row.
         if elapsed >= FOLD {
             tx.instant();
+        } else {
+            tx.animated();
         }
         return true;
     }
