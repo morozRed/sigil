@@ -15,7 +15,7 @@ fn refresh(
         paths,
         config,
         now,
-        publish,
+        &|published: Published| publish(published.lines),
         || false,
         |prompt, timeout| Some(ask(prompt, timeout)),
     )
@@ -253,4 +253,29 @@ fn a_cut_through_bold_drops_the_unpaired_markers() {
 #[test]
 fn an_empty_reply_is_still_rejected() {
     assert!(parse_lines("  \n\n".into()).is_err());
+}
+
+#[test]
+fn the_summary_says_when_the_agent_wrote_it() {
+    let (_home, paths, config, now) = setup();
+    note(&paths, &now, "A note.");
+    let seen = RefCell::new(Vec::new());
+    let publish = |next: Published| seen.borrow_mut().push(next);
+    let ask = |_: String, _: Duration| Some(Ok("Done.".to_owned()));
+    super::refresh(&paths, &config, &now, &publish, || false, ask).unwrap();
+    let last = seen.borrow().last().map(|p| p.generated.clone());
+    assert_eq!(last, Some(Some("09:00".to_owned())));
+    assert_eq!(
+        seen.borrow()[0].generated,
+        None,
+        "nothing was generated before"
+    );
+
+    seen.borrow_mut().clear();
+    super::refresh(&paths, &config, &now, &publish, || false, |_, _| None).unwrap();
+    assert_eq!(
+        seen.borrow()[0].generated.as_deref(),
+        Some("09:00"),
+        "the cache keeps it"
+    );
 }

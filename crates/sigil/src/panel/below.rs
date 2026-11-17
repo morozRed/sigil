@@ -40,6 +40,10 @@ const SUMMARY_TYPE: TextStyle = TextStyle::new(17.0, 450.0)
     .lh(27.0)
     .tracking(-0.01 * 17.0)
     .features(FONT_FEATURES);
+/// A Summary line wraps to this many lines before it ends in "…".
+const SUMMARY_WRAP: usize = 2;
+/// Space between Summary lines, so a wrapped line reads as one item.
+const SUMMARY_GAP: f32 = 6.0;
 const FOOT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES);
 
 /// What the footer's keys say, which depends on what Enter does on the tab.
@@ -223,8 +227,12 @@ fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Opt
 }
 
 fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
+    let today_title = match &state.today_summary.generated {
+        Some(at) if !state.today_summary.lines.is_empty() => format!("Today so far · as of {at}"),
+        _ => "Today so far".to_owned(),
+    };
     let (title, lines) = match tab {
-        Tab::Today => ("Today so far", state.today_summary.lines.clone()),
+        Tab::Today => (today_title.as_str(), state.today_summary.lines.clone()),
         Tab::Brief => (
             "Morning brief",
             state
@@ -269,7 +277,8 @@ fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
                 .key(format!("summary-line-{at}"))
                 .font(style)
                 .color(INK_2.into())
-                .truncate()
+                .max_lines(SUMMARY_WRAP)
+                .mt(if at == 0 { 0.0 } else { SUMMARY_GAP })
         }))
 }
 

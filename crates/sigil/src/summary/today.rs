@@ -29,6 +29,8 @@ pub struct TodaySummary {
     waker: Option<rune::Waker>,
     paths: Option<Paths>,
     pub lines: Vec<Line>,
+    /// When the agent wrote `lines`, as local "HH:MM".
+    pub generated: Option<String>,
     /// The agent's last run failed, so the Summary says so instead of showing nothing.
     pub failed: bool,
 }
@@ -50,6 +52,7 @@ impl TodaySummary {
         if config.summary.agent.is_none() {
             if self.worker.take().is_some() {
                 self.lines.clear();
+                self.generated = None;
             }
             self.failed = false;
             return;
@@ -82,20 +85,44 @@ impl TodaySummary {
         };
         let failed = worker.failed.load(Ordering::Relaxed);
         let moved = std::mem::replace(&mut self.failed, failed) != failed;
-        let Some(lines) = worker.results.try_iter().last() else {
+        let Some(Published { lines, generated }) = worker.results.try_iter().last() else {
             return moved;
         };
-        if lines == self.lines {
+        if lines == self.lines && generated == self.generated {
             return moved;
         }
         self.lines = lines;
+        self.generated = generated;
         true
+    }
+}
+
+/// What the worker hands the panel: the Summary's lines and when the agent wrote them.
+#[derive(Debug, Default, PartialEq)]
+struct Published {
+    lines: Vec<Line>,
+    generated: Option<String>,
+}
+
+impl Published {
+    fn empty() -> Published {
+        Published::default()
+    }
+
+    fn of(cache: &Cache, now: &Zoned) -> Published {
+        Published {
+            lines: cache.lines.iter().map(|line| Line::styled(line)).collect(),
+            generated: cache.generated.map(|at| {
+                let local = at.to_zoned(now.time_zone().clone());
+                format!("{:02}:{:02}", local.hour(), local.minute())
+            }),
+        }
     }
 }
 
 struct Worker {
     requests: SyncSender<Option<rune::Waker>>,
-    results: Receiver<Vec<Line>>,
+    results: Receiver<Published>,
     /// Read at the start of each job, so `TodaySummary::set_config` applies to the next one.
     config: Arc<Mutex<Config>>,
     stop: Option<oneshot::Sender<()>>,
@@ -189,7 +216,7 @@ impl Worker {
                     let changed = failing.swap(now_failed, Ordering::Relaxed) != now_failed;
                     if let Err(error) = answer {
                         log(error);
-                        publish(Vec::new());
+                        publish(Published::empty());
                     } else if changed && let Some(waker) = &waker {
                         waker();
                     }
@@ -234,13 +261,15 @@ struct Cache {
     digest: String,
     lines: Vec<String>,
     attempted: Option<Timestamp>,
+    /// When the agent wrote `lines`.
+    generated: Option<Timestamp>,
 }
 
 fn refresh(
     paths: &Paths,
     config: &Config,
     now: &Zoned,
-    publish: &impl Fn(Vec<Line>),
+    publish: &impl Fn(Published),
     stopped: impl FnOnce() -> bool,
     ask: impl FnOnce(String, Duration) -> Option<Result<String, String>>,
 ) -> Result<(), String> {
@@ -255,18 +284,20 @@ fn refresh(
     if cache.agent != agent.as_str() {
         cache.digest.clear();
         cache.lines.clear();
+        cache.generated = None;
     }
-    publish(cache.lines.iter().map(|line| Line::styled(line)).collect());
+    publish(Published::of(&cache, now));
 
     let prompt = prompt(paths)?;
     let context = context(paths, now, agent.as_str(), &prompt)?;
     if context.is_empty() {
-        publish(Vec::new());
+        publish(Published::empty());
         return Ok(());
     }
     if context.digest == cache.digest {
         return Ok(());
     }
+    let zoned = now;
     let now = now.timestamp();
     let interval = i64::from(config.summary.refresh_minutes).max(1) * 60;
     if cache.attempted.is_some_and(|at| {
@@ -293,13 +324,15 @@ fn refresh(
         Ok(lines) => {
             cache.digest = context.digest;
             cache.lines = lines;
+            cache.generated = Some(now);
             save_cache(&cache_path, &cache)?;
-            publish(cache.lines.iter().map(|line| Line::styled(line)).collect());
+            publish(Published::of(&cache, zoned));
             Ok(())
         }
         Err(reason) => {
             cache.digest.clear();
             cache.lines.clear();
+            cache.generated = None;
             save_cache(&cache_path, &cache)?;
             Err(reason)
         }
