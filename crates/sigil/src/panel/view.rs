@@ -1,4 +1,4 @@
-use rune::{Color, Cx, El, SystemMaterial, TextStyle, col, edit_access, el, row, text_input};
+use rune::{Color, Cx, El, TextStyle, col, edit_access, el, row, text_input};
 use sigil::ui::keycap::{self, Part};
 
 use super::editing::FieldNote;
@@ -6,7 +6,7 @@ use super::tabs::Tab;
 use super::{Host, below, hint, keys, opening, toast};
 use sigil::ui::plate::FIELD_TYPE;
 use sigil::ui::tokens::{
-    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, GLASS_TINT, INK, INK_3, ORANGE, PLATE, SEG_ON, WIDTH,
+    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, SEG_ON, WIDTH,
 };
 
 /// The design's `.r-input` padding, kept on the right and, with no badge, on the left.
@@ -41,15 +41,15 @@ pub fn glaring(s: &Host) -> bool {
 }
 
 /// A column, so rows below the field extend it, where `ui::plate::plate` is a single 48 pt row.
-/// The field row stays solid; the rows below it are grey-tinted glass, with no edge around either.
 fn plate(field_row: El, below: Option<El>) -> El {
     col()
         .key("plate")
         .w(WIDTH)
+        .fill(PLATE.into())
+        .border(1.0, PLATE_EDGE.into())
         .radius(CORNER)
-        .system_material(SystemMaterial::Glass)
-        .child(field_row.fill(PLATE.into()))
-        .children(below.map(|below| below.fill(Color::from(PLATE).alpha(GLASS_TINT))))
+        .child(field_row)
+        .children(below)
 }
 
 fn field_row(badge: Option<El>, chip: Option<El>, field: El, tail: El) -> El {
