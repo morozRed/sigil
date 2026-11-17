@@ -6,11 +6,15 @@ use std::process::{Command, Stdio};
 use jiff::Timestamp;
 use sigil_core::{AgentTool, NoteId, Paths};
 
-use crate::event::AgentEvent;
+use crate::detail::Excerpt;
+use crate::event::{AgentEvent, EventKind};
 use crate::live::{LiveSession, LiveStore};
 use crate::note;
+use crate::title;
 use crate::transcript::{self, Tail};
 
+// One outcome is returned per hook, so boxing the session would only break callers' patterns.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Unchanged,
@@ -47,17 +51,39 @@ pub fn ingest(
             false,
         ),
     };
+    // Past the `Unchanged` return, so the hot path reads no file for a title.
+    let previous_title = live.detail.title.clone();
+    let title = title::read(tool, &event.session, event.transcript.as_deref())
+        .filter(|title| Some(title) != previous_title.as_ref());
+    let note_due = note_due || title.is_some();
+    if title.is_some() {
+        live.detail.title = title;
+    }
     paths.ensure().map_err(|e| e.to_string())?;
     let mut note_failed = None;
     if note_due {
         let transcript = event.transcript.as_deref();
-        let tail = live.state.is_done().then(|| match transcript {
-            Some(path) => transcript::last_assistant_text(path),
-            None => Tail::Missing,
+        let tail = live.state.is_done().then(|| match &event.kind {
+            EventKind::TurnDone {
+                reply: Some(reply), ..
+            } if !reply.trim().is_empty() => Tail::Message(reply.trim().to_owned()),
+            _ => match transcript {
+                Some(path) => transcript::last_assistant_text(path),
+                None => Tail::Missing,
+            },
         });
+        if let (Some(Tail::Message(message)), EventKind::TurnDone { reply: None, .. }) =
+            (&tail, &event.kind)
+        {
+            live.detail.reply = Excerpt::new(message).or(live.detail.reply.take());
+        }
         match note::upsert(paths, &live, known, transcript, tail) {
             Ok(id) => live.note = id,
-            Err(reason) => note_failed = Some(reason),
+            Err(reason) => {
+                // The title is recorded once a note carries it, so the next event tries again.
+                live.detail.title = previous_title;
+                note_failed = Some(reason);
+            }
         }
     }
     store.put(&live)?;

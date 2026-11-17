@@ -94,3 +94,39 @@ fn missing_and_unknown_formats() {
     let empty = transcript(&[]);
     assert_eq!(last_assistant_text(empty.path()), Tail::NoText);
 }
+
+#[test]
+fn scan_back_visits_newest_first_and_grows_its_window_to_the_limit() {
+    use std::ops::ControlFlow;
+    use std::path::Path;
+
+    use super::{Scan, scan_back};
+
+    let filler = "y".repeat(1000);
+    let mut lines: Vec<String> = (0..200)
+        .map(|i| format!("{{\"n\":{i},\"f\":\"{filler}\"}}"))
+        .collect();
+    lines[0] = "{\"n\":-1,\"target\":true}".into();
+    let file = transcript(&lines);
+    let find = |line: &str| {
+        if line.contains("target") {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+
+    let mut first = None;
+    let scan = scan_back(file.path(), 1024 * 1024, |line| {
+        first.get_or_insert_with(|| line.to_owned());
+        find(line)
+    });
+    assert_eq!(scan, Scan::Stopped, "grew past the first 64 KiB window");
+    assert!(first.expect("a line").contains("\"n\":199"), "newest first");
+
+    assert_eq!(scan_back(file.path(), FIRST, find), Scan::Exhausted);
+    assert_eq!(
+        scan_back(Path::new("/no/such"), FIRST, |_| ControlFlow::Break(())),
+        Scan::Missing
+    );
+}

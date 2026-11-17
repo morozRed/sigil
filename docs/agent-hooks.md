@@ -86,6 +86,14 @@ Codex fires `Interrupt` in both cases.
 
 ## The note
 
-Sigil writes the note once when the session starts, with one plain line at the top of the body, such as `claude-code session in rune (router)`. After that it changes only the `ended` line of the frontmatter and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your edits outside the markers, comments and formatting included, stay as you left them, the first line too. Text you type between the markers is Sigil's, and the next finished turn replaces it. If you delete a marker, the next finished turn adds a new block at the end and leaves your text and the stray marker where they are. If you move the note elsewhere under `notes/`, Sigil finds it by its id and updates it there.
+Sigil writes the note once when the session starts, with one plain line at the top of the body, such as `claude-code session in rune (router)`. After that it changes only the `ended` and `session_title` lines of the frontmatter, the first line while it is still Sigil's own (below), and the block between `<!-- sigil:last-message -->` and `<!-- /sigil:last-message -->` in the body. Your edits outside the markers, comments and formatting included, stay as you left them. Text you type between the markers is Sigil's, and the next finished turn replaces it. If you delete a marker, the next finished turn adds a new block at the end and leaves your text and the stray marker where they are. If you move the note elsewhere under `notes/`, Sigil finds it by its id and updates it there.
+
+### The title
+
+Both agents name a session once you have talked to it, and Sigil puts that name in the first line, which is the note's title in the index and on the Today tab. Claude Code keeps it in the transcript (`custom-title`, else `ai-title` for headless runs). Codex keeps it in `session_index.jsonl` in its home folder, which Sigil finds from the rollout path. Sigil reads the name after each event that changes something, never after the `PostToolUse` hooks that change nothing, so it shows up with the next prompt, permission request or stop after the agent names the session. A read that fails leaves the title as it was.
+
+With a title the first line reads `Router race fix · claude-code in rune (router)`. Without one it reads as before. `session_title` in the frontmatter records the title Sigil last wrote. Sigil rewrites the first line only while it still equals the line Sigil wrote for that recorded title. Once you edit the line, it is yours: Sigil records newer titles and leaves the line alone. If Sigil cannot edit the frontmatter safely, the note keeps its first line and the state and last message still update.
+
+Ingest also keeps what you last asked, what a permission request wants and the last reply in the session's live file (`state/agents/`), not in the note. When a `Stop` hook carries the agent's last message, Sigil uses it before it reads the transcript.
 
 `sigil sessions` warns on stderr about a live file it cannot read, and names the file. The session's next event replaces it, and keeps the note at the note's own path.

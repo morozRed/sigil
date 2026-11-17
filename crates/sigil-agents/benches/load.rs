@@ -17,7 +17,7 @@ fn main() {
             session: format!("session-{n:04}").parse().expect("a session id"),
             cwd: PathBuf::from("/Users/you/sources/rune"),
             transcript: None,
-            kind: EventKind::Prompted,
+            kind: EventKind::Prompted { prompt: None },
             at: now,
         };
         let live = LiveSession::start(&event, Some("main".into()), NoteId::generate());

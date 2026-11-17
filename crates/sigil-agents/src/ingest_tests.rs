@@ -478,3 +478,268 @@ fn the_note_opens_with_a_plain_header_line() {
         body(&path)
     );
 }
+
+fn hook_with(name: &str, cwd: &Path, transcript: &Path, extra: serde_json::Value) -> String {
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&hook(name, cwd, transcript)).unwrap();
+    payload
+        .as_object_mut()
+        .expect("an object")
+        .extend(extra.as_object().expect("an object").clone());
+    payload.to_string()
+}
+
+fn title_line(title: &str) -> String {
+    serde_json::json!({ "type": "custom-title", "customTitle": title, "sessionId": "s1" })
+        .to_string()
+        + "\n"
+}
+
+fn append(path: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .expect("appends");
+}
+
+fn body_of(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).expect("the note exists");
+    text.splitn(3, "---\n").nth(2).expect("a body").to_owned()
+}
+
+fn first_line(path: &Path) -> String {
+    body_of(path).lines().next().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_post_tool_use_while_running_returns_unchanged_and_reads_no_title() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let transcript = project.path().join("t.jsonl");
+    let feed = |name: &str, at| {
+        let input = hook(name, project.path(), &transcript);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    let live = written(feed("UserPromptSubmit", t(0)));
+    let note = note::path(&home.paths.notes, &live);
+    let store = crate::live::LiveStore::new(&home.paths);
+    let json = std::fs::read(store.path(live.tool, &live.session)).expect("live file");
+    let text = std::fs::read(&note).expect("note");
+
+    // A title the transcript now holds would be picked up by any read. The hook that follows
+    // every tool call must not look.
+    append(&transcript, &title_line("Never read here"));
+    assert_eq!(feed("PostToolUse", t(1)), Outcome::Unchanged);
+    assert_eq!(feed("PostToolUse", t(2)), Outcome::Unchanged);
+    assert_eq!(
+        std::fs::read(store.path(live.tool, &live.session)).unwrap(),
+        json
+    );
+    assert_eq!(std::fs::read(&note).unwrap(), text);
+
+    let done = written(feed("Stop", t(3)));
+    assert_eq!(
+        done.detail.title.as_ref().map(|t| t.as_str()),
+        Some("Never read here")
+    );
+}
+
+#[test]
+fn a_queued_prompt_writes_only_the_live_file() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let transcript = project.path().join("t.jsonl");
+    let feed = |name: &str, prompt: &str, at| {
+        let input = hook_with(
+            name,
+            project.path(),
+            &transcript,
+            serde_json::json!({ "prompt": prompt }),
+        );
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    let first = written(feed("UserPromptSubmit", "first ask", t(0)));
+    let note = note::path(&home.paths.notes, &first);
+    let text = std::fs::read(&note).expect("note");
+
+    let queued = written(feed("UserPromptSubmit", "second\nask", t(1)));
+    assert_eq!(queued.state, AgentState::Running);
+    assert_eq!(
+        queued.detail.prompt.as_ref().map(|p| p.as_str()),
+        Some("second ask")
+    );
+    assert_eq!(std::fs::read(&note).unwrap(), text, "the note is untouched");
+    let store = crate::live::LiveStore::new(&home.paths);
+    let stored = store
+        .get(first.tool, &first.session)
+        .unwrap()
+        .expect("stored");
+    assert_eq!(stored.detail.prompt, queued.detail.prompt);
+}
+
+#[test]
+fn the_title_reaches_the_header_after_the_event_that_reveals_it() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let dir = project.path().join("rune");
+    std::fs::create_dir(&dir).expect("mkdir");
+    let transcript = dir.join("t.jsonl");
+    let feed = |name: &str, at| {
+        let input = hook(name, &dir, &transcript);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+
+    let live = written(feed("UserPromptSubmit", t(0)));
+    let note = note::path(&home.paths.notes, &live);
+    assert_eq!(first_line(&note), "claude-code session in rune");
+    assert_eq!(live.detail.title, None);
+
+    // Claude Code names the session after the first prompt. The next hook finds it.
+    append(&transcript, &title_line("Router race fix"));
+    let waiting = written(feed("PermissionRequest", t(1)));
+    assert_eq!(
+        waiting.detail.title.as_ref().map(|t| t.as_str()),
+        Some("Router race fix")
+    );
+    assert_eq!(first_line(&note), "Router race fix · claude-code in rune");
+    let text = std::fs::read_to_string(&note).expect("note");
+    assert!(text.contains("session_title: Router race fix\n"), "{text}");
+}
+
+#[test]
+fn a_rename_updates_the_header_that_sigil_wrote() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let dir = project.path().join("rune");
+    std::fs::create_dir(&dir).expect("mkdir");
+    let transcript = dir.join("t.jsonl");
+    append(&transcript, &title_line("First name"));
+    let feed = |name: &str, at| {
+        let input = hook(name, &dir, &transcript);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    let live = written(feed("UserPromptSubmit", t(0)));
+    let note = note::path(&home.paths.notes, &live);
+    assert_eq!(first_line(&note), "First name · claude-code in rune");
+
+    append(&transcript, &title_line("Second: a \"quoted\" name"));
+    written(feed("Stop", t(1)));
+    assert_eq!(
+        first_line(&note),
+        "Second: a \"quoted\" name · claude-code in rune"
+    );
+    let text = std::fs::read_to_string(&note).expect("note");
+    let parsed = frontmatter::parse(&note, &text).expect("still a note");
+    let sigil_core::frontmatter::Parsed::Note(parsed) = parsed else {
+        panic!("a note");
+    };
+    assert_eq!(
+        parsed.extra.get("session_title").and_then(|v| v.as_str()),
+        Some("Second: a \"quoted\" name")
+    );
+}
+
+#[test]
+fn a_header_the_user_retitled_is_never_touched_again() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let dir = project.path().join("rune");
+    std::fs::create_dir(&dir).expect("mkdir");
+    let transcript = dir.join("t.jsonl");
+    append(&transcript, &title_line("First name"));
+    let feed = |name: &str, at| {
+        let input = hook(name, &dir, &transcript);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    let live = written(feed("UserPromptSubmit", t(0)));
+    let note = note::path(&home.paths.notes, &live);
+
+    let text = std::fs::read_to_string(&note).expect("note");
+    let edited = text.replacen("First name · claude-code in rune", "My own heading", 1);
+    std::fs::write(&note, edited).expect("the user retitles it");
+
+    for (n, title) in ["Second name", "Third name"].into_iter().enumerate() {
+        append(&transcript, &title_line(title));
+        written(feed("Stop", t(1 + 2 * n as i64)));
+        written(feed("UserPromptSubmit", t(2 + 2 * n as i64)));
+        assert_eq!(first_line(&note), "My own heading", "after {title}");
+        let text = std::fs::read_to_string(&note).expect("note");
+        assert!(
+            text.contains(&format!("session_title: {title}\n")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_title_that_cannot_be_read_costs_nothing() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    // A folder where the transcript should be: opening it succeeds and reading it fails.
+    let transcript = project.path().join("t.jsonl");
+    std::fs::create_dir(&transcript).expect("mkdir");
+    let feed = |name: &str, at| {
+        let input = hook(name, project.path(), &transcript);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    let live = written(feed("UserPromptSubmit", t(0)));
+    let done = written(feed("Stop", t(1)));
+    assert_eq!(done.detail.title, None);
+    assert!(
+        first_line(&note::path(&home.paths.notes, &live)).starts_with("claude-code session in ")
+    );
+}
+
+#[test]
+fn the_stop_payloads_message_serves_without_a_transcript() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let transcript = project.path().join("gone.jsonl");
+    let feed = |name: &str, extra: serde_json::Value, at| {
+        let input = hook_with(name, project.path(), &transcript, extra);
+        ingest(&home.paths, AgentTool::ClaudeCode, input.as_bytes(), at).expect("ingests")
+    };
+    let live = written(feed("UserPromptSubmit", serde_json::json!({}), t(0)));
+    let done = written(feed(
+        "Stop",
+        serde_json::json!({ "last_assistant_message": "All\ndone." }),
+        t(1),
+    ));
+    assert_eq!(
+        done.detail.reply.as_ref().map(|r| r.as_str()),
+        Some("All done.")
+    );
+    let text = std::fs::read_to_string(note::path(&home.paths.notes, &live)).expect("note");
+    assert!(text.contains("> All\n> done.\n"), "{text}");
+    assert!(!text.contains("transcript was missing"), "{text}");
+}
+
+#[test]
+fn a_codex_title_comes_from_the_index_beside_its_rollout() {
+    let home = home();
+    let project = tempfile::tempdir().expect("tempdir");
+    let codex_home = project.path().join("codex-home");
+    let rollout = codex_home.join("sessions/2026/11/11/rollout-2026-11-11T14-15-28-s1.jsonl");
+    std::fs::create_dir_all(rollout.parent().unwrap()).expect("mkdir");
+    let cwd = project.path().join("proj");
+    std::fs::create_dir(&cwd).expect("mkdir");
+    let feed = |name: &str, at| {
+        let input = hook(name, &cwd, &rollout);
+        ingest(&home.paths, AgentTool::Codex, input.as_bytes(), at).expect("ingests")
+    };
+    let live = written(feed("UserPromptSubmit", t(0)));
+    let note = note::path(&home.paths.notes, &live);
+    assert_eq!(first_line(&note), "codex session in proj");
+
+    let index =
+        serde_json::json!({ "id": "s1", "thread_name": "Fix the parser", "updated_at": "x" });
+    append(
+        &codex_home.join("session_index.jsonl"),
+        &format!("{index}\n"),
+    );
+    written(feed("Stop", t(5)));
+    assert_eq!(first_line(&note), "Fix the parser · codex in proj");
+}

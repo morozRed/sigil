@@ -412,6 +412,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
             started: now,
             last_event: now,
             note: id,
+            detail: Default::default(),
         })
         .expect("session");
     std::fs::create_dir_all(paths.hooks()).expect("hooks folder");

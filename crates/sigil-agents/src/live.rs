@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
 use sigil_core::{AgentTool, NoteId, Paths, SessionId};
 
+use crate::detail::Detail;
 use crate::event::{AgentEvent, EventKind};
 
 /// A session that was running or waiting this long ago, with no event since, has most likely
@@ -61,12 +62,16 @@ impl From<String> for DoneReason {
 impl AgentState {
     pub fn after(kind: &EventKind) -> AgentState {
         match kind {
-            EventKind::Prompted | EventKind::Resumed => AgentState::Running,
-            EventKind::NeedsYou => AgentState::WaitingOnYou,
-            EventKind::TurnDone { interrupted: false } => AgentState::Done {
+            EventKind::Prompted { .. } | EventKind::Resumed => AgentState::Running,
+            EventKind::NeedsYou { .. } => AgentState::WaitingOnYou,
+            EventKind::TurnDone {
+                interrupted: false, ..
+            } => AgentState::Done {
                 reason: DoneReason::Stopped,
             },
-            EventKind::TurnDone { interrupted: true } => AgentState::Done {
+            EventKind::TurnDone {
+                interrupted: true, ..
+            } => AgentState::Done {
                 reason: DoneReason::Interrupted,
             },
             EventKind::Ended { reason } => AgentState::Done {
@@ -103,11 +108,21 @@ pub struct LiveSession {
     pub started: Timestamp,
     pub last_event: Timestamp,
     pub note: NoteId,
+    /// Ingest is its only writer.
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub detail: Detail,
+}
+
+fn is_empty(detail: &Detail) -> bool {
+    *detail == Detail::default()
 }
 
 impl LiveSession {
     pub fn start(event: &AgentEvent, branch: Option<String>, note: NoteId) -> LiveSession {
+        let mut detail = Detail::default();
+        detail.after(true, &event.kind, event.at);
         LiveSession {
+            detail,
             tool: event.tool,
             session: event.session.clone(),
             cwd: event.cwd.clone(),
@@ -120,13 +135,27 @@ impl LiveSession {
         }
     }
 
-    /// `None` when the event leaves the state as it is, or is older than the last one, which
-    /// happens when two hooks race and the earlier one takes the session's lock second.
+    /// `None` when the event leaves the state and the detail as they are, or is older than the
+    /// last one, which happens when two hooks race and the earlier one takes the session's lock
+    /// second. A change of detail alone, such as a prompt queued while running, keeps `since`.
     pub fn apply(&self, event: &AgentEvent) -> Option<LiveSession> {
+        if event.at < self.last_event {
+            return None;
+        }
         let state = AgentState::after(&event.kind);
-        (state != self.state && event.at >= self.last_event).then(|| LiveSession {
+        let mut detail = self.detail.clone();
+        detail.after(self.state.is_done(), &event.kind, event.at);
+        if state == self.state && detail == self.detail {
+            return None;
+        }
+        Some(LiveSession {
+            since: if state == self.state {
+                self.since
+            } else {
+                event.at
+            },
             state,
-            since: event.at,
+            detail,
             last_event: event.at,
             ..self.clone()
         })
@@ -138,6 +167,7 @@ impl LiveSession {
                 reason: DoneReason::Stale,
             };
             self.since = self.last_event;
+            self.detail.ask = None;
         }
         self
     }

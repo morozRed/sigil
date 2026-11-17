@@ -25,10 +25,13 @@ fn maps_the_a4_event_table() {
     let ended = |reason: &str| EventKind::Ended {
         reason: reason.into(),
     };
-    let stopped = EventKind::TurnDone { interrupted: false };
+    let stopped = EventKind::TurnDone {
+        interrupted: false,
+        reply: None,
+    };
     let expected = [
-        ("UserPromptSubmit", EventKind::Prompted),
-        ("PermissionRequest", EventKind::NeedsYou),
+        ("UserPromptSubmit", EventKind::Prompted { prompt: None }),
+        ("PermissionRequest", EventKind::NeedsYou { ask: None }),
         ("PostToolUse", EventKind::Resumed),
         ("Stop", stopped.clone()),
     ];
@@ -45,7 +48,34 @@ fn maps_the_a4_event_table() {
             let seen: Vec<_> = parsed.iter().filter(|(n, _)| n == name).collect();
             assert!(!seen.is_empty(), "A4 recorded {name} for {tool:?}");
             for (_, got) in seen {
-                assert_eq!(got.as_ref(), Ok(&kind), "{tool:?} {name}");
+                let got = got.as_ref().expect("registered");
+                // The payload detail is checked in its own test; here only the kind.
+                assert_eq!(
+                    std::mem::discriminant(got),
+                    std::mem::discriminant(&kind),
+                    "{tool:?} {name}"
+                );
+                if matches!(kind, EventKind::Ended { .. } | EventKind::TurnDone { .. }) {
+                    assert_eq!(
+                        matches!(
+                            got,
+                            EventKind::TurnDone {
+                                interrupted: true,
+                                ..
+                            }
+                        ),
+                        matches!(
+                            kind,
+                            EventKind::TurnDone {
+                                interrupted: true,
+                                ..
+                            }
+                        )
+                    );
+                }
+                if let (EventKind::Ended { .. }, EventKind::Ended { .. }) = (got, &kind) {
+                    assert_eq!(got, &kind, "{tool:?} {name}");
+                }
             }
         }
     }
@@ -77,7 +107,13 @@ fn codex_interrupt_is_done_interrupted() {
         .collect();
     assert_eq!(interrupts.len(), 2, "A4 pressed Esc twice in Codex");
     for (_, kind) in interrupts {
-        assert_eq!(kind, Ok(EventKind::TurnDone { interrupted: true }));
+        assert_eq!(
+            kind,
+            Ok(EventKind::TurnDone {
+                interrupted: true,
+                reply: None
+            })
+        );
     }
 
     let line = CODEX
@@ -131,4 +167,78 @@ fn garbage_and_bad_session_ids_are_malformed() {
             String::from_utf8_lossy(input)
         );
     }
+}
+
+fn kinds(tool: AgentTool, log: &str, name: &str) -> Vec<EventKind> {
+    parse_all(tool, log)
+        .into_iter()
+        .filter(|(n, _)| n == name)
+        .map(|(_, kind)| kind.expect("registered"))
+        .collect()
+}
+
+#[test]
+fn the_a4_payloads_carry_the_detail_in_both_tools() {
+    assert_eq!(
+        kinds(AgentTool::ClaudeCode, CLAUDE, "UserPromptSubmit")[0],
+        EventKind::Prompted {
+            prompt: Some(
+                "Use the Write tool to create hello.txt containing the word hi. Nothing else."
+                    .into()
+            )
+        }
+    );
+    let asks: Vec<_> = kinds(AgentTool::ClaudeCode, CLAUDE, "PermissionRequest")
+        .into_iter()
+        .map(|kind| match kind {
+            EventKind::NeedsYou { ask } => ask.expect("an ask"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        asks[0],
+        "Write: /private/tmp/sigil-a4/claude-proj/hello.txt"
+    );
+    assert!(
+        asks.contains(&"AskUserQuestion: Tea or coffee?".to_owned()),
+        "{asks:?}"
+    );
+    assert_eq!(
+        kinds(AgentTool::Codex, CODEX, "PermissionRequest")[0],
+        EventKind::NeedsYou {
+            ask: Some("Bash: printf hi > hello.txt".into())
+        }
+    );
+    for (tool, log, want) in [
+        (
+            AgentTool::ClaudeCode,
+            CLAUDE,
+            "I created `/private/tmp/sigil-a4/claude-proj/hello.txt` containing `hi`.",
+        ),
+        (
+            AgentTool::Codex,
+            CODEX,
+            "Created `hello.txt` containing exactly `hi`.",
+        ),
+    ] {
+        assert_eq!(
+            kinds(tool, log, "Stop")[0],
+            EventKind::TurnDone {
+                interrupted: false,
+                reply: Some(want.into())
+            }
+        );
+    }
+}
+
+#[test]
+fn a_detail_field_of_an_unexpected_type_costs_the_detail_and_not_the_event() {
+    let input = r#"{"hook_event_name":"PermissionRequest","session_id":"s","cwd":"/tmp","tool_name":7,"tool_input":"x"}"#;
+    let event = AgentEvent::parse(
+        AgentTool::ClaudeCode,
+        input.as_bytes(),
+        Timestamp::UNIX_EPOCH,
+    )
+    .expect("still an event");
+    assert_eq!(event.kind, EventKind::NeedsYou { ask: None });
 }

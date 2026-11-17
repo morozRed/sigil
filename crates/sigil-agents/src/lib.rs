@@ -1,10 +1,13 @@
+pub mod detail;
 pub mod event;
 pub mod ingest;
 pub mod live;
 mod note;
+mod title;
 pub mod tracking;
 mod transcript;
 
+pub use detail::{Detail, Excerpt};
 pub use event::{AgentEvent, Dropped, EventKind};
 pub use ingest::{Outcome, ingest};
 pub use jiff::Timestamp;

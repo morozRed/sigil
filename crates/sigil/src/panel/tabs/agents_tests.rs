@@ -39,6 +39,7 @@ fn live(tool: AgentTool, session: &str, state: AgentState, secs_ago: i64) -> Liv
         started: at(secs_ago + 600),
         last_event: at(secs_ago),
         note: NoteId::generate(),
+        detail: Default::default(),
     }
 }
 
