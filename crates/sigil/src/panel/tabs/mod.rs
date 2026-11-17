@@ -270,6 +270,15 @@ impl TabsState {
     }
 
     /// Whether the tab's Summary has something to show.
+    /// The Today Summary is on screen and waiting for the agent's lines.
+    pub fn summing_up(&self) -> bool {
+        self.tab == Tab::Today
+            && self.effective_view() == View::Summary
+            && self.today_summary.enabled()
+            && !self.today_summary.failed
+            && self.today_summary.lines.is_empty()
+    }
+
     pub fn summary_ready(&self) -> bool {
         match self.tab {
             Tab::Today => !self.today_summary.lines.is_empty(),

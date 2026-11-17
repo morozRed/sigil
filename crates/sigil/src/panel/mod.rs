@@ -3,6 +3,7 @@
 mod below;
 mod context;
 mod editing;
+mod glare;
 mod hint;
 mod hook_actions;
 mod hooks_host;
@@ -293,6 +294,16 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
         | tabs_changed
         | closing(s, now, tx)
         | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
+        | glare_tick(s, tx)
+}
+
+/// Asks for the next frame while a waiting line glares. Nothing polls once its lines land.
+fn glare_tick(s: &Host, tx: &mut Tx) -> bool {
+    let on = view::glaring(s);
+    if on {
+        tx.wake_after(glare::FRAME);
+    }
+    on
 }
 
 /// Plays the close while the panel is still on screen, and hides it at the end. A summon during

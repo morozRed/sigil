@@ -5,9 +5,9 @@ use sigil::ui::keycap;
 
 use crate::summary::{Line, Tone};
 
-use super::Host;
 use super::tabs::settings::Row;
 use super::tabs::{Tab, View, agents_view, brief, hooks, settings_view, today};
+use super::{Host, glare};
 use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, TABS_ROW};
 
 pub use super::tabs::TabsState;
@@ -74,12 +74,18 @@ impl Foot {
 
 /// `settings` is the Settings tab's rows, which need the config and so are built by the caller,
 /// and `highlight` the row it highlights.
-pub fn view(state: &TabsState, settings: &[Row], highlight: Option<&str>) -> Option<El> {
+/// `glare` is the time in seconds a waiting line's glare is at, or `None` to keep it still.
+pub fn view(
+    state: &TabsState,
+    settings: &[Row],
+    highlight: Option<&str>,
+    glare: Option<f32>,
+) -> Option<El> {
     Some(
         col()
             .key("below")
             .child(tabs_row(state))
-            .child(body(state, settings, highlight))
+            .child(body(state, settings, highlight, glare))
             .child(footer(Foot::of(state))),
     )
 }
@@ -198,14 +204,14 @@ fn view_control(selected: View) -> El {
         .child(button(View::List, "view-list", "List"))
 }
 
-fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>) -> El {
+fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Option<f32>) -> El {
     let shown = match (state.effective_view(), state.tab) {
         (_, Tab::Settings) => settings_view::body(state, settings, highlight),
         (View::List, Tab::Today) => today::body(state),
         (View::List, Tab::Brief) => brief::body(state),
         (View::List, Tab::Agents) => agents_view::body(state),
         (View::List, Tab::Hooks) => hooks::body(state),
-        (View::Summary, tab) => summary_body(state, tab),
+        (View::Summary, tab) => summary_body(state, tab, glare),
     };
     col()
         .key("body")
@@ -216,7 +222,7 @@ fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>) -> El {
         .child(shown)
 }
 
-fn summary_body(state: &TabsState, tab: Tab) -> El {
+fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
     let (title, lines) = match tab {
         Tab::Today => ("Today so far", state.today_summary.lines.clone()),
         Tab::Brief => (
@@ -235,7 +241,13 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
         Tab::Settings => ("Settings", Vec::new()),
     };
     let style = SUMMARY_TYPE;
-    let empty = lines.is_empty().then(|| empty_line(no_summary(state, tab)));
+    let empty = lines.is_empty().then(|| {
+        let words = no_summary(state, tab);
+        match glare.filter(|_| state.summing_up()) {
+            Some(seconds) => glaring_line(words, seconds),
+            None => empty_line(words),
+        }
+    });
     col()
         .key("summary")
         .child(label(title))
@@ -291,6 +303,14 @@ pub fn section_label(key: &str, words: &str) -> El {
 
 pub fn empty_line(words: &str) -> El {
     text(words)
+        .key("empty")
+        .font(LABEL_TYPE)
+        .color(INK_3.into())
+}
+
+/// An empty line that is still waiting, with the glare across it.
+fn glaring_line(words: &str, seconds: f32) -> El {
+    rich(words, glare::spans(words, seconds))
         .key("empty")
         .font(LABEL_TYPE)
         .color(INK_3.into())

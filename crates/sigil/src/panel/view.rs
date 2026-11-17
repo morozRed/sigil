@@ -29,9 +29,15 @@ pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let below = if panel.opening.closing() {
         None
     } else {
-        below::view(&panel.tabs, &settings, highlight.as_deref())
+        let glare = glaring(s).then(|| now.saturating_duration_since(s.origin).as_secs_f32());
+        below::view(&panel.tabs, &settings, highlight.as_deref(), glare)
     };
     opening::pose(&panel.opening, now).apply(plate(row, below))
+}
+
+/// Whether a waiting line plays its glare: on screen, not closing, and motion allowed.
+pub fn glaring(s: &Host) -> bool {
+    s.panel.shown && !s.panel.opening.closing() && s.panel.tabs.summing_up() && opening::animates()
 }
 
 /// A column, so rows below the field extend it, where `ui::plate::plate` is a single 48 pt row.
