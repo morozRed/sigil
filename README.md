@@ -21,7 +21,7 @@ cargo build --release -p sigil
 ./target/release/sigil panel
 ```
 
-Then press the shortcut to open the panel. To install and launch **Sigil Notes.app** in `~/Applications`, run `./scripts/bundle.sh` after the build.
+Then press the shortcut to open the panel. To install and launch **Sigil Notes.app** in `~/Applications`, run `./scripts/bundle.sh`, which builds the release binary first.
 
 ## Find what you captured
 
