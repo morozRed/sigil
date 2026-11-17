@@ -56,6 +56,8 @@ struct Host {
     /// The clock of the frame being built, which the view cannot read from `Cx`.
     frame_now: Instant,
     arrival: opening::Arrival,
+    /// Hears ⌘ while the panel shows. The panel never activates Sigil, so its window does not.
+    modifiers: Option<sigil_mac::ModifierMonitor>,
 }
 
 impl Host {
@@ -91,8 +93,14 @@ impl Host {
                         inset: 0.0,
                     },
                 ),
-                Effect::Show => self.me.show(),
-                Effect::Hide => self.me.hide(),
+                Effect::Show => {
+                    self.me.show();
+                    self.watch_modifiers();
+                }
+                Effect::Hide => {
+                    self.me.hide();
+                    self.modifiers = None;
+                }
                 Effect::Focus => self.me.focus(),
                 Effect::SaveDraft(draft) => self.store.save_draft(draft),
                 Effect::Commit(draft) => self.store.commit(draft),
@@ -129,6 +137,24 @@ impl Host {
                 Effect::Quit => self.me.quit(),
             }
         }
+    }
+
+    /// Feeds the modifiers held in the app in front to the tabs, as the window would.
+    fn watch_modifiers(&mut self) {
+        if self.modifiers.is_some() {
+            return;
+        }
+        let me = self.me.clone();
+        self.modifiers = sigil_mac::ModifierMonitor::start(move |held| {
+            let mods = rune::Mods {
+                cmd: held.cmd,
+                shift: held.shift,
+                alt: held.alt,
+                ctrl: held.ctrl,
+                ..rune::Mods::default()
+            };
+            me.update(move |host: &mut Host, tx| keys::on_mods(host, mods, tx));
+        });
     }
 
     fn on_written(&mut self, written: Written, tx: &mut Tx) {
@@ -203,6 +229,7 @@ impl Setup {
             origin,
             frame_now: origin,
             arrival,
+            modifiers: None,
         };
         host.panel.config = reload::ConfigState::new(self.config.clone(), self.stamp);
         host.panel.tabs.attach(paths.clone());

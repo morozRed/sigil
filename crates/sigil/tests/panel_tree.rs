@@ -452,7 +452,7 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
         tab_numbers(&at("held-early")).is_empty(),
         "50 ms is too short"
     );
-    assert_eq!(tab_numbers(&at("held")), ["⌘1", "⌘2", "⌘3", "⌘4"]);
+    assert_eq!(tab_numbers(&at("held")), ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5"]);
     assert!(tab_numbers(&at("released")).is_empty());
 
     let agents = at("cmd3");
@@ -466,7 +466,7 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
     assert_eq!(cycle("tab1"), ["tab-brief"]);
     assert_eq!(cycle("tab2"), ["tab-agents"]);
     assert_eq!(cycle("tab3"), ["tab-hooks"]);
-    assert_eq!(cycle("tab4"), ["tab-today"]);
+    assert_eq!(cycle("tab4"), ["tab-settings"]);
     assert_eq!(cycle("shift-tab"), ["tab-hooks"]);
 
     let picked = at("picked");

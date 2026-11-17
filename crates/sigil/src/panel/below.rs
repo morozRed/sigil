@@ -1,6 +1,6 @@
 //! The three rows under the field: the tabs, the body of the tab that shows, and the footer.
 
-use rune::{El, Span, TextStyle, Tx, col, el, rich, row, text};
+use rune::{El, Icon, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 
 use crate::summary::{Line, Tone};
 
@@ -86,19 +86,41 @@ fn tabs_row(state: &TabsState) -> El {
         .center_y()
         .justify_between()
         .child(
+            row().gap(TAB_GAP).children(
+                Tab::ALL
+                    .into_iter()
+                    .filter(|tab| *tab != Tab::Settings)
+                    .map(|tab| tab_button(state, tab)),
+            ),
+        )
+        .child(
             row()
                 .gap(TAB_GAP)
-                .children(Tab::ALL.map(|tab| tab_button(state, tab))),
+                .center_y()
+                // The Settings tab is only a list, so it has no Summary to switch to.
+                .children(
+                    (state.tab != Tab::Settings).then(|| view_control(state.effective_view())),
+                )
+                .child(tab_button(state, Tab::Settings)),
         )
-        // The Settings tab is only a list, so it has no Summary to switch to.
-        .children((state.tab != Tab::Settings).then(|| view_control(state.effective_view())))
 }
+
+/// The gear that stands for the Settings tab at the right end of the tab row.
+static GEAR: Icon = Icon {
+    name: "sigil-settings",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>"#,
+};
+const GEAR_SIZE: f32 = 17.0;
 
 fn tab_button(state: &TabsState, tab: Tab) -> El {
     let selected = state.tab == tab;
-    let name = text(tab.name())
-        .font(TAB_TYPE)
-        .color(if selected { INK } else { INK_2 }.into());
+    let ink = if selected { INK } else { INK_2 };
+    let name = if tab == Tab::Settings {
+        icon(&GEAR, GEAR_SIZE).key("tab-icon").color(ink.into())
+    } else {
+        text(tab.name()).font(TAB_TYPE).color(ink.into())
+    };
     let numbers = state.mods_held.then(|| {
         text(format!("⌘{}", tab.digit()))
             .key("tab-number")
@@ -107,14 +129,23 @@ fn tab_button(state: &TabsState, tab: Tab) -> El {
             .ml(NUMBER_GAP)
             .mt(NUMBER_DROP)
     });
-    row()
+    let button = row()
         .key(tab.key())
         .role("tab")
+        .label(tab.name())
         .focus_selected(selected)
         .focusable(false)
         .px(TAB_PAD)
         .py(TAB_PAD)
         .radius(TAB_RADIUS)
+        .center_y();
+    // The gear has no word to say it is picked, so the picked gear sits on the segment fill.
+    let button = if tab == Tab::Settings && selected {
+        button.fill(SEG.into())
+    } else {
+        button
+    };
+    button
         .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
             let refresh = s.panel.select_tab(tab);
             s.run(refresh, tx);
@@ -199,9 +230,11 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
         .lh(39.0)
         .tracking(-0.028 * 27.0)
         .features(FONT_FEATURES);
+    let empty = lines.is_empty().then(|| empty_line(no_summary(state, tab)));
     col()
         .key("summary")
         .child(label(title))
+        .children(empty)
         .children(lines.into_iter().enumerate().map(|(at, line)| {
             let spans = line
                 .spans
@@ -221,6 +254,18 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
                 .color(INK_2.into())
                 .truncate()
         }))
+}
+
+/// Why a Summary the user picked has no lines yet.
+fn no_summary(state: &TabsState, tab: Tab) -> &'static str {
+    match tab {
+        Tab::Today if !state.today_summary.enabled() => {
+            "Pick a Summary agent in Settings to sum up the day"
+        }
+        Tab::Today => "Summing up the day…",
+        Tab::Brief => "No brief yet today",
+        Tab::Agents | Tab::Hooks | Tab::Settings => "Reading…",
+    }
 }
 
 pub fn label(words: &str) -> El {

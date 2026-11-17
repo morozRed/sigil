@@ -85,6 +85,10 @@ body {
   transition: max-width 140ms var(--ease), margin-left 140ms var(--ease), opacity 120ms linear;
 }
 #panel.mods .tab .num { max-width: 28px; margin-left: 6px; opacity: 1; }
+.tabs-end { display: flex; align-items: center; gap: 6px; }
+/* Settings is a gear at the row's right end. Picked, it sits on the segment fill. */
+.tab.gear { display: inline-flex; align-items: center; }
+.tab.gear[aria-selected="true"] { background: var(--seg); }
 .seg { display: flex; background: var(--seg); border-radius: 8px; padding: 3px; }
 .seg button {
   font: 500 13.5px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
@@ -215,11 +219,13 @@ body {
           <button class="tab" role="tab" data-tab="brief" aria-selected="false" aria-keyshortcuts="Meta+2">Brief<span class="num">⌘2</span></button>
           <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+3">Agents<span class="num">⌘3</span></button>
           <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+4">Hooks<span class="num">⌘4</span></button>
-          <button class="tab" role="tab" data-tab="settings" aria-selected="false" aria-keyshortcuts="Meta+5 Meta+Comma">Settings<span class="num">⌘5</span></button>
         </div>
-        <div class="seg" id="seg">
-          <button data-view="summary" aria-pressed="true">Summary</button>
-          <button data-view="list" aria-pressed="false">List</button>
+        <div class="tabs-end">
+          <div class="seg" id="seg">
+            <button data-view="summary" aria-pressed="true">Summary</button>
+            <button data-view="list" aria-pressed="false">List</button>
+          </div>
+          <button class="tab gear" role="tab" data-tab="settings" aria-label="Settings" aria-selected="false" aria-keyshortcuts="Meta+5 Meta+Comma"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span class="num">⌘5</span></button>
         </div>
       </div>
       <div class="r-body" id="body"></div>
@@ -551,7 +557,12 @@ async function hide({ msg = '' } = {}) {
 }
 
 /* ---------- keys ---------- */
-const goTab = t => { st.tab = t; renderBody(); };
+// Opening Settings picks its first row, so the highlight shows where Enter lands.
+const goTab = t => {
+  st.tab = t;
+  if (t === 'settings' && !items().some(it => it.id === st.pick)) st.pick = (items().find(pickable) || {}).id ?? null;
+  renderBody();
+};
 input.addEventListener('input', () => {
   st.problem = '';
   if (st.mode === 'confirm') st.mode = 'edit';   // typing again withdraws a confirmation
@@ -598,9 +609,10 @@ document.addEventListener('keydown', e => {
   if (chord) { e.preventDefault(); return st.shown ? hide() : summon(); }
   if (!st.shown && e.code === 'Space' && !e.target.closest('.controls')) { e.preventDefault(); summon(); }
 });
-$('#tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; leaveMode(); goTab(b.dataset.tab); input.focus(); });
+document.querySelector('.r-tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; leaveMode(); goTab(b.dataset.tab); input.focus(); });
 $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
-body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r || st.mode) return; st.pick = r.dataset.id; renderBody(); input.focus(); });
+// A click picks the row and does what Enter does, as in the panel.
+body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r || st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
 document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
 $('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
 $('#t-slow').addEventListener('change', e => document.documentElement.style.setProperty('--k', e.target.checked ? 7 : 1.4));
@@ -609,7 +621,7 @@ window.addEventListener('resize', () => { document.documentElement.style.setProp
 /* ---------- review states: jump straight to a Settings or Hooks state ---------- */
 const mocks = {
   'Capture (Today)': () => { goTab('today'); },
-  'Settings': () => { st.pick = null; goTab('settings'); },
+  'Settings': () => { st.pick = null; goTab('settings'); },  // goTab picks the first row
   'Settings: a row picked': () => { st.pick = 'setting-notes_dir'; goTab('settings'); },
   'Settings: editing a value': () => { st.pick = 'setting-notes_dir'; goTab('settings'); enterRow(); input.value = '~/Documents/Sigil'; input.select(); updateStrip(); },
   'Settings: recording a hotkey': () => { st.pick = 'setting-hotkey'; goTab('settings'); enterRow(); },

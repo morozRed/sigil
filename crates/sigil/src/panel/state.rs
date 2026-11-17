@@ -269,6 +269,7 @@ impl Panel {
         let keyed = self.tabs.on_key(event, field_empty);
         if self.tabs.tab != before {
             self.cancel_edit();
+            self.pick_first_setting();
         }
         match keyed {
             Keyed::Ignored => None,
@@ -285,7 +286,9 @@ impl Panel {
         if tab != self.tabs.tab {
             self.cancel_edit();
         }
-        match self.tabs.select(tab) {
+        let keyed = self.tabs.select(tab);
+        self.pick_first_setting();
+        match keyed {
             Keyed::RefreshHooks => Some(Effect::RefreshHooks),
             Keyed::RefreshTracking => Some(Effect::RefreshTracking),
             Keyed::RefreshSummary => Some(Effect::RefreshSummary),

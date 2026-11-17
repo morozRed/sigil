@@ -6,7 +6,6 @@
   {"t": 1.60, "type": "key", "name": "Down"},
   {"t": 1.70, "type": "key", "name": "Down"},
   {"t": 1.80, "type": "key", "name": "Down"},
-  {"t": 1.90, "type": "key", "name": "Down"},
   {"t": 2.20, "type": "mark", "name": "picked"},
   {"t": 2.40, "type": "key", "name": "Enter"},
   {"t": 3.00, "type": "mark", "name": "saved"},

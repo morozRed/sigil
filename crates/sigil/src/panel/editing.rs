@@ -353,6 +353,32 @@ impl Panel {
         }
     }
 
+    /// A click on a Settings row picks it and does what Enter would.
+    pub fn press_settings_row(&mut self, id: &str) -> Vec<Effect> {
+        if self.mode != Mode::Capture {
+            self.cancel_edit();
+        }
+        self.problem = None;
+        let rows = self.settings_rows();
+        let Some(row) = rows.iter().find(|row| row.id == id && row.kind.pickable()) else {
+            return Vec::new();
+        };
+        self.tabs.settings.picked = Some(row.id.clone());
+        let kind = row.kind.clone();
+        self.enter_row(kind)
+    }
+
+    /// Opening the Settings tab picks its first row, so the highlight shows where Enter lands.
+    pub(super) fn pick_first_setting(&mut self) {
+        if self.tabs.tab != Tab::Settings {
+            return;
+        }
+        let rows = self.settings_rows();
+        if self.tabs.settings.picked_row(&rows).is_none() {
+            self.tabs.settings.pick(&rows, false);
+        }
+    }
+
     pub(super) fn start_editing(&mut self, target: Target, seed: String) {
         self.value.replace_text(seed);
         self.value.set_selection(0, self.value.text.len());

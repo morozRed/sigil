@@ -63,6 +63,8 @@ fn field(s: &Host) -> El {
         .key("field")
         .single_line()
         .grow(1.0)
+        // Held to the row, so a long line scrolls under the caret instead of widening the plate.
+        .shrink()
         .color(INK.into())
         .placeholder(s.panel.placeholder(), INK_3.into())
         .caret(ORANGE.into(), Color::WHITE.alpha(0.2))

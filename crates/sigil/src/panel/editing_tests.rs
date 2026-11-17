@@ -113,10 +113,13 @@ fn selecting_the_tab_asks_for_the_tracking_status() {
 #[test]
 fn up_and_down_pick_rows_when_the_field_is_empty() {
     let (mut p, _) = settings("");
+    assert_eq!(
+        p.tabs.settings.picked.as_deref(),
+        Some("setting-hotkey"),
+        "opening the tab picks its first row"
+    );
     let effects = p.on_field_key(&press(Key::Down)).unwrap();
-    assert_eq!(effects, vec![Effect::RevealRow("setting-hotkey".into())]);
-    p.on_field_key(&press(Key::Down));
-    assert_eq!(p.tabs.settings.picked.as_deref(), Some("setting-notes_dir"));
+    assert_eq!(effects, vec![Effect::RevealRow("setting-notes_dir".into())]);
     p.on_field_key(&press(Key::Up));
     p.on_field_key(&press(Key::Up));
     assert_eq!(
@@ -692,4 +695,31 @@ fn settings_keys_do_nothing_on_other_tabs() {
     pick(&mut p, "setting-brief.open_on_summon");
     p.select_tab(Tab::Today);
     assert_eq!(p.on_field_key(&press(Key::Enter)), None);
+}
+
+#[test]
+fn a_click_on_a_row_picks_it_and_does_what_enter_does() {
+    let (mut p, _) = settings("");
+    let effects = p.press_settings_row("setting-notes_dir");
+    assert!(effects.is_empty());
+    assert_eq!(p.tabs.settings.picked.as_deref(), Some("setting-notes_dir"));
+    assert!(
+        matches!(
+            &p.mode,
+            Mode::Editing {
+                target: Target::Setting(_),
+                ..
+            }
+        ),
+        "the field now edits the value"
+    );
+    assert!(p.edit.text.is_empty(), "the capture draft is untouched");
+}
+
+#[test]
+fn a_click_on_a_section_label_does_nothing() {
+    let (mut p, _) = settings("");
+    assert!(p.press_settings_row("label-general").is_empty());
+    assert_eq!(p.mode, Mode::Capture);
+    assert_eq!(p.tabs.settings.picked.as_deref(), Some("setting-hotkey"));
 }

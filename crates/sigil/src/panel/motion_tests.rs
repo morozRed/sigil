@@ -29,6 +29,7 @@ pub(super) fn host(home: &std::path::Path) -> Host {
         origin,
         frame_now: origin,
         arrival: Default::default(),
+        modifiers: None,
     }
 }
 

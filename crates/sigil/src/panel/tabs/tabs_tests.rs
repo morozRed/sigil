@@ -474,3 +474,17 @@ fn cmd_comma_selects_settings_from_any_tab_and_it_has_only_a_list() {
     tabs.set_view(View::Summary);
     assert_eq!(tabs.effective_view(), View::List);
 }
+
+#[test]
+fn a_picked_summary_shows_even_before_it_has_lines() {
+    let mut tabs = TabsState::default();
+    assert_eq!(
+        tabs.effective_view(),
+        View::List,
+        "with nothing picked, a tab without a summary shows its list"
+    );
+    tabs.set_view(View::Summary);
+    assert_eq!(tabs.effective_view(), View::Summary, "the click sticks");
+    tabs.set_view(View::List);
+    assert_eq!(tabs.effective_view(), View::List);
+}

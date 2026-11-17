@@ -1,11 +1,12 @@
 //! The Settings tab's list: section labels, then one row per setting, agent, tracked tool and
 //! tag rule. It only lays out rows `settings::rows` already built, so a key frame reads no file.
 
-use rune::{Color, El, ScrollSpec, TextStyle, col, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, row, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_3, ORANGE, SEG};
 
 use super::TabsState;
 use super::settings::{Row, RowKind, Tone};
+use crate::panel::Host;
 use crate::panel::below::section_label;
 
 /// 7 pt above and below a 22 pt line.
@@ -37,6 +38,16 @@ pub fn body(state: &TabsState, rows: &[Row]) -> El {
     )
 }
 
+/// A click picks the row and does what Enter does, then hands focus back to the field, which
+/// may now hold the value to edit.
+fn press(id: String) -> impl Fn(&mut Host, &mut Tx) + 'static {
+    move |s: &mut Host, tx: &mut Tx| {
+        let effects = s.panel.press_settings_row(&id);
+        s.run(effects, tx);
+        tx.focus("field", false);
+    }
+}
+
 fn line(item: &Row, picked: bool) -> El {
     if item.kind == RowKind::Label {
         return col()
@@ -61,6 +72,9 @@ fn line(item: &Row, picked: bool) -> El {
         .center_y()
         .radius(7.0)
         .fill(fill)
+        .role("button")
+        .focusable(false)
+        .on_press_tx(press(item.id.clone()))
         .child(
             text(item.left.clone())
                 .key("left")

@@ -111,7 +111,9 @@ pub enum Keyed {
 #[derive(Default)]
 pub struct TabsState {
     pub tab: Tab,
-    pub view: View,
+    /// The view the user picked. `None` shows a tab's Summary once it has one, and its list
+    /// until then.
+    view: Option<View>,
     /// ⌘ has been down alone for `REVEAL_AFTER`, so the tab numbers show.
     pub mods_held: bool,
     /// The picked note, by path, so a refresh that shifts the rows keeps the highlight on it.
@@ -160,7 +162,7 @@ impl TabsState {
             Keyed::RefreshTracking
         } else if changed
             && tab == Tab::Today
-            && self.view == View::Summary
+            && self.view != Some(View::List)
             && self.today_summary.enabled()
         {
             Keyed::RefreshSummary
@@ -238,29 +240,44 @@ impl TabsState {
     }
 
     pub fn request_summary(&self) {
-        if self.tab == Tab::Today && self.view == View::Summary {
+        if self.tab == Tab::Today && self.view != Some(View::List) {
             self.today_summary.request();
         }
     }
 
+    /// A view the user picked, which holds even when the Summary has nothing to show yet.
     pub fn set_view(&mut self, view: View) {
-        if self.view != view {
-            self.view = view;
+        if self.view != Some(view) {
+            self.view = Some(view);
             self.picked = None;
             self.hooks.reset_view();
         }
     }
 
     pub fn effective_view(&self) -> View {
-        let available = match self.tab {
+        if self.tab == Tab::Settings {
+            return View::List;
+        }
+        if let Some(view) = self.view {
+            return view;
+        }
+        if self.summary_ready() {
+            View::Summary
+        } else {
+            View::List
+        }
+    }
+
+    /// Whether the tab's Summary has something to show.
+    pub fn summary_ready(&self) -> bool {
+        match self.tab {
             Tab::Today => !self.today_summary.lines.is_empty(),
             Tab::Brief => !self.brief.summary().is_empty(),
             Tab::Agents => self.agents.loaded,
             Tab::Hooks => self.hooks.loaded,
             // Only a list, so Summary has nothing to show.
             Tab::Settings => false,
-        };
-        if available { self.view } else { View::List }
+        }
     }
 
     /// `field_empty` is whether nothing but whitespace is typed. Only then do Up, Down and Enter
