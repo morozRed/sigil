@@ -224,3 +224,33 @@ fn a_failed_summary_run_is_flagged_so_the_panel_can_say_why_it_is_empty() {
     }
     assert!(summary.lines.is_empty());
 }
+
+#[test]
+fn a_long_reply_is_cut_to_three_lines_that_keep_the_waiting_one() {
+    let long = format!(
+        "In sigil, the **glare** landed {}",
+        "and then more words ".repeat(12)
+    );
+    let reply =
+        format!("{long}\nSecond line.\nThird line.\nclaude-code needs one answer from you.");
+    let lines = parse_lines(reply).unwrap();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].starts_with("In sigil, the **glare** landed"));
+    assert!(lines[0].ends_with('…') && lines[0].chars().count() <= MAX_LINE);
+    assert!(!lines[0].ends_with(" …"));
+    assert_eq!(lines[1], "Second line.");
+    assert_eq!(lines[2], "claude-code needs one answer from you.");
+}
+
+#[test]
+fn a_cut_through_bold_drops_the_unpaired_markers() {
+    let reply = format!("Fixed it, and **{} the end**.", "word ".repeat(30));
+    let lines = parse_lines(reply).unwrap();
+    assert!(!lines[0].contains("**"), "{}", lines[0]);
+    assert!(lines[0].chars().count() <= MAX_LINE);
+}
+
+#[test]
+fn an_empty_reply_is_still_rejected() {
+    assert!(parse_lines("  \n\n".into()).is_err());
+}

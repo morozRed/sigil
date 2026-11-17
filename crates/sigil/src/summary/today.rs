@@ -21,6 +21,7 @@ const DEFAULT_PROMPT: &str = include_str!("../../../../defaults/prompts/today.md
 const MAX_CONTEXT: usize = 48_000;
 const MAX_NOTE: usize = 6_000;
 const MAX_LINE: usize = 120;
+const MAX_LINES: usize = 3;
 
 #[derive(Default)]
 pub struct TodaySummary {
@@ -179,10 +180,12 @@ impl Worker {
                     // The status reads the agent's record and may probe the login PATH, so it is
                     // asked here and never on the UI thread.
                     let agent = config.summary.agent.as_ref().expect("configured worker");
-                    let now_failed = matches!(
-                        sigil_acp::status(&paths, &config, agent),
-                        sigil_acp::AgentStatus::Failed { .. }
-                    );
+                    // A reply the Summary cannot use fails too, so the panel stops waiting on it.
+                    let now_failed = answer.is_err()
+                        || matches!(
+                            sigil_acp::status(&paths, &config, agent),
+                            sigil_acp::AgentStatus::Failed { .. }
+                        );
                     let changed = failing.swap(now_failed, Ordering::Relaxed) != now_failed;
                     if let Err(error) = answer {
                         log(error);
@@ -318,12 +321,23 @@ fn save_cache(path: &Path, cache: &Cache) -> Result<(), String> {
     write_atomic(path, text.as_bytes(), Mode::Replace).map_err(|error| error.to_string())
 }
 
+/// Takes the agent's reply as the Summary's lines. A reply longer than the Summary holds is cut
+/// down rather than thrown away: at most three lines, keeping any line about a waiting agent, and
+/// each shortened at a word to `MAX_LINE` characters.
 fn parse_lines(text: String) -> Result<Vec<String>, String> {
-    let lines: Vec<_> = text
+    let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .map(str::to_owned)
+        .collect();
+    let (waiting, rest): (Vec<&str>, Vec<&str>) =
+        lines.iter().partition(|line| super::Line::waits(line));
+    let waiting = &waiting[..waiting.len().min(MAX_LINES)];
+    let rest = &rest[..rest.len().min(MAX_LINES - waiting.len())];
+    let lines: Vec<String> = rest
+        .iter()
+        .chain(waiting)
+        .map(|line| shorten(line))
         .collect();
     if lines.is_empty() || !valid_lines(&lines) {
         return Err("expected one to three short summary lines".into());
@@ -331,8 +345,29 @@ fn parse_lines(text: String) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// `line` cut at a word to fit `MAX_LINE` characters, ending in "…". A cut that leaves a bold
+/// marker unpaired drops the markers, so no stray `**` shows.
+fn shorten(line: &str) -> String {
+    if line.chars().count() <= MAX_LINE {
+        return line.to_owned();
+    }
+    let limit = line
+        .char_indices()
+        .nth(MAX_LINE - 1)
+        .map_or(line.len(), |(at, _)| at);
+    let cut = line[..limit]
+        .rfind(' ')
+        .filter(|&at| at > 0)
+        .unwrap_or(limit);
+    let mut short = format!("{}…", line[..cut].trim_end_matches([' ', ',', ';', ':']));
+    if !short.matches("**").count().is_multiple_of(2) {
+        short = short.replace("**", "");
+    }
+    short
+}
+
 fn valid_lines(lines: &[String]) -> bool {
-    lines.len() <= 3
+    lines.len() <= MAX_LINES
         && lines.iter().all(|line| {
             !line.trim().is_empty()
                 && line.chars().count() <= MAX_LINE
