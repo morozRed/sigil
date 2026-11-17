@@ -16,11 +16,20 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "b5f8c8f394566d7ffb156b618f0dab0bb7465e3a" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "b5f8c8f394566d7ffb156b618f0dab0bb7465e3a" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "b5f8c8f394566d7ffb156b618f0dab0bb7465e3a" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
 clap = { version = "4.5", features = ["derive"] }
 serde_json = "1"
+
+# Rune carries patched copies of these crates under vendor/. A dependency's [patch] does not
+# apply to the workspace that depends on it, so Sigil repeats them, on the same Rune revision.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "842c28c2ca5dd1506c1e4a67052db61800aed721" }
 
 [profile.dev]
 debug = "line-tables-only"

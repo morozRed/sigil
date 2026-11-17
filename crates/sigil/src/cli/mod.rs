@@ -6,7 +6,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser};
 use install::Uninstall;
 
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune 842c28c2)");
 
 #[derive(Parser)]
 #[command(name = "sigil", version = VERSION, about = "One line, saved as a Markdown note.")]

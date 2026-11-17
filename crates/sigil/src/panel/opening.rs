@@ -198,6 +198,9 @@ pub fn tick(state: &mut OpeningState, now: Instant, tx: &mut Tx) -> bool {
     }
     if step.redraw && (state.stage < Stage::Full || state.snapped) {
         tx.instant();
+    } else if step.redraw {
+        // Rune lands layout instantly in a commit no input caused, so stage 4's extension asks for its spring.
+        tx.animated();
     }
     step.redraw
 }
