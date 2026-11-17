@@ -36,6 +36,10 @@ pub struct Card {
 
 /// The longest prompt the Summary quotes, in characters.
 const QUOTE_LIMIT: usize = 28;
+/// A waiting agent's ask gets more room than a prompt, since it is what the user must answer.
+const ASK_LIMIT: usize = 48;
+/// What Claude Code's question tool puts before the question itself.
+const QUESTION_TOOL: &str = "AskUserQuestion: ";
 
 impl Card {
     pub fn new(live: &LiveSession, now: Timestamp) -> Card {
@@ -58,7 +62,11 @@ impl Card {
                 let mut parts = vec!["needs you".to_owned()];
                 parts.extend(ask.map(str::to_owned));
                 parts.extend(place_if_titled);
-                let said = ask.map_or_else(String::new, |ask| format!(": {ask}"));
+                let said =
+                    ask.map_or_else(String::new, |ask| match ask.strip_prefix(QUESTION_TOOL) {
+                        Some(question) => format!(": “{}”", clipped(question, ASK_LIMIT)),
+                        None => format!(": {}", clipped(ask, ASK_LIMIT)),
+                    });
                 let line = Line::new([
                     (headline.clone(), Tone::Highlight),
                     (" needs you".to_owned(), Tone::Waiting),

@@ -194,3 +194,27 @@ fn elapsed_formats_minutes_and_hours() {
     assert_eq!(ago(30), "just now");
     assert_eq!(ago(7200), "2h ago");
 }
+
+#[test]
+fn a_question_reads_as_a_short_quote_without_the_tool_name() {
+    let mut live = session(AgentState::WaitingOnYou, 190);
+    live.detail.title = say("Java 17 RCE");
+    live.detail.ask = say(
+        "AskUserQuestion: Corretto has a fixed build (25.0.5.1.2) but no image yet; it's probably hours away.",
+    );
+    let card = Card::new(&live, now());
+    assert!(
+        !card.line.text.contains("AskUserQuestion"),
+        "{}",
+        card.line.text
+    );
+    assert!(
+        card.line
+            .text
+            .contains("needs you: “Corretto has a fixed build"),
+        "{}",
+        card.line.text
+    );
+    assert!(card.line.text.chars().count() < 100, "{}", card.line.text);
+    assert!(card.line.text.ends_with(" · 3m"), "{}", card.line.text);
+}
