@@ -6,9 +6,14 @@
 
 <p align="center">A shortcut for saving a thought as Markdown on macOS.</p>
 
+<p align="center"><strong>Beta.</strong> Sigil is an experiment under active development.</p>
+
 <p align="center">
-  <img src="docs/assets/panel.png" width="720" alt="Sigil's orange star beside a draft, with four sample notes in the Today tab">
+  <img src="docs/assets/panel.png" width="880" alt="Sigil's panel with a draft in the capture field and four notes in the Today tab, next to the Markdown file a saved line becomes">
 </p>
+
+> [!WARNING]
+> Sigil is a personal experiment, not a finished product. Expect rough edges, breaking changes between commits, and features that change or disappear. There are no releases or signed builds yet, so you build it from source. Your notes are plain Markdown files, so keep them backed up and you can always read them without Sigil.
 
 Press <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Space</kbd>, type a line, and press <kbd>Enter</kbd> to save it. The field clears so you can keep writing. Press <kbd>Esc</kbd> to return to the app you were using. Sigil keeps your draft for the next time you open the panel.
 
@@ -58,8 +63,24 @@ The terminal does the same and keeps the comments in `~/.sigil/config.yaml`. `si
 
 Naming an agent in `brief.agent` or `summary.agent` sends note text to its provider, so Settings asks for a second <kbd>Enter</kbd> and `config set` asks for `--yes`. `agents add` keeps API keys in the Keychain with `--secret`. `agents track install` adds the session hooks to Claude Code or Codex and leaves a `.sigil-backup` of the file it changed.
 
+## Status
+
+Sigil is in beta and runs only on macOS. It started as an experiment in how fast capture can feel, and it is still one. The note format, settings, CLI and panel can change without notice or a migration path.
+
+Known limits:
+
+- The current Rune version can delay visible typing for about a quarter of a second after the shortcut. Keys typed immediately after the shortcut can reach the previous app. See the [performance notes](docs/roadmap.md#speed-targets).
+- Sigil keeps everything on your Mac. Note text leaves it only when you name an agent for Brief, Summary, `ask` or a hook, and then it goes to that agent's provider.
+- There is no installer, auto-update or signed app bundle.
+
+Bug reports and ideas are welcome as [issues](https://github.com/morozRed/sigil/issues). Since the design still moves, please open an issue before a large pull request.
+
 ## Project notes
 
-Sigil is built with Rust and [Rune](https://github.com/anomalyco/rune). The current Rune version can delay visible typing for about a quarter of a second after the shortcut. Keys typed immediately after the shortcut can reach the previous app. See the [performance notes](docs/roadmap.md#speed-targets) for details.
+Sigil is built with Rust and [Rune](https://github.com/anomalyco/rune).
 
 [Roadmap](docs/roadmap.md) · [Implementation and verification](docs/plan.md) · [Summon design](docs/design/summon.html)
+
+## License
+
+[MIT](LICENSE)
