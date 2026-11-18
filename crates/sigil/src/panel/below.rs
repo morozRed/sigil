@@ -41,7 +41,7 @@ const SUMMARY_TYPE: TextStyle = TextStyle::new(17.0, 450.0)
     .tracking(-0.01 * 17.0)
     .features(FONT_FEATURES);
 /// A Summary line wraps to this many lines before it ends in "…".
-const SUMMARY_WRAP: usize = 2;
+const SUMMARY_WRAP: usize = 3;
 /// Space between Summary lines, so a wrapped line reads as one item.
 const SUMMARY_GAP: f32 = 6.0;
 const FOOT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES);

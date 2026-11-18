@@ -245,10 +245,18 @@ fn a_long_reply_is_cut_to_three_lines_that_keep_the_waiting_one() {
 
 #[test]
 fn a_cut_through_bold_drops_the_unpaired_markers() {
-    let reply = format!("Fixed it, and **{} the end**.", "word ".repeat(30));
+    let reply = format!("Fixed it, and **{} the end**.", "word ".repeat(60));
     let lines = parse_lines(reply).unwrap();
     assert!(!lines[0].contains("**"), "{}", lines[0]);
     assert!(lines[0].chars().count() <= MAX_LINE);
+}
+
+#[test]
+fn a_sentence_a_little_over_the_asked_length_is_kept_whole() {
+    let line = "Still open: you need to send the extension to Michael at Siemens, and you planned \
+                to watch the release of the new reporting improvements.";
+    assert!(line.chars().count() > 120);
+    assert_eq!(parse_lines(line.to_owned()).unwrap(), [line]);
 }
 
 #[test]

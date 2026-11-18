@@ -19,7 +19,9 @@ use super::context::context;
 
 const DEFAULT_PROMPT: &str = include_str!("../../../../defaults/prompts/today.md");
 const MAX_NOTE: usize = 6_000;
-const MAX_LINE: usize = 120;
+/// The prompt asks for lines under 120 characters. A longer one is kept whole up to this, so
+/// a sentence that runs a little over is never cut; only a runaway line is.
+const MAX_LINE: usize = 240;
 const MAX_LINES: usize = 3;
 
 #[derive(Default)]
