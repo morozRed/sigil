@@ -47,8 +47,8 @@ brief:
   effort: null
 
 # The Today summary sends today's notes to this agent's provider, so it stays off until named.
-# model and effort apply to Claude: a model such as haiku, sonnet or opus, and an effort of
-# low, medium, high, xhigh or max. Unset, Claude Code picks.
+# model and effort are values the agent lists (`sigil agents models <agent>`), such as sonnet
+# and high for Claude. Unset, the agent picks.
 summary:
   agent: null
   refresh_minutes: 10
@@ -176,7 +176,7 @@ pub struct BriefConfig {
     pub agent: Option<AgentId>,
     pub open_on_summon: bool,
     pub model: Option<String>,
-    pub effort: Option<Effort>,
+    pub effort: Option<String>,
 }
 
 impl Default for BriefConfig {
@@ -190,61 +190,19 @@ impl Default for BriefConfig {
     }
 }
 
-/// How hard Claude thinks on a run, as Claude Code's `effort` option names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-}
-
-impl Effort {
-    pub const ALL: [Effort; 5] = [
-        Effort::Low,
-        Effort::Medium,
-        Effort::High,
-        Effort::Xhigh,
-        Effort::Max,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Effort::Low => "low",
-            Effort::Medium => "medium",
-            Effort::High => "high",
-            Effort::Xhigh => "xhigh",
-            Effort::Max => "max",
-        }
-    }
-}
-
-impl std::str::FromStr for Effort {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Effort, String> {
-        Effort::ALL
-            .into_iter()
-            .find(|effort| effort.as_str() == s)
-            .ok_or_else(|| format!("effort is low, medium, high, xhigh or max, not {s:?}"))
-    }
-}
-
-/// The model and effort a feature asks its agent for. Claude reads them; other agents ignore
-/// them.
+/// The model and effort a feature asks its agent for, as the values the agent's own session
+/// options list (`sigil_acp::options`). Unset, the agent picks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tuning {
     pub model: Option<String>,
-    pub effort: Option<Effort>,
+    pub effort: Option<String>,
 }
 
 impl BriefConfig {
     pub fn tuning(&self) -> Tuning {
         Tuning {
             model: self.model.clone(),
-            effort: self.effort,
+            effort: self.effort.clone(),
         }
     }
 }
@@ -253,7 +211,7 @@ impl SummaryConfig {
     pub fn tuning(&self) -> Tuning {
         Tuning {
             model: self.model.clone(),
-            effort: self.effort,
+            effort: self.effort.clone(),
         }
     }
 }
@@ -265,7 +223,7 @@ pub struct SummaryConfig {
     pub refresh_minutes: u32,
     pub timeout_seconds: u32,
     pub model: Option<String>,
-    pub effort: Option<Effort>,
+    pub effort: Option<String>,
 }
 
 impl Default for SummaryConfig {

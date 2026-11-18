@@ -3,6 +3,7 @@
 //! caller passes the time every transition happens at.
 
 pub mod agent_card;
+pub mod agent_options;
 pub mod agents;
 pub mod agents_view;
 pub mod brief;

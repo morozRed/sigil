@@ -108,7 +108,7 @@ fn field_hint(field: Field) -> Option<&'static str> {
 /// One line of a setting's list of choices: an agent, or a model or effort.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// A model or an effort. `None` unsets it, so Claude Code picks.
+    /// A model or an effort. `None` unsets it, so the agent picks.
     Value {
         value: Option<String>,
         left: String,
@@ -121,6 +121,12 @@ pub enum Choice {
         /// What it is, then how it is doing: `uses your Claude Code login · ready`.
         right: String,
         /// The status is a failure, drawn in orange.
+        warn: bool,
+    },
+    /// Says what the list is waiting for, or why it is short. Enter does nothing.
+    Note {
+        left: String,
+        right: String,
         warn: bool,
     },
     /// Unset the agent, which turns the feature off.
@@ -220,7 +226,7 @@ impl Panel {
     /// The words come from the statuses the worker read, so building them costs no I/O.
     pub fn choices(&self, setting: Setting) -> Vec<Choice> {
         if matches!(setting.kind(), SettingKind::Model | SettingKind::Effort) {
-            return settings::value_choices(setting, &setting.get(&self.config.current));
+            return self.tuning_choices(setting);
         }
         let statuses = &self.tabs.settings.agent_status;
         let mut choices: Vec<Choice> = self
@@ -278,13 +284,15 @@ impl Panel {
             return settings::choice_rows(setting, &self.choices(setting));
         }
         let restart: Vec<&str> = self.config.restart_needed.to_vec();
-        settings::rows(
+        let mut rows = settings::rows(
             &self.config.current,
             self.config.error.as_deref(),
             &restart,
             self.tabs.settings.tracking.as_ref(),
             &self.tabs.settings.agent_status,
-        )
+        );
+        self.name_tuning(&mut rows);
+        rows
     }
 
     /// A refusal or what the mode expects, in place of the hint and the toast.
@@ -329,6 +337,8 @@ impl Panel {
 
     /// Leaves any edit, discarding the value. The capture field and its draft are not touched.
     pub(super) fn cancel_edit(&mut self) {
+        self.agent_pick = None;
+        self.agent_pick_effort = None;
         self.mode = Mode::Capture;
         self.value.clear();
         self.problem = None;
@@ -389,10 +399,14 @@ impl Panel {
                     value: value.clone(),
                     saving: true,
                 };
-                apply(ConfigEdit::Set {
-                    setting,
-                    value: Some(value),
-                })
+                // A finished agent pass saves its model and effort with the agent.
+                match self.pick_edit() {
+                    Some(edit) => apply(edit),
+                    None => apply(ConfigEdit::Set {
+                        setting,
+                        value: Some(value),
+                    }),
+                }
             }
         }
     }
@@ -442,7 +456,11 @@ impl Panel {
         self.start_saving(target, edit)
     }
 
-    fn start_saving(&mut self, target: Target, edit: Result<ConfigEdit, String>) -> Vec<Effect> {
+    pub(super) fn start_saving(
+        &mut self,
+        target: Target,
+        edit: Result<ConfigEdit, String>,
+    ) -> Vec<Effect> {
         match edit {
             Ok(edit) => {
                 self.mode = Mode::Editing {
@@ -509,6 +527,10 @@ impl Panel {
             return Vec::new();
         };
         match choice {
+            // The Brief's and the Summary's agents go on to a model and an effort.
+            Choice::Agent { id, .. } if super::agent_pick::tuned_by(setting).is_some() => {
+                self.pick_agent(setting, id)
+            }
             Choice::Agent { id, .. } => {
                 // Naming an agent sends it notes, so it waits for a second Enter.
                 self.mode = Mode::Confirming {
@@ -518,17 +540,9 @@ impl Panel {
                 };
                 Vec::new()
             }
-            Choice::Value { value, .. } => self.start_saving(
-                Target::Setting(setting),
-                Ok(ConfigEdit::Set { setting, value }),
-            ),
-            Choice::Off => self.start_saving(
-                Target::Setting(setting),
-                Ok(ConfigEdit::Set {
-                    setting,
-                    value: None,
-                }),
-            ),
+            Choice::Value { value, .. } => self.pick_tuning(setting, value),
+            Choice::Note { .. } => Vec::new(),
+            Choice::Off => self.turn_off(setting),
             Choice::Custom => {
                 self.start_editing(Target::AddAgent, String::new());
                 Vec::new()

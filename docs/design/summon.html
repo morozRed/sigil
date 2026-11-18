@@ -327,13 +327,9 @@ const cfg = [
   ['notes_dir', 'Notes folder', '~/Documents/Sigil', 'path'],
   ['brief.agent', 'Brief agent', 'claude', 'agent'],
   ['brief.open_on_summon', 'Open on Brief', 'true', 'bool'],
-  ['brief.model', 'Brief model', '', 'pick'],
-  ['brief.effort', 'Brief effort', '', 'pick'],
   ['summary.agent', 'Summary agent', '', 'agent'],
   ['summary.refresh_minutes', 'Summary refresh', '30', 'num', 'minutes', 'min'],
   ['summary.timeout_seconds', 'Summary timeout', '90', 'num', 'seconds', 's'],
-  ['summary.model', 'Summary model', 'haiku', 'pick'],
-  ['summary.effort', 'Summary effort', 'low', 'pick'],
   ['updates.check', 'Check for updates', 'true', 'bool'],
   ['updates.interval_hours', 'Update interval', '24', 'num', 'hours', 'h'],
   ['updates.install', 'Install updates', 'false', 'bool'],
@@ -349,25 +345,35 @@ const recipient = id => { const a = agentRows.find(x => x.id === id); return a &
 const tagRows = [['router', 'router, auth'], ['perf', 'bench, virtual_rows, perf'], ['hooks', 'brief, hook']];
 const track = { claude: 'Installed', codex: 'Not installed' };
 const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
-const fmt = ([, , raw, kind, , unit]) => kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : kind === 'pick' ? (raw ? cap(raw) : 'Default') : !raw ? 'Not set' : raw + (unit ? ' ' + unit : '');
-/* settings::value_choices: Default first, then Claude's models or efforts. A Model or Effort row saves on the first Enter. */
-const modelChoices = [['haiku', 'fastest and cheapest'], ['sonnet', 'balanced'], ['opus', 'most capable, slowest']];
-const effortChoices = [['low', 'quickest answers'], ['medium', 'a balance'], ['high', 'thinks longer'], ['xhigh', 'thinks much longer'], ['max', 'no limit on thinking']];
-const valueChoices = key => [['', 'Claude Code picks'], ...(key.endsWith('.model') ? modelChoices : effortChoices)];
+/* agent_pick.rs: an agent row picks the agent, then a model it offers, then that model's effort, and saves all
+   three at once. The lists are what the agent itself offers (sigil_acp::discover), its own default as Default. */
+const tuning = { 'brief.agent': { model: '', effort: '' }, 'summary.agent': { model: 'haiku', effort: 'low' } };
+const claudeModels = [['opus', 'Opus 5.5'], ['fable', 'Fable 5.2'], ['sonnet', 'Sonnet 5.5'], ['haiku', 'Haiku 5.5'], ['claude-haiku-4-5-20251001', 'Haiku 4.5', []]];
+const claudeEfforts = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Xhigh'], ['max', 'Max']];
+const effortsOf = m => (claudeModels.find(x => x[0] === m) || [])[2] || claudeEfforts;
+const modelName = m => (claudeModels.find(x => x[0] === m) || [m, m])[1];
+const agentValue = c => { const a = agentRows.find(x => x.id === c[2]); const t = tuning[c[0]];
+  return [a ? a.label : c[2], t.model && modelName(t.model), t.effort && cap(t.effort)].filter(Boolean).join(' · '); };
+const fmt = c => { const [, , raw, kind, , unit] = c; return kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : kind === 'agent' && tuning[c[0]] ? agentValue(c) : raw + (unit ? ' ' + unit : ''); };
 const cfgRow = key => cfg.find(c => c[0] === key);
 
-const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab",
-  'brief.model': 'For the morning brief, when Claude writes it', 'brief.effort': 'For the morning brief, when Claude writes it',
-  'summary.model': 'For the Today summary, when Claude writes it', 'summary.effort': 'For the Today summary, when Claude writes it' };
+const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab" };
+const stepPurpose = { model: { 'brief.agent': 'Which model writes the morning brief', 'summary.agent': 'Which model sums up the day' },
+  effort: { 'brief.agent': 'How hard it thinks about the brief', 'summary.agent': 'How hard it thinks about the summary' } };
 function settingsItems() {
   const it = [];
   if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
     const c = st.target.cfg;
-    it.push({ label: c[1], about: purpose[c[0]] });
-    if (c[3] === 'pick') {
-      valueChoices(c[0]).forEach(([v, about], i) => it.push({ id: 'choice-' + i, left: v ? cap(v) : 'Default', right: about, choice: v, value: true }));
+    const step = st.target.step;
+    if (step === 'model' || step === 'effort') {
+      const who = c[0].split('.')[0];
+      it.push({ label: cap(who) + ' ' + step, about: stepPurpose[step][c[0]] });
+      it.push({ id: 'choice-0', left: 'Default', right: 'Claude Code picks', choice: '', value: true });
+      const list = step === 'model' ? claudeModels : effortsOf(st.target.model);
+      list.forEach(([v, name], i) => it.push({ id: 'choice-' + (i + 1), left: name, right: step === 'model' ? v : '', choice: v, value: true }));
       return it;
     }
+    it.push({ label: c[1], about: purpose[c[0]] });
     agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.label, right: agentWords(a), rwarn: a.failed, choice: a.id }));
     it.push({ id: 'choice-custom', left: 'Custom agent…', right: 'any ACP agent, by its command', choice: '+' });
     if (c[2]) it.push({ id: 'choice-off', left: 'None', right: 'turns it off', choice: '' });
@@ -518,9 +524,15 @@ function commitValue() {
   if (st.mode === 'choose') {                    // a picked agent asks before notes go to its provider
     const it = settingsItems().find(i => i.id === st.pick);
     if (!it) return;
-    if (it.value) { t.cfg[2] = it.choice; leaveMode(); saved(); return renderBody(); }
+    if (it.value && t.step === 'model') {            // on to the efforts, unless this model takes none
+      t.model = it.choice;
+      if (it.choice && !effortsOf(it.choice).length) return finishPick('');
+      t.step = 'effort'; st.pick = 'choice-0'; return renderBody();
+    }
+    if (it.value) return finishPick(it.choice);
+    if (it.choice && it.choice !== '+' && tuning[t.cfg[0]]) { t.agent = it.choice; t.step = 'model'; st.pick = 'choice-0'; return renderBody(); }
     if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' }); }
-    if (!it.choice) { t.cfg[2] = ''; leaveMode(); saved(); return renderBody(); }
+    if (!it.choice) { t.cfg[2] = ''; if (tuning[t.cfg[0]]) tuning[t.cfg[0]] = { model: '', effort: '' }; leaveMode(); saved(); return renderBody(); }
     input.value = it.choice; st.mode = 'confirm'; return updateStrip();
   }
   if (t.kind === 'num' && !/^\d+$/.test(v)) { st.problem = `${t.key} takes a whole number of ${t.unitName}`; return updateStrip(); }
@@ -528,6 +540,12 @@ function commitValue() {
   if (t.field) { t.row.f[t.field] = v; if (t.field === 'Title') t.row.title = v; }
   else if (t.cfg) t.cfg[2] = v;
   leaveMode(); saved(); renderBody();
+}
+function finishPick(effort) {                       // one write: the agent, its model, its effort
+  const t = st.target;
+  t.effort = effort;
+  if (t.agent !== t.cfg[2]) { input.value = t.agent; st.mode = 'confirm'; return updateStrip(); }
+  tuning[t.cfg[0]] = { model: t.model, effort }; leaveMode(); saved(); renderBody();
 }
 function pickKey(e) {
   const list = items().filter(pickable);
@@ -547,10 +565,7 @@ function enterRow() {
       enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
       st.pick = 'choice-' + Math.max(0, agentRows.findIndex(a => a.id === c[2])); renderBody();
     }
-    else if (c[3] === 'pick') {
-      enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
-      st.pick = 'choice-' + Math.max(0, valueChoices(c[0]).findIndex(([v]) => v === c[2])); renderBody();
-    }
+
     else enterMode('edit', { title: c[1], key: c[0], kind: c[3], unitName: c[4], cfg: c }, c[2]);
   } else if (it.agent && it.agent.builtIn) { /* a built-in has no entry in config.yaml to carry a policy */ }
   else if (it.agent) { it.agent.policy = it.agent.policy === 'notes only' ? 'notes and cwd' : 'notes only'; saved(); renderBody(); }
@@ -659,7 +674,11 @@ input.addEventListener('keydown', e => {
   if (st.mode === 'record') return record(e);
   if (e.key === 'Enter') {
     e.preventDefault();
-    if (st.mode === 'confirm') { st.target.cfg[2] = input.value.trim(); leaveMode(); saved(); renderBody(); }
+    if (st.mode === 'confirm') {
+      const t = st.target; t.cfg[2] = input.value.trim();
+      if (t.step && tuning[t.cfg[0]]) tuning[t.cfg[0]] = { model: t.model || '', effort: t.effort || '' };
+      leaveMode(); saved(); renderBody();
+    }
     else if (st.mode) commitValue();
     else if (input.value.trim()) { input.value = ''; updateStrip(); hide({ msg: 'Saved locally' }); }
     else enterRow();

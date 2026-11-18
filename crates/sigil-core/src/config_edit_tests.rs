@@ -539,21 +539,21 @@ fn apply_does_not_rewrite_a_file_an_edit_leaves_the_same() {
 }
 
 #[test]
-fn model_and_effort_refuse_what_claude_would_not_take() {
+fn model_and_effort_refuse_what_is_no_option_value() {
     for (setting, bad) in [
         (Setting::SummaryModel, "two words"),
         (Setting::SummaryModel, "haiku\""),
-        (Setting::BriefEffort, "huge"),
+        (Setting::BriefEffort, "very high"),
     ] {
         assert!(
             set(DEFAULT_FILE, setting, Some(bad)).is_err(),
             "{setting}={bad}"
         );
     }
-    let new = set(DEFAULT_FILE, Setting::SummaryEffort, Some("High")).unwrap();
+    let new = set(DEFAULT_FILE, Setting::SummaryEffort, Some("high")).unwrap();
     assert_eq!(
-        Config::parse(&new).unwrap().summary.effort,
-        Some(crate::config::Effort::High)
+        Config::parse(&new).unwrap().summary.effort.as_deref(),
+        Some("high")
     );
     let unset = set(&new, Setting::SummaryEffort, Some("")).unwrap();
     assert_eq!(Config::parse(&unset).unwrap().summary.effort, None);

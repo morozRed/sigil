@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 const USAGE: &str = "fake_agent [--updates N] [--size BYTES] [--delay-ms MS] [--crash-after N] \
                      [--read PATH] [--read-burst N] [--ask-permission] [--early] [--narrate] [--stop-reason RAW] \
-                     [--hang] [--record FILE] [--reply TEXT] [--emit-only]";
+                     [--hang] [--record FILE] [--reply TEXT] [--emit-only] [--options]";
 
 #[derive(Default)]
 struct Script {
@@ -41,6 +41,9 @@ struct Script {
     record: Option<PathBuf>,
     reply: Option<String>,
     emit_only: bool,
+    /// Offers a model select (default, fast, deep) and an effort select that depends on it:
+    /// none for fast, low and high for the others.
+    options: bool,
 }
 
 fn parse() -> Script {
@@ -75,6 +78,7 @@ fn parse() -> Script {
             "--stop-reason" => script.stop_reason = Some(value()),
             "--hang" => script.hang = true,
             "--emit-only" => script.emit_only = true,
+            "--options" => script.options = true,
             other => fail(format!("unknown flag {other}")),
         }
     }
@@ -110,6 +114,8 @@ struct Agent {
     session: String,
     next_id: u64,
     preface: String,
+    model: String,
+    effort: String,
 }
 
 fn main() {
@@ -155,6 +161,8 @@ fn main() {
         session,
         next_id: 0,
         preface: String::new(),
+        model: "default".into(),
+        effort: "default".into(),
     };
     while let Ok(message) = agent.incoming.recv() {
         agent.handle(message);
@@ -182,7 +190,42 @@ impl Agent {
                 if self.script.early {
                     self.preface = self.ask_client();
                 }
-                respond(&id, NewSessionResponse::new(self.session.clone()))
+                if self.script.options {
+                    let session = self.session.clone();
+                    let options = self.config_options();
+                    send(&json!({"jsonrpc": "2.0", "id": id,
+                        "result": {"sessionId": session, "configOptions": options}}));
+                } else {
+                    respond(&id, NewSessionResponse::new(self.session.clone()))
+                }
+            }
+            "session/set_config_option" if self.script.options => {
+                let params = &message["params"];
+                let value = params["value"].as_str().unwrap_or_default().to_owned();
+                let offered = |list: &[&str]| list.contains(&value.as_str());
+                let ok = match params["configId"].as_str() {
+                    Some("model") if offered(&["default", "fast", "deep"]) => {
+                        self.model = value.clone();
+                        self.effort = "default".into();
+                        true
+                    }
+                    Some("effort")
+                        if self.model != "fast" && offered(&["default", "low", "high"]) =>
+                    {
+                        self.effort = value.clone();
+                        true
+                    }
+                    _ => false,
+                };
+                if ok {
+                    let options = self.config_options();
+                    send(
+                        &json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": options}}),
+                    );
+                } else {
+                    send(&json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32602, "message": format!("no option {value}")}}));
+                }
             }
             "session/prompt" => self.prompt(&id),
             _ if !id.is_null() => send(&json!({
@@ -191,6 +234,29 @@ impl Agent {
             })),
             _ => {}
         }
+    }
+
+    fn config_options(&self) -> Value {
+        let select = |id: &str, category: &str, current: &str, values: &[(&str, &str)]| {
+            json!({"id": id, "name": id, "category": category, "type": "select",
+                "currentValue": current,
+                "options": values.iter().map(|(v, n)| json!({"value": v, "name": n})).collect::<Vec<_>>()})
+        };
+        let mut options = vec![select(
+            "model",
+            "model",
+            &self.model,
+            &[("default", "Default"), ("fast", "Fast"), ("deep", "Deep")],
+        )];
+        if self.model != "fast" {
+            options.push(select(
+                "effort",
+                "thought_level",
+                &self.effort,
+                &[("default", "Default"), ("low", "Low"), ("high", "High")],
+            ));
+        }
+        Value::Array(options)
     }
 
     fn prompt(&mut self, id: &Value) {

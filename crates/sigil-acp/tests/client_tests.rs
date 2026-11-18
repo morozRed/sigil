@@ -10,7 +10,7 @@ use sigil_acp::{
     Activity, Ask, Attached, Event, Finished, Launch, Outcome, ReadGauge, StopReason, Transcript,
     Verdict,
 };
-use sigil_core::config::{Effort, PermissionPolicy, Tuning};
+use sigil_core::config::{PermissionPolicy, Tuning};
 use sigil_core::{Config, Note, NoteKind, Parsed, Paths, Source, Store};
 use tokio::sync::Notify;
 
@@ -381,27 +381,93 @@ fn session_new_sends_read_only_meta() {
 }
 
 #[test]
-fn session_new_adds_the_model_and_effort_to_the_read_only_options() {
+fn a_run_picks_its_model_then_its_effort_after_session_new() {
     let home = home();
     let record = home.cwd.join("wire.jsonl");
     let tuning = Tuning {
-        model: Some("haiku".into()),
-        effort: Some(Effort::Low),
+        model: Some("deep".into()),
+        effort: Some("high".into()),
     };
-    let question = question(&home).tuning(tuning);
-    let launch = fake(&["--record", record.to_str().unwrap()]);
-    run(&home, &launch, question, Stop::Never);
-
+    let launch = fake(&["--options", "--record", record.to_str().unwrap()]);
+    let (finished, _) = run(&home, &launch, question(&home).tuning(tuning), Stop::Never);
+    assert!(matches!(
+        finished.session.outcome,
+        Some(Outcome::Stopped(StopReason::EndTurn))
+    ));
     let new = recorded(&record, "session/new");
     assert_eq!(
         new["params"]["_meta"],
-        json!({"claudeCode": {"options": {
-            "tools": ["Read", "Glob", "Grep"],
-            "settingSources": [],
-            "model": "haiku",
-            "effort": "low",
-        }}})
+        json!(sigil_acp::read_only_meta()),
+        "no model in _meta"
     );
+    let sets: Vec<Value> = std::fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|m| m["method"] == "session/set_config_option")
+        .map(|m| json!([m["params"]["configId"], m["params"]["value"]]))
+        .collect();
+    assert_eq!(sets, [json!(["model", "deep"]), json!(["effort", "high"])]);
+}
+
+#[test]
+fn an_effort_the_model_does_not_take_fails_the_run_with_the_reason() {
+    let home = home();
+    let tuning = Tuning {
+        model: Some("fast".into()),
+        effort: Some("high".into()),
+    };
+    let launch = fake(&["--options"]);
+    let error = sigil_acp::ask(
+        &home.paths,
+        &launch,
+        question(&home).tuning(tuning),
+        |_| {},
+        std::future::pending(),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(error.contains("no effort choice"), "{error}");
+}
+
+#[test]
+fn discovery_reads_each_model_and_its_efforts_and_caches_them() {
+    let home = home();
+    let launch = fake(&["--options"]);
+    let options =
+        sigil_acp::discover(&home.paths, &launch, &home.cwd, std::future::pending()).unwrap();
+    let models: Vec<(&str, Vec<&str>)> = options
+        .models
+        .iter()
+        .map(|m| {
+            (
+                m.value.as_str(),
+                m.efforts.iter().map(|e| e.value.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        models,
+        [
+            ("default", vec!["default", "low", "high"]),
+            ("fast", vec![]),
+            ("deep", vec!["default", "low", "high"]),
+        ]
+    );
+    assert!(options.read.is_some());
+    assert_eq!(
+        sigil_acp::cached_options(&home.paths, &launch.agent),
+        Some(options)
+    );
+}
+
+#[test]
+fn an_agent_without_options_offers_no_choice() {
+    let home = home();
+    let options =
+        sigil_acp::discover(&home.paths, &fake(&[]), &home.cwd, std::future::pending()).unwrap();
+    assert!(options.models.is_empty() && options.efforts.is_empty());
 }
 
 #[test]

@@ -9,9 +9,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::config::{
-    AgentProfile, Config, DEFAULT_FILE, Effort, EnvValue, PermissionPolicy, TagRule,
-};
+use crate::config::{AgentProfile, Config, DEFAULT_FILE, EnvValue, PermissionPolicy, TagRule};
 use crate::error::{Error, Result};
 use crate::note::{AgentId, Tag};
 use crate::writer::{Mode, create_dir_durable, write_atomic};
@@ -44,8 +42,9 @@ pub enum SettingKind {
     Chord,
     Path,
     Agent,
-    /// A Claude model: an alias such as `haiku`, or a full model id.
+    /// A model the agent lists, such as `sonnet` or `claude-opus-5-5`.
     Model,
+    /// An effort the agent lists for the model, such as `high`.
     Effort,
     Bool,
     Minutes,
@@ -129,7 +128,6 @@ impl Setting {
     /// The display value. An unset optional setting is the empty string.
     pub fn get(self, config: &Config) -> String {
         let agent = |a: &Option<AgentId>| a.as_ref().map(ToString::to_string).unwrap_or_default();
-        let effort = |e: Option<Effort>| e.map(|e| e.as_str().to_owned()).unwrap_or_default();
         match self {
             Setting::Hotkey => config.hotkey.clone(),
             Setting::NotesDir => config
@@ -140,12 +138,12 @@ impl Setting {
             Setting::BriefAgent => agent(&config.brief.agent),
             Setting::BriefOpenOnSummon => config.brief.open_on_summon.to_string(),
             Setting::BriefModel => config.brief.model.clone().unwrap_or_default(),
-            Setting::BriefEffort => effort(config.brief.effort),
+            Setting::BriefEffort => config.brief.effort.clone().unwrap_or_default(),
             Setting::SummaryAgent => agent(&config.summary.agent),
             Setting::SummaryRefreshMinutes => config.summary.refresh_minutes.to_string(),
             Setting::SummaryTimeoutSeconds => config.summary.timeout_seconds.to_string(),
             Setting::SummaryModel => config.summary.model.clone().unwrap_or_default(),
-            Setting::SummaryEffort => effort(config.summary.effort),
+            Setting::SummaryEffort => config.summary.effort.clone().unwrap_or_default(),
             Setting::UpdatesCheck => config.updates.check.to_string(),
             Setting::UpdatesIntervalHours => config.updates.interval_hours.to_string(),
             Setting::UpdatesInstall => config.updates.install.to_string(),
@@ -198,7 +196,6 @@ impl FromStr for Setting {
 /// A checked value, ready to render and to apply to a [`Config`].
 enum Value {
     Text(String),
-    Effort(Effort),
     Bool(bool),
     Number(u32),
     Agent(AgentId),
@@ -209,7 +206,6 @@ impl Value {
     fn render(&self) -> String {
         match self {
             Value::Text(text) => quote_scalar(text),
-            Value::Effort(effort) => effort.as_str().into(),
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => n.to_string(),
             Value::Agent(id) => quote_scalar(id.as_str()),
@@ -261,16 +257,22 @@ fn check(setting: Setting, old: &Config, raw: &str) -> std::result::Result<Value
             }
             Ok(Value::Agent(id))
         }
-        SettingKind::Model => {
-            let valid = |c: char| c.is_ascii_alphanumeric() || "-._[]:".contains(c);
+        // The agent says which values it takes, so only the shape is checked here; a run fails
+        // with the reason when the agent no longer offers one.
+        SettingKind::Model | SettingKind::Effort => {
+            let valid = |c: char| c.is_ascii_alphanumeric() || "-._[]:/".contains(c);
             if raw.is_empty() || !raw.chars().all(valid) {
                 return Err(format!(
-                    "{name} takes a Claude model such as haiku, sonnet, opus or a full model id, not {raw:?}"
+                    "{name} takes a value the agent lists, such as {}, not {raw:?}",
+                    if setting.kind() == SettingKind::Model {
+                        "sonnet"
+                    } else {
+                        "high"
+                    }
                 ));
             }
             Ok(Value::Text(raw.to_owned()))
         }
-        SettingKind::Effort => Ok(Value::Effort(raw.to_ascii_lowercase().parse()?)),
         SettingKind::Bool => match raw.to_ascii_lowercase().as_str() {
             "true" | "on" | "yes" => Ok(Value::Bool(true)),
             "false" | "off" | "no" => Ok(Value::Bool(false)),
@@ -304,11 +306,11 @@ fn assign(config: &mut Config, setting: Setting, value: Value) {
         (Setting::BriefOpenOnSummon, Value::Bool(b)) => config.brief.open_on_summon = b,
         (Setting::BriefModel, Value::Text(t)) => config.brief.model = Some(t),
         (Setting::BriefModel, Value::Unset) => config.brief.model = None,
-        (Setting::BriefEffort, Value::Effort(e)) => config.brief.effort = Some(e),
+        (Setting::BriefEffort, Value::Text(t)) => config.brief.effort = Some(t),
         (Setting::BriefEffort, Value::Unset) => config.brief.effort = None,
         (Setting::SummaryModel, Value::Text(t)) => config.summary.model = Some(t),
         (Setting::SummaryModel, Value::Unset) => config.summary.model = None,
-        (Setting::SummaryEffort, Value::Effort(e)) => config.summary.effort = Some(e),
+        (Setting::SummaryEffort, Value::Text(t)) => config.summary.effort = Some(t),
         (Setting::SummaryEffort, Value::Unset) => config.summary.effort = None,
         (Setting::UpdatesCheck, Value::Bool(b)) => config.updates.check = b,
         (Setting::UpdatesInstall, Value::Bool(b)) => config.updates.install = b,

@@ -60,7 +60,14 @@ fn a_default_config_lists_every_section_in_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(settings, Setting::ALL, "one row per setting, in order");
+    let listed: Vec<Setting> = Setting::ALL
+        .into_iter()
+        .filter(|s| !matches!(s.kind(), SettingKind::Model | SettingKind::Effort))
+        .collect();
+    assert_eq!(
+        settings, listed,
+        "one row per setting, in order; a model and an effort are picked on their agent's row"
+    );
     assert!(
         !rows.iter().any(|row| row.id.contains('/')),
         "an id is an element key"
@@ -249,7 +256,7 @@ fn up_and_down_skip_the_labels_and_wrap() {
     let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let mut tab = SettingsTab::default();
     assert_eq!(tab.pick(&rows, false).as_deref(), Some("setting-hotkey"));
-    for _ in 1..Setting::ALL.len() {
+    for _ in 1..10 {
         tab.pick(&rows, false);
     }
     assert_eq!(tab.picked.as_deref(), Some("setting-updates.install"));

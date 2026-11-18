@@ -59,6 +59,14 @@ enum AgentsCommand {
         #[arg(value_enum)]
         policy: Policy,
     },
+    /// List the models an agent offers and the efforts each takes, the values brief.model,
+    /// brief.effort, summary.model and summary.effort accept. Starts the agent without a prompt.
+    Models {
+        id: AgentId,
+        /// Print what the last read cached instead of starting the agent.
+        #[arg(long)]
+        cached: bool,
+    },
     /// Install, remove or report the hooks that let Sigil track Claude Code and Codex sessions.
     Track(Track),
 }
@@ -143,9 +151,41 @@ impl AgentsCommand {
                 println!("ready in      {} ms", checked.ready.as_millis());
                 Ok(ExitCode::SUCCESS)
             }
+            AgentsCommand::Models { id, cached } => {
+                let options = if cached {
+                    sigil_acp::cached_options(&paths, &id)
+                        .ok_or_else(|| format!("no models read for {id} yet; run without --cached"))?
+                } else {
+                    let launch = sigil_acp::launch(sigil_acp::find(&config, Some(&id))?.profile())?;
+                    sigil_acp::discover(&paths, &launch, &paths.notes, sigil_acp::interrupted())?
+                };
+                print!("{}", models_table(&options));
+                Ok(ExitCode::SUCCESS)
+            }
             _ => unreachable!("handled above"),
         }
     }
+}
+
+/// One line per model: its value, its name, and the efforts it takes.
+fn models_table(options: &sigil_acp::AgentOptions) -> String {
+    let words = |levels: &[sigil_acp::Level]| {
+        let values: Vec<&str> = levels.iter().map(|l| l.value.as_str()).collect();
+        if values.is_empty() {
+            "no effort choice".to_owned()
+        } else {
+            format!("effort {}", values.join(" "))
+        }
+    };
+    if options.models.is_empty() {
+        return format!("no model choice; {}\n", words(&options.efforts));
+    }
+    let width = options.models.iter().map(|m| m.value.len()).max().unwrap_or(0);
+    options
+        .models
+        .iter()
+        .map(|m| format!("{:width$}  {}  ({})\n", m.value, m.name, words(&m.efforts)))
+        .collect()
 }
 
 fn add(

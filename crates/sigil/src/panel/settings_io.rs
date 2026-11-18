@@ -23,6 +23,9 @@ pub enum ConfigEdit {
         setting: Setting,
         value: Option<String>,
     },
+    /// Several settings in one write, as the agent pick saves an agent with its model and
+    /// effort. Each is checked as it applies, and nothing is written unless all apply.
+    SetAll(Vec<(Setting, Option<String>)>),
     AddAgent(AgentProfile),
     RemoveAgent(AgentId),
     AgentPolicy {
@@ -40,6 +43,11 @@ impl ConfigEdit {
         match self {
             ConfigEdit::Set { setting, value } => {
                 config_edit::set(text, *setting, value.as_deref())
+            }
+            ConfigEdit::SetAll(values) => {
+                values.iter().try_fold(text.to_owned(), |text, (s, v)| {
+                    config_edit::set(&text, *s, v.as_deref())
+                })
             }
             ConfigEdit::AddAgent(agent) => config_edit::add_agent(text, agent),
             ConfigEdit::RemoveAgent(id) => config_edit::remove_agent(text, id),

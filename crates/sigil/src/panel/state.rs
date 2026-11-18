@@ -110,6 +110,10 @@ pub struct Panel {
     pub value: TextEdit,
     /// Why the last Settings action was refused, shown in orange until the next key.
     pub problem: Option<String>,
+    /// The agent, model, and effort pass in progress.
+    pub agent_pick: Option<super::agent_pick::AgentPick>,
+    /// The effort that pass ended on, held while a new agent waits for its confirmation.
+    pub agent_pick_effort: Option<String>,
 }
 
 impl Panel {
@@ -132,6 +136,8 @@ impl Panel {
             mode: Mode::Capture,
             value: TextEdit::new(""),
             problem: None,
+            agent_pick: None,
+            agent_pick_effort: None,
         };
         panel.value.focused = true;
         hint::update(&mut panel.hint, &panel.edit.text);

@@ -1,5 +1,6 @@
 //! The capture panel. `state` decides, this file runs what it decides.
 
+mod agent_pick;
 mod below;
 mod context;
 mod editing;

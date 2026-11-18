@@ -103,12 +103,10 @@ pub fn agent_purpose(setting: Setting) -> &'static str {
     match setting {
         Setting::BriefAgent => "Writes the morning brief from your notes",
         Setting::SummaryAgent => "Sums up today's notes on the Today tab",
-        Setting::BriefModel | Setting::BriefEffort => {
-            "For the morning brief, when Claude writes it"
-        }
-        Setting::SummaryModel | Setting::SummaryEffort => {
-            "For the Today summary, when Claude writes it"
-        }
+        Setting::BriefModel => "Which model writes the morning brief",
+        Setting::BriefEffort => "How hard it thinks about the brief",
+        Setting::SummaryModel => "Which model sums up the day",
+        Setting::SummaryEffort => "How hard it thinks about the summary",
         _ => "",
     }
 }
@@ -123,6 +121,7 @@ pub fn choice_rows(setting: Setting, choices: &[crate::panel::editing::Choice]) 
                 left, right, warn, ..
             } => (left.clone(), right.clone(), *warn),
             Choice::Value { left, right, .. } => (left.clone(), right.clone(), false),
+            Choice::Note { left, right, warn } => (left.clone(), right.clone(), *warn),
             Choice::Off => ("None".to_owned(), "turns it off".to_owned(), false),
             Choice::Custom => (
                 "Custom agent…".to_owned(),
@@ -137,44 +136,6 @@ pub fn choice_rows(setting: Setting, choices: &[crate::panel::editing::Choice]) 
         rows.push(row);
     }
     rows
-}
-
-/// The models or efforts a Model or Effort row offers, Default first. A model typed with
-/// `sigil config set` that the list lacks is kept as a choice, so picking leaves it alone.
-pub fn value_choices(setting: Setting, current: &str) -> Vec<crate::panel::editing::Choice> {
-    use crate::panel::editing::Choice;
-    let listed: &[(&str, &str)] = match setting.kind() {
-        SettingKind::Model => &[
-            ("haiku", "fastest and cheapest"),
-            ("sonnet", "balanced"),
-            ("opus", "most capable, slowest"),
-        ],
-        _ => &[
-            ("low", "quickest answers"),
-            ("medium", "a balance"),
-            ("high", "thinks longer"),
-            ("xhigh", "thinks much longer"),
-            ("max", "no limit on thinking"),
-        ],
-    };
-    let mut choices = vec![Choice::Value {
-        value: None,
-        left: "Default".to_owned(),
-        right: "Claude Code picks".to_owned(),
-    }];
-    if !current.is_empty() && !listed.iter().any(|(name, _)| *name == current) {
-        choices.push(Choice::Value {
-            value: Some(current.to_owned()),
-            left: current.to_owned(),
-            right: "set in config.yaml".to_owned(),
-        });
-    }
-    choices.extend(listed.iter().map(|(name, about)| Choice::Value {
-        value: Some((*name).to_owned()),
-        left: capitalized(name),
-        right: (*about).to_owned(),
-    }));
-    choices
 }
 
 fn capitalized(word: &str) -> String {
@@ -320,7 +281,11 @@ pub fn rows(
         ));
     }
     rows.push(Row::label("General"));
-    for setting in Setting::ALL {
+    // A model and an effort are picked with their agent, on its row.
+    for setting in Setting::ALL
+        .into_iter()
+        .filter(|s| !matches!(s.kind(), SettingKind::Model | SettingKind::Effort))
+    {
         rows.push(Row::new(
             format!("setting-{}", setting.key()),
             RowKind::Setting(setting),
@@ -417,19 +382,24 @@ pub struct SettingsTab {
     latest: Latest<Reads>,
     /// What the worker reads statuses against: where the records are and which agents exist.
     source: Option<(Paths, Config)>,
+    /// The models and efforts each agent offers, for the agent pick.
+    pub agent_options: super::agent_options::AgentOptionsState,
 }
 
 impl SettingsTab {
     pub fn set_waker(&self, waker: Waker) {
-        self.latest.set_waker(waker);
+        self.latest.set_waker(waker.clone());
+        self.agent_options.set_waker(waker);
     }
 
     pub fn attach(&mut self, paths: Paths, config: Config) {
+        self.agent_options.set_source(paths.clone(), config.clone());
         self.source = Some((paths, config));
     }
 
     /// The config in force, for the next read.
     pub fn set_config(&mut self, config: Config) {
+        self.agent_options.set_config(config.clone());
         if let Some((_, held)) = &mut self.source {
             *held = config;
         }
@@ -449,14 +419,15 @@ impl SettingsTab {
 
     /// Takes the newest read. Whether the view changed.
     pub fn take(&mut self) -> bool {
+        let options = self.agent_options.take();
         let Some(read) = self.latest.take() else {
-            return false;
+            return options;
         };
         let changed =
             self.tracking.as_ref() != Some(&read.tracking) || self.agent_status != read.agents;
         self.tracking = Some(read.tracking);
         self.agent_status = read.agents;
-        changed
+        changed || options
     }
 
     /// Where the pick sits in `rows`, or `None` when nothing is picked or the row is gone.

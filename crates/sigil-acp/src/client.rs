@@ -44,20 +44,9 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Claude Code's read-only switch. `tools` leaves Claude Code without Write and Bash, and
 /// `settingSources: []` keeps the user's own hooks, MCP servers and CLAUDE.md out of the run.
 pub fn read_only_meta() -> Map<String, Value> {
-    tuned_meta(&Tuning::default())
-}
-
-/// [`read_only_meta`] with the run's model and effort, which the Claude adapter passes on to
-/// Claude Code as its `model` and `effort` options. Other agents ignore `claudeCode`.
-pub fn tuned_meta(tuning: &Tuning) -> Map<String, Value> {
-    let mut options = json!({"tools": ["Read", "Glob", "Grep"], "settingSources": []});
-    if let Some(model) = &tuning.model {
-        options["model"] = json!(model);
-    }
-    if let Some(effort) = tuning.effort {
-        options["effort"] = json!(effort.as_str());
-    }
-    let Value::Object(meta) = json!({"claudeCode": {"options": options}}) else {
+    let Value::Object(meta) = json!({
+        "claudeCode": {"options": {"tools": ["Read", "Glob", "Grep"], "settingSources": []}}
+    }) else {
         unreachable!("an object literal")
     };
     meta
@@ -124,7 +113,7 @@ impl Ask {
         self
     }
 
-    /// The model and effort to ask Claude for. Unset, Claude Code picks.
+    /// The model and effort to pick once the session starts. Unset, the agent picks.
     pub fn tuning(mut self, tuning: Tuning) -> Ask {
         self.tuning = tuning;
         self
@@ -369,9 +358,12 @@ fn ask_agent(
                 let setup = async {
                     let init = cx.send_request(initialize()).block_task().await?;
                     let created = cx
-                        .send_request(NewSessionRequest::new(&cwd).meta(tuned_meta(&tuning)))
+                        .send_request(NewSessionRequest::new(&cwd).meta(read_only_meta()))
                         .block_task()
                         .await?;
+                    let options = to_json(&created.config_options);
+                    let session = created.session_id.0.to_string();
+                    crate::options::apply(&cx, &session, &options, &tuning).await?;
                     let embedded = init.agent_capabilities.prompt_capabilities.embedded_context;
                     Ok::<_, agent_client_protocol::Error>((embedded, created.session_id))
                 };
@@ -534,7 +526,7 @@ impl Turn {
     }
 }
 
-fn initialize() -> InitializeRequest {
+pub(crate) fn initialize() -> InitializeRequest {
     let caps = ClientCapabilities::new()
         .fs(FileSystemCapabilities::new()
             .read_text_file(true)
@@ -547,7 +539,7 @@ fn initialize() -> InitializeRequest {
 
 /// Polls `stop` once before the agent starts, so a signal handler that `stop` installs is in
 /// place before there is a process to orphan.
-async fn stopped_early(stop: Pin<&mut impl Future<Output = ()>>) -> bool {
+pub(crate) async fn stopped_early(stop: Pin<&mut impl Future<Output = ()>>) -> bool {
     futures::poll!(stop).is_ready()
 }
 
@@ -557,7 +549,7 @@ pub fn agent_log(paths: &Paths, agent: &AgentId) -> PathBuf {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Exit {
+pub(crate) enum Exit {
     Clean,
     /// Says how it ended and where its stderr is, never what it said, which can hold secrets.
     Failed(String),
@@ -568,13 +560,13 @@ enum Exit {
 /// The agent's process. Sigil owns it rather than handing it to the crate's `AcpAgent`, which
 /// drops the output still in the pipe when an agent exits nonzero. Here the connection reads
 /// stdout to its end first, so a crashed agent's last chunks reach the transcript.
-struct AgentProcess {
+pub(crate) struct AgentProcess {
     child: async_process::Child,
     log: PathBuf,
 }
 
 impl AgentProcess {
-    fn start(
+    pub(crate) fn start(
         paths: &Paths,
         launch: &Launch,
     ) -> Result<(ByteStreams<ChildStdin, ChildStdout>, Self), Error> {
@@ -607,7 +599,7 @@ impl AgentProcess {
         Ok((ByteStreams::new(stdin, stdout), AgentProcess { child, log }))
     }
 
-    async fn finish(&mut self) -> Exit {
+    pub(crate) async fn finish(&mut self) -> Exit {
         let group = self.child.id() as libc::pid_t;
         let signal = |sig| {
             // SAFETY: killpg only sends a signal. ESRCH means the group is already gone.
@@ -668,7 +660,10 @@ mod log_tests;
 
 /// Runs `work` on a fresh single-threaded runtime. The runtime is shut down without waiting
 /// for blocking reads still in flight, so a stuck read can never hold Sigil open.
-fn run<T>(launch: &Launch, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+pub(crate) fn run<T>(
+    launch: &Launch,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -737,7 +732,7 @@ fn wire_name(value: &impl serde::Serialize) -> String {
     }
 }
 
-fn to_json(value: &impl serde::Serialize) -> Value {
+pub(crate) fn to_json(value: &impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
