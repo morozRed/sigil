@@ -7,14 +7,19 @@ use rusqlite::{Row, params_from_iter};
 use serde::Serialize;
 use sigil_core::{Intent, NoteId, NoteKind, Source, Tag};
 
-use crate::schema::{Error, Index, Result, parse};
+use crate::schema::{Error, Index, Result, name, parse};
 
 /// `terms` is the user's text as typed. Each word matches as a prefix, and every word must
-/// match. FTS5 syntax in it is matched as literal text, never parsed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// match. FTS5 syntax in it is matched as literal text, never parsed. The other fields narrow
+/// the hits: every tag must be on the note, its kind must be one of `kinds` when any are given,
+/// and it must be created at or after `since` and before `until`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     pub terms: String,
     pub tags: Vec<Tag>,
+    pub kinds: Vec<NoteKind>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
     pub limit: usize,
 }
 
@@ -61,7 +66,7 @@ impl Index {
             if !query.terms.trim().is_empty() {
                 return Ok(Vec::new());
             }
-            return self.listed(&query.tags, None, Some(query.limit));
+            return self.listed(query, Some(query.limit));
         };
         let mut sql = format!(
             "SELECT {COLUMNS}, snippet(notes_fts, 1, '', '', '…', 24)
@@ -69,7 +74,7 @@ impl Index {
              WHERE notes_fts MATCH ?"
         );
         let mut params = vec![Value::Text(expression)];
-        tag_filter(&query.tags, &mut sql, &mut params);
+        filter(query, &mut sql, &mut params);
         sql.push_str(
             " ORDER BY bm25(notes_fts), n.created DESC, substr(n.id, 1, 10) DESC, n.path LIMIT ?",
         );
@@ -79,13 +84,17 @@ impl Index {
 
     /// The newest notes first.
     pub fn recent(&self, limit: usize) -> Result<Vec<Hit>> {
-        self.listed(&[], None, Some(limit))
+        self.listed(&Query::default(), Some(limit))
     }
 
     /// Every note created at or after `start`, newest first. Compares instants, so a note
     /// whose frontmatter names another UTC offset still lands on the right side of `start`.
     pub fn since(&self, start: Timestamp) -> Result<Vec<Hit>> {
-        self.listed(&[], Some(start), None)
+        let query = Query {
+            since: Some(start),
+            ..Query::default()
+        };
+        self.listed(&query, None)
     }
 
     /// Every note created since the start of today in the Mac's time zone, newest first.
@@ -93,20 +102,14 @@ impl Index {
         self.since(day_start(&Zoned::now()))
     }
 
-    fn listed(
-        &self,
-        tags: &[Tag],
-        start: Option<Timestamp>,
-        limit: Option<usize>,
-    ) -> Result<Vec<Hit>> {
+    fn listed(&self, query: &Query, limit: Option<usize>) -> Result<Vec<Hit>> {
         let mut sql = format!(
             "SELECT {COLUMNS}, substr(f.body, 1, {SNIPPET_CHARS} * 2)
              FROM notes n JOIN notes_fts f ON f.rowid = n.doc
-             WHERE n.created >= ?"
+             WHERE 1"
         );
-        let start = start.map_or(i64::MIN, |t| t.as_millisecond());
-        let mut params = vec![Value::Integer(start)];
-        tag_filter(tags, &mut sql, &mut params);
+        let mut params = Vec::new();
+        filter(query, &mut sql, &mut params);
         sql.push_str(" ORDER BY n.created DESC, substr(n.id, 1, 10) DESC, n.path LIMIT ?");
         params.push(Value::Integer(limit.map_or(-1, |l| l as i64)));
         self.hits(&sql, params)
@@ -163,10 +166,25 @@ fn expression(terms: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-fn tag_filter(tags: &[Tag], sql: &mut String, params: &mut Vec<Value>) {
-    for tag in tags {
+/// Appends `AND` clauses for everything in `query` except its terms and limit. `created` holds
+/// milliseconds since the epoch, so the time bounds compare instants.
+fn filter(query: &Query, sql: &mut String, params: &mut Vec<Value>) {
+    for tag in &query.tags {
         sql.push_str(" AND instr(' ' || lower(n.tags) || ' ', ' ' || lower(?) || ' ') > 0");
         params.push(Value::Text(tag.as_str().to_owned()));
+    }
+    if !query.kinds.is_empty() {
+        let marks = vec!["?"; query.kinds.len()].join(", ");
+        sql.push_str(&format!(" AND n.kind IN ({marks})"));
+        params.extend(query.kinds.iter().map(|&kind| Value::Text(name(kind))));
+    }
+    if let Some(since) = query.since {
+        sql.push_str(" AND n.created >= ?");
+        params.push(Value::Integer(since.as_millisecond()));
+    }
+    if let Some(until) = query.until {
+        sql.push_str(" AND n.created < ?");
+        params.push(Value::Integer(until.as_millisecond()));
     }
 }
 

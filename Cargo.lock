@@ -3530,6 +3530,7 @@ dependencies = [
  "blake3",
  "clap",
  "futures-channel",
+ "jiff",
  "libc",
  "plist",
  "rune",

@@ -39,6 +39,7 @@ fn find(index: &Index, terms: &str, tags: &[&str]) -> Vec<PathBuf> {
         terms: terms.into(),
         tags: tags.iter().map(|t| t.parse::<Tag>().unwrap()).collect(),
         limit: 50,
+        ..Query::default()
     };
     index
         .search(&query)
@@ -287,6 +288,7 @@ fn query_syntax_is_matched_as_text() {
             terms: terms.into(),
             tags: Vec::new(),
             limit: 5,
+            ..Query::default()
         };
         assert!(index.search(&query).is_ok(), "{terms:?} failed");
     }
@@ -294,4 +296,58 @@ fn query_syntax_is_matched_as_text() {
     assert_eq!(find(&index, "NEAR(", &[]), std::slice::from_ref(&note));
     assert_eq!(find(&index, "star* -", &[]), [note]);
     assert_eq!(find(&index, "-", &[]), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn kind_and_time_filters_narrow_search_and_listing() {
+    let (_dir, paths) = home();
+    let early = created_at(&paths, "deploy the relay", "2026-11-01T09:00:00Z");
+    let late = created_at(&paths, "deploy the panel", "2026-11-03T09:00:00Z");
+    let mut session = Note::new("deploy session notes", Source::Cli);
+    session.kind = NoteKind::AgentSession;
+    session.created = "2026-11-02T09:00:00Z".parse().unwrap();
+    let session = commit(&paths, &session);
+    let index = index(&paths);
+    let run = |terms: &str, kinds: &[NoteKind], since: Option<&str>, until: Option<&str>| {
+        let query = Query {
+            terms: terms.into(),
+            kinds: kinds.to_vec(),
+            since: since.map(|t| t.parse().unwrap()),
+            until: until.map(|t| t.parse().unwrap()),
+            limit: 50,
+            ..Query::default()
+        };
+        paths_of(index.search(&query).unwrap())
+    };
+
+    for terms in ["deploy", ""] {
+        assert_eq!(
+            run(terms, &[NoteKind::Scrap], None, None),
+            [late.clone(), early.clone()],
+            "{terms:?}"
+        );
+        assert_eq!(
+            run(terms, &[NoteKind::AgentSession], None, None),
+            std::slice::from_ref(&session)
+        );
+        assert_eq!(
+            run(terms, &[], Some("2026-11-02T09:00:00Z"), None),
+            [late.clone(), session.clone()],
+            "since is inclusive"
+        );
+        assert_eq!(
+            run(terms, &[], None, Some("2026-11-02T09:00:00Z")),
+            std::slice::from_ref(&early),
+            "until is exclusive"
+        );
+        assert_eq!(
+            run(
+                terms,
+                &[NoteKind::Scrap, NoteKind::AgentSession],
+                Some("2026-11-02T00:00:00Z"),
+                Some("2026-11-04T00:00:00Z")
+            ),
+            [late.clone(), session.clone()]
+        );
+    }
 }

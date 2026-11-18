@@ -6,20 +6,35 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use sigil_core::{Paths, Tag};
+use jiff::Timestamp;
+use sigil_core::{NoteKind, Paths, Tag};
 use sigil_index::{Index, Query};
+
+use super::when;
 
 /// Search notes. Each word matches as a prefix, and every word must match.
 #[derive(Args)]
 pub struct Search {
     /// Words to find. Quotes, `*`, `-` and other search syntax match as plain text. Put `--`
     /// before words that start with `-`, as in `sigil search -- -flag`. With only `--json` or
-    /// `--tag`, it lists the newest notes.
-    #[arg(required_unless_present_any = ["tags", "json"])]
+    /// a filter, it lists the newest notes.
+    #[arg(required_unless_present_any = ["tags", "kinds", "since", "until", "json"])]
     terms: Vec<String>,
     /// Only notes with this tag, with or without the `#`. Repeat to require more tags.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<Tag>,
+    /// Only notes of this kind: scrap (a capture), brief, agent_session or hook_output. Repeat
+    /// to allow more kinds.
+    #[arg(long = "kind", value_name = "KIND", value_parser = note_kind)]
+    kinds: Vec<NoteKind>,
+    /// Only notes created at or after this time: today, yesterday, a span back from now such as
+    /// 3h, 2d or 1w, a date such as 2026-11-17 (its local midnight), or an RFC 3339 time.
+    #[arg(long, value_name = "WHEN", value_parser = when::since)]
+    since: Option<Timestamp>,
+    /// Only notes created before this time. Takes the same forms as `--since`, and a day form
+    /// (today, yesterday, a date) includes that whole day.
+    #[arg(long, value_name = "WHEN", value_parser = when::until)]
+    until: Option<Timestamp>,
     /// Print at most this many hits.
     #[arg(long, default_value_t = 20)]
     limit: usize,
@@ -48,6 +63,9 @@ impl Search {
         let query = Query {
             terms: self.terms.join(" "),
             tags: self.tags.clone(),
+            kinds: self.kinds.clone(),
+            since: self.since,
+            until: self.until,
             limit: self.limit,
         };
         let started = Instant::now();
@@ -102,6 +120,16 @@ impl Search {
     }
 }
 
+fn note_kind(name: &str) -> Result<NoteKind, String> {
+    match name {
+        "scrap" => Ok(NoteKind::Scrap),
+        "brief" => Ok(NoteKind::Brief),
+        "agent_session" => Ok(NoteKind::AgentSession),
+        "hook_output" => Ok(NoteKind::HookOutput),
+        _ => Err("expected scrap, brief, agent_session or hook_output".into()),
+    }
+}
+
 fn relative<'a>(path: &'a Path, home: &Path) -> &'a Path {
     path.strip_prefix(home).unwrap_or(path)
 }
@@ -109,6 +137,7 @@ fn relative<'a>(path: &'a Path, home: &Path) -> &'a Path {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use sigil_core::NoteKind;
 
     use crate::cli::{Cli, Command};
 
@@ -117,6 +146,28 @@ mod tests {
         match Cli::try_parse_from(args)?.command {
             Command::Search(search) => Ok(search),
             _ => unreachable!("parsed a search"),
+        }
+    }
+
+    #[test]
+    fn filters_alone_list_recent_notes() {
+        let search = parse(&["--kind", "scrap", "--kind", "agent_session"]).unwrap();
+        assert_eq!(search.kinds, [NoteKind::Scrap, NoteKind::AgentSession]);
+        assert!(parse(&["--since", "2d"]).unwrap().since.is_some());
+        assert!(parse(&["--until", "today"]).unwrap().until.is_some());
+        assert!(parse(&["--kind", "capture"]).is_err());
+    }
+
+    #[test]
+    fn kind_names_match_the_frontmatter() {
+        for kind in [
+            NoteKind::Scrap,
+            NoteKind::Brief,
+            NoteKind::AgentSession,
+            NoteKind::HookOutput,
+        ] {
+            let name = serde_json::to_value(kind).unwrap();
+            assert_eq!(super::note_kind(name.as_str().unwrap()), Ok(kind));
         }
     }
 

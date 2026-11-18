@@ -27,6 +27,7 @@ fn search(index: &Index, terms: &str) -> Vec<PathBuf> {
         terms: terms.into(),
         tags: Vec::new(),
         limit: 50,
+        ..Query::default()
     };
     index
         .search(&query)
@@ -101,6 +102,7 @@ fn rebuild_equals_incremental() {
                     terms: terms.into(),
                     tags: Vec::new(),
                     limit: 50,
+                    ..Query::default()
                 };
                 index.search(&query).unwrap()
             })
@@ -171,6 +173,7 @@ fn a_note_with_broken_frontmatter_is_still_found() {
             terms: "keyboard".into(),
             tags: Vec::new(),
             limit: 5,
+            ..Query::default()
         })
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -276,6 +279,7 @@ fn open_or_rebuild_recovers_from_damage_past_the_header() {
         terms: "damaged".into(),
         tags: Vec::new(),
         limit: 50,
+        ..Query::default()
     };
     let fresh = Index::open_or_rebuild(&paths, |index| index.search(&query)).unwrap();
     assert!(
@@ -321,6 +325,7 @@ fn racing_repairs_of_one_damage_rebuild_once() {
         terms: "racing".into(),
         tags: Vec::new(),
         limit: 50,
+        ..Query::default()
     };
     let start = Barrier::new(8);
     let results: Vec<_> = std::thread::scope(|scope| {
@@ -368,6 +373,7 @@ fn assert_searchable_after_rebuild(paths: &Paths, word: &str, note: &PathBuf) {
         terms: word.into(),
         tags: Vec::new(),
         limit: 50,
+        ..Query::default()
     };
     let fresh = Index::open_or_rebuild(paths, |index| index.search(&query)).unwrap();
     assert_eq!(
