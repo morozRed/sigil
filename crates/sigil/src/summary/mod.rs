@@ -28,7 +28,10 @@ impl Line {
         Self { text, spans }
     }
 
+    /// A Summary line from the agent: `**bold**` marks the highlight, and code backticks are
+    /// dropped, since the line has no code style.
     pub fn styled(line: &str) -> Self {
+        let line = &line.replace('`', "");
         if let Some(at) = waiting_at(line) {
             return Self::new([
                 (line[..at].replace("**", ""), Tone::Highlight),

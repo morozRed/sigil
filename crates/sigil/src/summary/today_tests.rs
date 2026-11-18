@@ -279,3 +279,30 @@ fn the_summary_says_when_the_agent_wrote_it() {
         "the cache keeps it"
     );
 }
+
+#[test]
+fn the_prompt_holds_only_captures_oldest_first_with_their_times() {
+    let (_home, paths, config, now) = setup();
+    let earlier: Zoned = "2026-11-13T08:15:00+00:00[UTC]".parse().unwrap();
+    note(&paths, &earlier, "Send the extension to Michael.");
+    note(&paths, &now, "Moved omas.cloud to Corretto.");
+    let mut session = Note::new("An agent's long reply about Sentry.", Source::Cli);
+    session.kind = NoteKind::AgentSession;
+    session.created = now.timestamp();
+    Store::new(paths.clone()).commit(&session).unwrap();
+
+    refresh(&paths, &config, &now, &|_| {}, |prompt, _| {
+        assert!(!prompt.contains("Sentry"), "{prompt}");
+        let first = prompt.find("- 08:15 Send the extension to Michael.").unwrap();
+        let second = prompt.find("- 09:00 Moved omas.cloud to Corretto.").unwrap();
+        assert!(first < second, "{prompt}");
+        Ok("Send the extension.".into())
+    })
+    .unwrap();
+}
+
+#[test]
+fn backticks_in_a_reply_are_dropped() {
+    let line = Line::styled("Confirm adding `--kind` **first**.");
+    assert_eq!(line.text, "Confirm adding --kind first.");
+}

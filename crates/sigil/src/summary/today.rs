@@ -11,7 +11,7 @@ use futures_channel::oneshot;
 use serde::{Deserialize, Serialize};
 use sigil_agents::{LiveStore, Timestamp};
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
-use sigil_core::{Config, Paths, frontmatter};
+use sigil_core::{Config, NoteKind, Paths, frontmatter};
 use sigil_hooks::overview::Zoned;
 use sigil_index::{Hit, Index};
 
@@ -419,6 +419,8 @@ fn prompt(paths: &Paths) -> Result<String, String> {
 
 struct Context {
     digest: String,
+    /// The clock, whose zone gives the times on the notes.
+    now: Zoned,
     notes: Vec<Hit>,
     sessions: String,
 }
@@ -436,15 +438,14 @@ impl Context {
             }
             if let Ok(text) = read(&hit.path, MAX_NOTE) {
                 let body = frontmatter::parse(&hit.path, &text).ok();
-                push_record(
-                    &mut notes,
-                    body.as_ref().map_or(&text, |note| note.body()),
-                    MAX_CONTEXT,
-                );
+                let local = hit.created.to_zoned(self.now.time_zone().clone());
+                let body = body.as_ref().map_or(text.as_str(), |note| note.body());
+                let record = format!("{:02}:{:02} {}", local.hour(), local.minute(), body.trim());
+                push_record(&mut notes, &record, MAX_CONTEXT);
             }
         }
         format!(
-            "{template}\n\n# Today's notes\n{notes}\n# Today's agent sessions\n{}",
+            "{template}\n\n# What the user captured today, oldest first\n{notes}\n# Coding agents active today\n{}",
             self.sessions
         )
     }
@@ -465,11 +466,15 @@ fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<Cont
     hash_field(&mut hash, agent.as_bytes());
     hash_field(&mut hash, prompt.as_bytes());
 
-    let notes: Vec<_> = found
+    // Only what the user captured. A session note holds an agent's own words, which would
+    // outweigh the user's lines; the sessions below say what each agent is doing in one line.
+    let mut notes: Vec<_> = found
         .value
         .into_iter()
-        .filter(|hit| hit.created <= end)
+        .filter(|hit| hit.created <= end && hit.kind == NoteKind::Scrap)
         .collect();
+    // Oldest first, so the agent reads the day in order.
+    notes.reverse();
     for hit in &notes {
         hash_note(&mut hash, hit);
     }
@@ -495,6 +500,7 @@ fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<Cont
 
     Ok(Context {
         digest: hash.finalize().to_hex().to_string(),
+        now: now.clone(),
         notes,
         sessions,
     })
