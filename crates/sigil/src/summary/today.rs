@@ -9,16 +9,15 @@ use std::time::Duration;
 
 use futures_channel::oneshot;
 use serde::{Deserialize, Serialize};
-use sigil_agents::{LiveStore, Timestamp};
+use sigil_agents::Timestamp;
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
-use sigil_core::{Config, NoteKind, Paths, frontmatter};
+use sigil_core::{Config, Paths};
 use sigil_hooks::overview::Zoned;
-use sigil_index::{Hit, Index};
 
 use super::Line;
+use super::context::context;
 
 const DEFAULT_PROMPT: &str = include_str!("../../../../defaults/prompts/today.md");
-const MAX_CONTEXT: usize = 48_000;
 const MAX_NOTE: usize = 6_000;
 const MAX_LINE: usize = 120;
 const MAX_LINES: usize = 3;
@@ -417,121 +416,7 @@ fn prompt(paths: &Paths) -> Result<String, String> {
     }
 }
 
-struct Context {
-    digest: String,
-    /// The clock, whose zone gives the times on the notes.
-    now: Zoned,
-    notes: Vec<Hit>,
-    sessions: String,
-}
-
-impl Context {
-    fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.sessions.is_empty()
-    }
-
-    fn prompt(&self, template: &str) -> String {
-        let mut notes = String::new();
-        for hit in &self.notes {
-            if notes.len() >= MAX_CONTEXT {
-                break;
-            }
-            if let Ok(text) = read(&hit.path, MAX_NOTE) {
-                let body = frontmatter::parse(&hit.path, &text).ok();
-                let local = hit.created.to_zoned(self.now.time_zone().clone());
-                let body = body.as_ref().map_or(text.as_str(), |note| note.body());
-                let record = format!("{:02}:{:02} {}", local.hour(), local.minute(), body.trim());
-                push_record(&mut notes, &record, MAX_CONTEXT);
-            }
-        }
-        format!(
-            "{template}\n\n# What the user captured today, oldest first\n{notes}\n# Coding agents active today\n{}",
-            self.sessions
-        )
-    }
-}
-
-fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<Context, String> {
-    let start = now
-        .start_of_day()
-        .map_err(|error| error.to_string())?
-        .timestamp();
-    let end = now
-        .end_of_day()
-        .map_err(|error| error.to_string())?
-        .timestamp();
-    let found = Index::open_or_rebuild(paths, |index| index.since(start))
-        .map_err(|error| error.to_string())?;
-    let mut hash = blake3::Hasher::new();
-    hash_field(&mut hash, agent.as_bytes());
-    hash_field(&mut hash, prompt.as_bytes());
-
-    // Only what the user captured. A session note holds an agent's own words, which would
-    // outweigh the user's lines; the sessions below say what each agent is doing in one line.
-    let mut notes: Vec<_> = found
-        .value
-        .into_iter()
-        .filter(|hit| hit.created <= end && hit.kind == NoteKind::Scrap)
-        .collect();
-    // Oldest first, so the agent reads the day in order.
-    notes.reverse();
-    for hit in &notes {
-        hash_note(&mut hash, hit);
-    }
-
-    let mut sessions = String::new();
-    let loaded = LiveStore::new(paths).load(now.timestamp())?;
-    for live in loaded
-        .sessions
-        .into_iter()
-        .filter(|live| live.last_event >= start && live.last_event <= end)
-    {
-        let entry = format!(
-            "{} in {} is {}",
-            live.tool.as_str(),
-            live.project(),
-            live.state
-        );
-        hash_field(&mut hash, live.session.as_str().as_bytes());
-        hash_field(&mut hash, entry.as_bytes());
-        hash_field(&mut hash, &live.last_event.as_nanosecond().to_le_bytes());
-        push_record(&mut sessions, &entry, MAX_NOTE);
-    }
-
-    Ok(Context {
-        digest: hash.finalize().to_hex().to_string(),
-        now: now.clone(),
-        notes,
-        sessions,
-    })
-}
-
-fn hash_note(hash: &mut blake3::Hasher, hit: &Hit) {
-    if let Some(id) = hit.id {
-        hash_field(hash, id.to_string().as_bytes());
-    } else {
-        hash_field(hash, hit.path.as_os_str().as_encoded_bytes());
-    }
-    hash_field(hash, &hit.modified.as_nanosecond().to_le_bytes());
-}
-
-fn hash_field(hash: &mut blake3::Hasher, bytes: &[u8]) {
-    hash.update(&bytes.len().to_le_bytes());
-    hash.update(bytes);
-}
-
-fn push_record(out: &mut String, text: &str, limit: usize) {
-    let remaining = limit.saturating_sub(out.len());
-    let text = text.trim();
-    if remaining > 3 && !text.is_empty() {
-        let end = text.floor_char_boundary(text.len().min(remaining - 3));
-        out.push_str("- ");
-        out.push_str(&text[..end]);
-        out.push('\n');
-    }
-}
-
-fn read(path: &Path, limit: usize) -> std::io::Result<String> {
+pub(super) fn read(path: &Path, limit: usize) -> std::io::Result<String> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)

@@ -1,3 +1,4 @@
+mod context;
 pub mod templates;
 pub mod today;
 
