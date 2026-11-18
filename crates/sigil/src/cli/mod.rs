@@ -7,6 +7,7 @@ use clap::{Args, CommandFactory, Parser};
 use install::Uninstall;
 
 mod track;
+mod when;
 
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune b5f8c8f3)");
 
