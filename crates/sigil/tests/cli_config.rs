@@ -52,10 +52,11 @@ fn list_on_a_fresh_home_shows_the_defaults() {
     assert!(out.lines().any(|l| l.starts_with("hotkey")), "{out}");
     let notes = out.lines().find(|l| l.starts_with("notes_dir")).unwrap();
     assert!(notes.ends_with('-'), "{notes}");
-    assert_eq!(out.lines().count(), 10);
+    assert_eq!(out.lines().count(), 14);
     let json = ok(home.path(), &["config", "list", "--json"]);
     assert!(json.contains("\"notes_dir\": null"), "{json}");
     assert!(json.contains("\"brief.open_on_summon\": "), "{json}");
+    assert!(json.contains("\"summary.model\": null"), "{json}");
 }
 
 #[test]
@@ -70,6 +71,8 @@ fn set_then_get_round_trips_each_kind_and_keeps_comments() {
         ("summary.refresh_minutes", "45"),
         ("summary.timeout_seconds", "90"),
         ("updates.interval_hours", "12"),
+        ("summary.model", "haiku"),
+        ("brief.effort", "high"),
     ] {
         let line = ok(home.path(), &["config", "set", key, value]);
         assert_eq!(

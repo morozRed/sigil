@@ -9,7 +9,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::config::{AgentProfile, Config, DEFAULT_FILE, EnvValue, PermissionPolicy, TagRule};
+use crate::config::{
+    AgentProfile, Config, DEFAULT_FILE, Effort, EnvValue, PermissionPolicy, TagRule,
+};
 use crate::error::{Error, Result};
 use crate::note::{AgentId, Tag};
 use crate::writer::{Mode, create_dir_durable, write_atomic};
@@ -24,9 +26,13 @@ pub enum Setting {
     NotesDir,
     BriefAgent,
     BriefOpenOnSummon,
+    BriefModel,
+    BriefEffort,
     SummaryAgent,
     SummaryRefreshMinutes,
     SummaryTimeoutSeconds,
+    SummaryModel,
+    SummaryEffort,
     UpdatesCheck,
     UpdatesIntervalHours,
     UpdatesInstall,
@@ -38,6 +44,9 @@ pub enum SettingKind {
     Chord,
     Path,
     Agent,
+    /// A Claude model: an alias such as `haiku`, or a full model id.
+    Model,
+    Effort,
     Bool,
     Minutes,
     Seconds,
@@ -45,14 +54,18 @@ pub enum SettingKind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 10] = [
+    pub const ALL: [Setting; 14] = [
         Setting::Hotkey,
         Setting::NotesDir,
         Setting::BriefAgent,
         Setting::BriefOpenOnSummon,
+        Setting::BriefModel,
+        Setting::BriefEffort,
         Setting::SummaryAgent,
         Setting::SummaryRefreshMinutes,
         Setting::SummaryTimeoutSeconds,
+        Setting::SummaryModel,
+        Setting::SummaryEffort,
         Setting::UpdatesCheck,
         Setting::UpdatesIntervalHours,
         Setting::UpdatesInstall,
@@ -65,9 +78,13 @@ impl Setting {
             Setting::NotesDir => "notes_dir",
             Setting::BriefAgent => "brief.agent",
             Setting::BriefOpenOnSummon => "brief.open_on_summon",
+            Setting::BriefModel => "brief.model",
+            Setting::BriefEffort => "brief.effort",
             Setting::SummaryAgent => "summary.agent",
             Setting::SummaryRefreshMinutes => "summary.refresh_minutes",
             Setting::SummaryTimeoutSeconds => "summary.timeout_seconds",
+            Setting::SummaryModel => "summary.model",
+            Setting::SummaryEffort => "summary.effort",
             Setting::UpdatesCheck => "updates.check",
             Setting::UpdatesIntervalHours => "updates.interval_hours",
             Setting::UpdatesInstall => "updates.install",
@@ -80,9 +97,13 @@ impl Setting {
             Setting::NotesDir => "Notes folder",
             Setting::BriefAgent => "Brief agent",
             Setting::BriefOpenOnSummon => "Open on Brief",
+            Setting::BriefModel => "Brief model",
+            Setting::BriefEffort => "Brief effort",
             Setting::SummaryAgent => "Summary agent",
             Setting::SummaryRefreshMinutes => "Summary refresh",
             Setting::SummaryTimeoutSeconds => "Summary timeout",
+            Setting::SummaryModel => "Summary model",
+            Setting::SummaryEffort => "Summary effort",
             Setting::UpdatesCheck => "Check for updates",
             Setting::UpdatesIntervalHours => "Update interval",
             Setting::UpdatesInstall => "Install updates",
@@ -94,6 +115,8 @@ impl Setting {
             Setting::Hotkey => SettingKind::Chord,
             Setting::NotesDir => SettingKind::Path,
             Setting::BriefAgent | Setting::SummaryAgent => SettingKind::Agent,
+            Setting::BriefModel | Setting::SummaryModel => SettingKind::Model,
+            Setting::BriefEffort | Setting::SummaryEffort => SettingKind::Effort,
             Setting::BriefOpenOnSummon | Setting::UpdatesCheck | Setting::UpdatesInstall => {
                 SettingKind::Bool
             }
@@ -106,6 +129,7 @@ impl Setting {
     /// The display value. An unset optional setting is the empty string.
     pub fn get(self, config: &Config) -> String {
         let agent = |a: &Option<AgentId>| a.as_ref().map(ToString::to_string).unwrap_or_default();
+        let effort = |e: Option<Effort>| e.map(|e| e.as_str().to_owned()).unwrap_or_default();
         match self {
             Setting::Hotkey => config.hotkey.clone(),
             Setting::NotesDir => config
@@ -115,9 +139,13 @@ impl Setting {
                 .unwrap_or_default(),
             Setting::BriefAgent => agent(&config.brief.agent),
             Setting::BriefOpenOnSummon => config.brief.open_on_summon.to_string(),
+            Setting::BriefModel => config.brief.model.clone().unwrap_or_default(),
+            Setting::BriefEffort => effort(config.brief.effort),
             Setting::SummaryAgent => agent(&config.summary.agent),
             Setting::SummaryRefreshMinutes => config.summary.refresh_minutes.to_string(),
             Setting::SummaryTimeoutSeconds => config.summary.timeout_seconds.to_string(),
+            Setting::SummaryModel => config.summary.model.clone().unwrap_or_default(),
+            Setting::SummaryEffort => effort(config.summary.effort),
             Setting::UpdatesCheck => config.updates.check.to_string(),
             Setting::UpdatesIntervalHours => config.updates.interval_hours.to_string(),
             Setting::UpdatesInstall => config.updates.install.to_string(),
@@ -133,7 +161,13 @@ impl Setting {
     pub fn optional(self) -> bool {
         matches!(
             self,
-            Setting::NotesDir | Setting::BriefAgent | Setting::SummaryAgent
+            Setting::NotesDir
+                | Setting::BriefAgent
+                | Setting::SummaryAgent
+                | Setting::BriefModel
+                | Setting::BriefEffort
+                | Setting::SummaryModel
+                | Setting::SummaryEffort
         )
     }
 }
@@ -164,6 +198,7 @@ impl FromStr for Setting {
 /// A checked value, ready to render and to apply to a [`Config`].
 enum Value {
     Text(String),
+    Effort(Effort),
     Bool(bool),
     Number(u32),
     Agent(AgentId),
@@ -174,6 +209,7 @@ impl Value {
     fn render(&self) -> String {
         match self {
             Value::Text(text) => quote_scalar(text),
+            Value::Effort(effort) => effort.as_str().into(),
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => n.to_string(),
             Value::Agent(id) => quote_scalar(id.as_str()),
@@ -225,6 +261,16 @@ fn check(setting: Setting, old: &Config, raw: &str) -> std::result::Result<Value
             }
             Ok(Value::Agent(id))
         }
+        SettingKind::Model => {
+            let valid = |c: char| c.is_ascii_alphanumeric() || "-._[]:".contains(c);
+            if raw.is_empty() || !raw.chars().all(valid) {
+                return Err(format!(
+                    "{name} takes a Claude model such as haiku, sonnet, opus or a full model id, not {raw:?}"
+                ));
+            }
+            Ok(Value::Text(raw.to_owned()))
+        }
+        SettingKind::Effort => Ok(Value::Effort(raw.to_ascii_lowercase().parse()?)),
         SettingKind::Bool => match raw.to_ascii_lowercase().as_str() {
             "true" | "on" | "yes" => Ok(Value::Bool(true)),
             "false" | "off" | "no" => Ok(Value::Bool(false)),
@@ -256,6 +302,14 @@ fn assign(config: &mut Config, setting: Setting, value: Value) {
         (Setting::SummaryAgent, Value::Agent(a)) => config.summary.agent = Some(a),
         (Setting::SummaryAgent, Value::Unset) => config.summary.agent = None,
         (Setting::BriefOpenOnSummon, Value::Bool(b)) => config.brief.open_on_summon = b,
+        (Setting::BriefModel, Value::Text(t)) => config.brief.model = Some(t),
+        (Setting::BriefModel, Value::Unset) => config.brief.model = None,
+        (Setting::BriefEffort, Value::Effort(e)) => config.brief.effort = Some(e),
+        (Setting::BriefEffort, Value::Unset) => config.brief.effort = None,
+        (Setting::SummaryModel, Value::Text(t)) => config.summary.model = Some(t),
+        (Setting::SummaryModel, Value::Unset) => config.summary.model = None,
+        (Setting::SummaryEffort, Value::Effort(e)) => config.summary.effort = Some(e),
+        (Setting::SummaryEffort, Value::Unset) => config.summary.effort = None,
         (Setting::UpdatesCheck, Value::Bool(b)) => config.updates.check = b,
         (Setting::UpdatesInstall, Value::Bool(b)) => config.updates.install = b,
         (Setting::SummaryRefreshMinutes, Value::Number(n)) => config.summary.refresh_minutes = n,

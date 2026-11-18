@@ -18,7 +18,7 @@ use sigil_core::AgentId;
 
 pub use client::{
     Ask, CHECK_TIMEOUT, Checked, Event, Finished, Transcript, agent_log, ask, check, interrupted,
-    read_only_meta,
+    read_only_meta, tuned_meta,
 };
 pub use policy::{Policy, READ_CAP, ReadGauge, Verdict};
 pub use profile::{Launch, find, launch};
@@ -26,7 +26,7 @@ pub use session::{Activity, AgentSession, Attached, Outcome, StopReason};
 pub use status::{AgentStatus, status};
 #[cfg(feature = "test-support")]
 pub use test_support::fake_agent_path;
-pub use unattended::{UnattendedError, ask_unattended, ask_unattended_until};
+pub use unattended::{Unattended, UnattendedError, ask_unattended, ask_unattended_until};
 
 #[derive(Debug)]
 pub enum Error {

@@ -54,6 +54,8 @@ fn sample(setting: Setting) -> &'static str {
         SettingKind::Chord => "ctrl+alt+space",
         SettingKind::Path => "~/My Notes #1",
         SettingKind::Agent => "claude",
+        SettingKind::Model => "haiku",
+        SettingKind::Effort => "low",
         SettingKind::Bool => "false",
         SettingKind::Minutes => "15",
         SettingKind::Seconds => "90",
@@ -258,11 +260,15 @@ fn get_shows_every_default() {
             "",
             "true",
             "",
+            "",
+            "",
             "10",
             "60",
+            "",
+            "",
             "true",
             "24",
-            "true"
+            "true",
         ]
     );
 }
@@ -419,6 +425,8 @@ fn every_setting_applied_in_sequence_always_reparses_to_the_expected_config() {
                 "true",
             ],
             SettingKind::Agent => vec!["claude", "codex"],
+            SettingKind::Model => vec!["haiku", "claude-sonnet-5-5", "opus[1m]"],
+            SettingKind::Effort => vec!["low", "xhigh", "max"],
             SettingKind::Bool => vec!["false", "on", "no", "true"],
             SettingKind::Minutes => vec!["1", "10", "10080"],
             SettingKind::Seconds => vec!["1", "60", "3600"],
@@ -528,4 +536,25 @@ fn apply_does_not_rewrite_a_file_an_edit_leaves_the_same() {
         std::fs::metadata(&path).unwrap().modified().unwrap(),
         before
     );
+}
+
+#[test]
+fn model_and_effort_refuse_what_claude_would_not_take() {
+    for (setting, bad) in [
+        (Setting::SummaryModel, "two words"),
+        (Setting::SummaryModel, "haiku\""),
+        (Setting::BriefEffort, "huge"),
+    ] {
+        assert!(
+            set(DEFAULT_FILE, setting, Some(bad)).is_err(),
+            "{setting}={bad}"
+        );
+    }
+    let new = set(DEFAULT_FILE, Setting::SummaryEffort, Some("High")).unwrap();
+    assert_eq!(
+        Config::parse(&new).unwrap().summary.effort,
+        Some(crate::config::Effort::High)
+    );
+    let unset = set(&new, Setting::SummaryEffort, Some("")).unwrap();
+    assert_eq!(Config::parse(&unset).unwrap().summary.effort, None);
 }

@@ -4,6 +4,8 @@ use std::time::Duration;
 use sigil_core::AgentId;
 
 pub struct AgentRequest<'a> {
+    /// The hook asking, so a runtime can apply that hook's own settings (the brief's model).
+    pub hook: &'a str,
     pub agent: &'a AgentId,
     pub prompt: String,
     pub cwd: &'a Path,

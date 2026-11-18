@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use sigil_core::config::PermissionPolicy;
+use sigil_core::config::{PermissionPolicy, Tuning};
 use sigil_core::{AgentId, Config, Paths};
 
 use crate::{Ask, Outcome, StopReason, Transcript, ask, find, launch};
@@ -26,38 +26,42 @@ impl fmt::Display for UnattendedError {
 
 impl std::error::Error for UnattendedError {}
 
+/// One run with no one to approve tools: a hook's agent step or the Today summary.
+pub struct Unattended<'a> {
+    pub agent: &'a AgentId,
+    pub prompt: String,
+    /// The working folder, which must be inside `notes/`.
+    pub cwd: &'a Path,
+    pub timeout: Duration,
+    pub tuning: Tuning,
+}
+
 pub fn ask_unattended(
     paths: &Paths,
     config: &Config,
-    agent: &AgentId,
-    prompt: String,
-    cwd: &Path,
-    timeout: Duration,
+    run: Unattended<'_>,
 ) -> Result<String, UnattendedError> {
-    ask_unattended_until(
-        paths,
-        config,
-        agent,
-        prompt,
-        cwd,
-        timeout,
-        crate::interrupted(),
-    )
+    ask_unattended_until(paths, config, run, crate::interrupted())
 }
 
 pub fn ask_unattended_until(
     paths: &Paths,
     config: &Config,
-    agent: &AgentId,
-    prompt: String,
-    cwd: &Path,
-    timeout: Duration,
+    run: Unattended<'_>,
     stop: impl Future<Output = ()>,
 ) -> Result<String, UnattendedError> {
+    let Unattended {
+        agent,
+        prompt,
+        cwd,
+        timeout,
+        tuning,
+    } = run;
     let failed = |error: crate::Error| UnattendedError::Failed(error.to_string());
     let request = Ask::new(prompt, cwd)
         .map_err(failed)?
-        .transcript(Transcript::Skip);
+        .transcript(Transcript::Skip)
+        .tuning(tuning);
     let notes = paths.notes.canonicalize().map_err(|error| {
         UnattendedError::Failed(format!("cannot resolve the notes folder: {error}"))
     })?;

@@ -184,18 +184,18 @@ impl Worker {
                                 *phase = Phase::Agent(wait);
                             }
                             let agent = config.summary.agent.as_ref().expect("configured worker");
-                            let answer = sigil_acp::ask_unattended_until(
-                                &paths,
-                                &config,
+                            let run = sigil_acp::Unattended {
                                 agent,
                                 prompt,
-                                &paths.notes,
+                                cwd: &paths.notes,
                                 timeout,
-                                async {
+                                tuning: config.summary.tuning(),
+                            };
+                            let answer =
+                                sigil_acp::ask_unattended_until(&paths, &config, run, async {
                                     let _ = (&mut cancelled).await;
-                                },
-                            )
-                            .map_err(|error| error.to_string());
+                                })
+                                .map_err(|error| error.to_string());
                             let mut phase = running.lock().unwrap();
                             if matches!(*phase, Phase::Agent(_)) {
                                 *phase = Phase::Preparing;

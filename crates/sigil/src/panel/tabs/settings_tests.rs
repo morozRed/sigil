@@ -249,7 +249,7 @@ fn up_and_down_skip_the_labels_and_wrap() {
     let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let mut tab = SettingsTab::default();
     assert_eq!(tab.pick(&rows, false).as_deref(), Some("setting-hotkey"));
-    for _ in 0..9 {
+    for _ in 1..Setting::ALL.len() {
         tab.pick(&rows, false);
     }
     assert_eq!(tab.picked.as_deref(), Some("setting-updates.install"));

@@ -103,6 +103,12 @@ pub fn agent_purpose(setting: Setting) -> &'static str {
     match setting {
         Setting::BriefAgent => "Writes the morning brief from your notes",
         Setting::SummaryAgent => "Sums up today's notes on the Today tab",
+        Setting::BriefModel | Setting::BriefEffort => {
+            "For the morning brief, when Claude writes it"
+        }
+        Setting::SummaryModel | Setting::SummaryEffort => {
+            "For the Today summary, when Claude writes it"
+        }
         _ => "",
     }
 }
@@ -116,6 +122,7 @@ pub fn choice_rows(setting: Setting, choices: &[crate::panel::editing::Choice]) 
             Choice::Agent {
                 left, right, warn, ..
             } => (left.clone(), right.clone(), *warn),
+            Choice::Value { left, right, .. } => (left.clone(), right.clone(), false),
             Choice::Off => ("None".to_owned(), "turns it off".to_owned(), false),
             Choice::Custom => (
                 "Custom agent…".to_owned(),
@@ -130,6 +137,52 @@ pub fn choice_rows(setting: Setting, choices: &[crate::panel::editing::Choice]) 
         rows.push(row);
     }
     rows
+}
+
+/// The models or efforts a Model or Effort row offers, Default first. A model typed with
+/// `sigil config set` that the list lacks is kept as a choice, so picking leaves it alone.
+pub fn value_choices(setting: Setting, current: &str) -> Vec<crate::panel::editing::Choice> {
+    use crate::panel::editing::Choice;
+    let listed: &[(&str, &str)] = match setting.kind() {
+        SettingKind::Model => &[
+            ("haiku", "fastest and cheapest"),
+            ("sonnet", "balanced"),
+            ("opus", "most capable, slowest"),
+        ],
+        _ => &[
+            ("low", "quickest answers"),
+            ("medium", "a balance"),
+            ("high", "thinks longer"),
+            ("xhigh", "thinks much longer"),
+            ("max", "no limit on thinking"),
+        ],
+    };
+    let mut choices = vec![Choice::Value {
+        value: None,
+        left: "Default".to_owned(),
+        right: "Claude Code picks".to_owned(),
+    }];
+    if !current.is_empty() && !listed.iter().any(|(name, _)| *name == current) {
+        choices.push(Choice::Value {
+            value: Some(current.to_owned()),
+            left: current.to_owned(),
+            right: "set in config.yaml".to_owned(),
+        });
+    }
+    choices.extend(listed.iter().map(|(name, about)| Choice::Value {
+        value: Some((*name).to_owned()),
+        left: capitalized(name),
+        right: (*about).to_owned(),
+    }));
+    choices
+}
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// What each agent's last check or run said, read off the UI thread.
@@ -222,6 +275,8 @@ pub fn format_value(setting: Setting, config: &Config) -> String {
     let raw = setting.get(config);
     match setting.kind() {
         SettingKind::Bool => if raw == "true" { "On" } else { "Off" }.to_owned(),
+        SettingKind::Model | SettingKind::Effort if raw.is_empty() => "Default".to_owned(),
+        SettingKind::Model | SettingKind::Effort => capitalized(&raw),
         _ if raw.is_empty() => "Not set".to_owned(),
         SettingKind::Minutes => format!("{raw} min"),
         SettingKind::Seconds => format!("{raw} s"),

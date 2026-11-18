@@ -327,9 +327,13 @@ const cfg = [
   ['notes_dir', 'Notes folder', '~/Documents/Sigil', 'path'],
   ['brief.agent', 'Brief agent', 'claude', 'agent'],
   ['brief.open_on_summon', 'Open on Brief', 'true', 'bool'],
+  ['brief.model', 'Brief model', '', 'pick'],
+  ['brief.effort', 'Brief effort', '', 'pick'],
   ['summary.agent', 'Summary agent', '', 'agent'],
   ['summary.refresh_minutes', 'Summary refresh', '30', 'num', 'minutes', 'min'],
   ['summary.timeout_seconds', 'Summary timeout', '90', 'num', 'seconds', 's'],
+  ['summary.model', 'Summary model', 'haiku', 'pick'],
+  ['summary.effort', 'Summary effort', 'low', 'pick'],
   ['updates.check', 'Check for updates', 'true', 'bool'],
   ['updates.interval_hours', 'Update interval', '24', 'num', 'hours', 'h'],
   ['updates.install', 'Install updates', 'false', 'bool'],
@@ -344,15 +348,26 @@ const agentWords = a => `${a.builtIn ? a.about : a.cmd} · ${a.status}`;
 const recipient = id => { const a = agentRows.find(x => x.id === id); return a && a.provider ? `${a.label} (${a.provider})` : `${id}'s provider`; };
 const tagRows = [['router', 'router, auth'], ['perf', 'bench, virtual_rows, perf'], ['hooks', 'brief, hook']];
 const track = { claude: 'Installed', codex: 'Not installed' };
-const fmt = ([, , raw, kind, , unit]) => kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : raw + (unit ? ' ' + unit : '');
+const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+const fmt = ([, , raw, kind, , unit]) => kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : kind === 'pick' ? (raw ? cap(raw) : 'Default') : !raw ? 'Not set' : raw + (unit ? ' ' + unit : '');
+/* settings::value_choices: Default first, then Claude's models or efforts. A Model or Effort row saves on the first Enter. */
+const modelChoices = [['haiku', 'fastest and cheapest'], ['sonnet', 'balanced'], ['opus', 'most capable, slowest']];
+const effortChoices = [['low', 'quickest answers'], ['medium', 'a balance'], ['high', 'thinks longer'], ['xhigh', 'thinks much longer'], ['max', 'no limit on thinking']];
+const valueChoices = key => [['', 'Claude Code picks'], ...(key.endsWith('.model') ? modelChoices : effortChoices)];
 const cfgRow = key => cfg.find(c => c[0] === key);
 
-const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab" };
+const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab",
+  'brief.model': 'For the morning brief, when Claude writes it', 'brief.effort': 'For the morning brief, when Claude writes it',
+  'summary.model': 'For the Today summary, when Claude writes it', 'summary.effort': 'For the Today summary, when Claude writes it' };
 function settingsItems() {
   const it = [];
   if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
     const c = st.target.cfg;
     it.push({ label: c[1], about: purpose[c[0]] });
+    if (c[3] === 'pick') {
+      valueChoices(c[0]).forEach(([v, about], i) => it.push({ id: 'choice-' + i, left: v ? cap(v) : 'Default', right: about, choice: v, value: true }));
+      return it;
+    }
     agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.label, right: agentWords(a), rwarn: a.failed, choice: a.id }));
     it.push({ id: 'choice-custom', left: 'Custom agent…', right: 'any ACP agent, by its command', choice: '+' });
     if (c[2]) it.push({ id: 'choice-off', left: 'None', right: 'turns it off', choice: '' });
@@ -503,6 +518,7 @@ function commitValue() {
   if (st.mode === 'choose') {                    // a picked agent asks before notes go to its provider
     const it = settingsItems().find(i => i.id === st.pick);
     if (!it) return;
+    if (it.value) { t.cfg[2] = it.choice; leaveMode(); saved(); return renderBody(); }
     if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' }); }
     if (!it.choice) { t.cfg[2] = ''; leaveMode(); saved(); return renderBody(); }
     input.value = it.choice; st.mode = 'confirm'; return updateStrip();
@@ -530,6 +546,10 @@ function enterRow() {
     else if (c[3] === 'agent') {
       enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
       st.pick = 'choice-' + Math.max(0, agentRows.findIndex(a => a.id === c[2])); renderBody();
+    }
+    else if (c[3] === 'pick') {
+      enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
+      st.pick = 'choice-' + Math.max(0, valueChoices(c[0]).findIndex(([v]) => v === c[2])); renderBody();
     }
     else enterMode('edit', { title: c[1], key: c[0], kind: c[3], unitName: c[4], cfg: c }, c[2]);
   } else if (it.agent && it.agent.builtIn) { /* a built-in has no entry in config.yaml to carry a policy */ }

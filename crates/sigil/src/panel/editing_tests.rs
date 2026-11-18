@@ -410,7 +410,7 @@ fn typing_after_the_question_withdraws_it() {
 fn custom_agent_follows_the_agents_and_opens_a_command_field() {
     let (mut p, now) = settings("");
     open(&mut p, "setting-summary.agent");
-    let choices = p.agent_choices(Setting::SummaryAgent);
+    let choices = p.choices(Setting::SummaryAgent);
     assert!(matches!(choices[0], Choice::Agent { .. }));
     assert_eq!(choices[1..], [Choice::Custom]);
     p.on_field_key(&press(Key::Down));
@@ -439,10 +439,7 @@ fn a_click_on_a_choice_picks_it() {
 fn unsetting_an_agent_needs_no_confirmation() {
     let (mut p, _) = settings(&format!("{CODEX}brief:\n  agent: codex\n"));
     open(&mut p, "setting-brief.agent");
-    assert_eq!(
-        p.agent_choices(Setting::BriefAgent).last(),
-        Some(&Choice::Off)
-    );
+    assert_eq!(p.choices(Setting::BriefAgent).last(), Some(&Choice::Off));
     p.on_field_key(&press(Key::Down));
     p.on_field_key(&press(Key::Down));
     assert_eq!(enter(&mut p), vec![set(Setting::BriefAgent, None)]);
@@ -831,4 +828,49 @@ fn the_hotkey_while_recording_is_heard_as_a_chord_not_a_dismiss() {
             .words
             .starts_with("That is the hotkey now")
     );
+}
+
+#[test]
+fn a_model_or_effort_is_picked_from_a_list_without_a_second_enter() {
+    let (mut p, _) = settings("summary:\n  effort: high\n");
+    open(&mut p, "setting-summary.model");
+    assert!(
+        matches!(p.mode, Mode::Choosing { at: 0, .. }),
+        "Default is current"
+    );
+    let rows = p.settings_rows();
+    assert_eq!(
+        rows.iter().map(|row| row.left.as_str()).collect::<Vec<_>>(),
+        ["Summary model", "Default", "Haiku", "Sonnet", "Opus"]
+    );
+    p.on_field_key(&press(Key::Down));
+    assert_eq!(
+        enter(&mut p),
+        vec![set(Setting::SummaryModel, Some("haiku"))]
+    );
+
+    let (mut p, _) = settings("summary:\n  effort: high\n");
+    open(&mut p, "setting-summary.effort");
+    assert!(
+        matches!(p.mode, Mode::Choosing { at: 3, .. }),
+        "the list opens on High"
+    );
+    p.on_field_key(&press(Key::Up));
+    p.on_field_key(&press(Key::Up));
+    p.on_field_key(&press(Key::Up));
+    assert_eq!(
+        enter(&mut p),
+        vec![set(Setting::SummaryEffort, None)],
+        "Default unsets it"
+    );
+}
+
+#[test]
+fn a_model_typed_in_config_stays_a_choice() {
+    let (mut p, _) = settings("brief:\n  model: claude-opus-5-5\n");
+    open(&mut p, "setting-brief.model");
+    assert!(matches!(p.mode, Mode::Choosing { at: 1, .. }));
+    let rows = p.settings_rows();
+    assert_eq!(rows[2].left, "claude-opus-5-5");
+    assert_eq!(rows[2].right, "set in config.yaml");
 }

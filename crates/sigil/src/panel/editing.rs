@@ -105,9 +105,15 @@ fn field_hint(field: Field) -> Option<&'static str> {
     }
 }
 
-/// One line of an agent setting's list of choices.
+/// One line of a setting's list of choices: an agent, or a model or effort.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
+    /// A model or an effort. `None` unsets it, so Claude Code picks.
+    Value {
+        value: Option<String>,
+        left: String,
+        right: String,
+    },
     Agent {
         id: String,
         /// `Claude Code` for a built-in, the id for a configured agent.
@@ -212,7 +218,10 @@ impl Panel {
 
     /// The agents an agent setting can name, `Custom agent…`, then "None" when it names one now.
     /// The words come from the statuses the worker read, so building them costs no I/O.
-    pub fn agent_choices(&self, setting: Setting) -> Vec<Choice> {
+    pub fn choices(&self, setting: Setting) -> Vec<Choice> {
+        if matches!(setting.kind(), SettingKind::Model | SettingKind::Effort) {
+            return settings::value_choices(setting, &setting.get(&self.config.current));
+        }
         let statuses = &self.tabs.settings.agent_status;
         let mut choices: Vec<Choice> = self
             .config
@@ -266,7 +275,7 @@ impl Panel {
 
     pub fn settings_rows(&self) -> Vec<Row> {
         if let Mode::Choosing { setting, .. } = self.mode {
-            return settings::choice_rows(setting, &self.agent_choices(setting));
+            return settings::choice_rows(setting, &self.choices(setting));
         }
         let restart: Vec<&str> = self.config.restart_needed.to_vec();
         settings::rows(
@@ -478,7 +487,7 @@ impl Panel {
     ) -> Option<Vec<Effect>> {
         let mods = event.mods;
         let bare = !(mods.shift || mods.cmd || mods.alt || mods.ctrl);
-        let count = self.agent_choices(setting).len();
+        let count = self.choices(setting).len();
         match &event.key {
             Key::Up | Key::Down if bare => {
                 let next = if matches!(event.key, Key::Up) {
@@ -496,7 +505,7 @@ impl Panel {
     }
 
     fn choose(&mut self, setting: Setting, at: usize) -> Vec<Effect> {
-        let Some(choice) = self.agent_choices(setting).into_iter().nth(at) else {
+        let Some(choice) = self.choices(setting).into_iter().nth(at) else {
             return Vec::new();
         };
         match choice {
@@ -509,6 +518,10 @@ impl Panel {
                 };
                 Vec::new()
             }
+            Choice::Value { value, .. } => self.start_saving(
+                Target::Setting(setting),
+                Ok(ConfigEdit::Set { setting, value }),
+            ),
             Choice::Off => self.start_saving(
                 Target::Setting(setting),
                 Ok(ConfigEdit::Set {
@@ -621,14 +634,18 @@ impl Panel {
                     };
                     Vec::new()
                 }
-                SettingKind::Agent => {
+                SettingKind::Agent | SettingKind::Model | SettingKind::Effort => {
                     let current = setting.get(&self.config.current);
                     let at = self
-                        .agent_choices(setting)
+                        .choices(setting)
                         .iter()
-                        .position(
-                            |choice| matches!(choice, Choice::Agent { id, .. } if *id == current),
-                        )
+                        .position(|choice| match choice {
+                            Choice::Agent { id, .. } => *id == current,
+                            Choice::Value { value, .. } => {
+                                value.as_deref().unwrap_or_default() == current
+                            }
+                            _ => false,
+                        })
                         .unwrap_or(0);
                     self.mode = Mode::Choosing { setting, at };
                     Vec::new()

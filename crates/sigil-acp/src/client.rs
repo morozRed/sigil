@@ -23,6 +23,7 @@ use agent_client_protocol::{Agent, ByteStreams, Client, UntypedMessage};
 use async_process::{ChildStdin, ChildStdout};
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
+use sigil_core::config::Tuning;
 use sigil_core::{AgentId, NoteId, Paths};
 
 use crate::Error;
@@ -43,9 +44,20 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Claude Code's read-only switch. `tools` leaves Claude Code without Write and Bash, and
 /// `settingSources: []` keeps the user's own hooks, MCP servers and CLAUDE.md out of the run.
 pub fn read_only_meta() -> Map<String, Value> {
-    let Value::Object(meta) = json!({
-        "claudeCode": {"options": {"tools": ["Read", "Glob", "Grep"], "settingSources": []}}
-    }) else {
+    tuned_meta(&Tuning::default())
+}
+
+/// [`read_only_meta`] with the run's model and effort, which the Claude adapter passes on to
+/// Claude Code as its `model` and `effort` options. Other agents ignore `claudeCode`.
+pub fn tuned_meta(tuning: &Tuning) -> Map<String, Value> {
+    let mut options = json!({"tools": ["Read", "Glob", "Grep"], "settingSources": []});
+    if let Some(model) = &tuning.model {
+        options["model"] = json!(model);
+    }
+    if let Some(effort) = tuning.effort {
+        options["effort"] = json!(effort.as_str());
+    }
+    let Value::Object(meta) = json!({"claudeCode": {"options": options}}) else {
         unreachable!("an object literal")
     };
     meta
@@ -71,6 +83,7 @@ pub struct Ask {
     attach: Option<(Attached, String)>,
     transcript: Transcript,
     gauge: Option<Arc<ReadGauge>>,
+    tuning: Tuning,
 }
 
 impl Ask {
@@ -90,6 +103,7 @@ impl Ask {
             attach: None,
             transcript: Transcript::default(),
             gauge: None,
+            tuning: Tuning::default(),
         })
     }
 
@@ -107,6 +121,12 @@ impl Ask {
 
     pub fn transcript(mut self, transcript: Transcript) -> Ask {
         self.transcript = transcript;
+        self
+    }
+
+    /// The model and effort to ask Claude for. Unset, Claude Code picks.
+    pub fn tuning(mut self, tuning: Tuning) -> Ask {
+        self.tuning = tuning;
         self
     }
 
@@ -253,6 +273,7 @@ fn ask_agent(
         attach,
         transcript,
         gauge,
+        tuning,
     } = ask;
     let mut policy = Policy::new(launch.policy, &paths.notes, &cwd);
     if let Some(gauge) = gauge {
@@ -348,7 +369,7 @@ fn ask_agent(
                 let setup = async {
                     let init = cx.send_request(initialize()).block_task().await?;
                     let created = cx
-                        .send_request(NewSessionRequest::new(&cwd).meta(read_only_meta()))
+                        .send_request(NewSessionRequest::new(&cwd).meta(tuned_meta(&tuning)))
                         .block_task()
                         .await?;
                     let embedded = init.agent_capabilities.prompt_capabilities.embedded_context;

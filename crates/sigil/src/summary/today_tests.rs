@@ -293,8 +293,12 @@ fn the_prompt_holds_only_captures_oldest_first_with_their_times() {
 
     refresh(&paths, &config, &now, &|_| {}, |prompt, _| {
         assert!(!prompt.contains("Sentry"), "{prompt}");
-        let first = prompt.find("- 08:15 Send the extension to Michael.").unwrap();
-        let second = prompt.find("- 09:00 Moved omas.cloud to Corretto.").unwrap();
+        let first = prompt
+            .find("- 08:15 Send the extension to Michael.")
+            .unwrap();
+        let second = prompt
+            .find("- 09:00 Moved omas.cloud to Corretto.")
+            .unwrap();
         assert!(first < second, "{prompt}");
         Ok("Send the extension.".into())
     })

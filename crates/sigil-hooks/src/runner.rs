@@ -232,6 +232,7 @@ fn execute_steps(
                 record.prompt_digest = Some(blake3::hash(prompt.as_bytes()).to_hex().to_string());
                 reply = runtime
                     .ask(AgentRequest {
+                        hook: hook.id.as_str(),
                         agent: &agent,
                         prompt,
                         cwd: &cwd,

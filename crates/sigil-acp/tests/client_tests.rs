@@ -10,7 +10,7 @@ use sigil_acp::{
     Activity, Ask, Attached, Event, Finished, Launch, Outcome, ReadGauge, StopReason, Transcript,
     Verdict,
 };
-use sigil_core::config::PermissionPolicy;
+use sigil_core::config::{Effort, PermissionPolicy, Tuning};
 use sigil_core::{Config, Note, NoteKind, Parsed, Paths, Source, Store};
 use tokio::sync::Notify;
 
@@ -377,6 +377,30 @@ fn session_new_sends_read_only_meta() {
     assert_eq!(
         init["params"]["clientCapabilities"]["fs"],
         json!({"readTextFile": true, "writeTextFile": false})
+    );
+}
+
+#[test]
+fn session_new_adds_the_model_and_effort_to_the_read_only_options() {
+    let home = home();
+    let record = home.cwd.join("wire.jsonl");
+    let tuning = Tuning {
+        model: Some("haiku".into()),
+        effort: Some(Effort::Low),
+    };
+    let question = question(&home).tuning(tuning);
+    let launch = fake(&["--record", record.to_str().unwrap()]);
+    run(&home, &launch, question, Stop::Never);
+
+    let new = recorded(&record, "session/new");
+    assert_eq!(
+        new["params"]["_meta"],
+        json!({"claudeCode": {"options": {
+            "tools": ["Read", "Glob", "Grep"],
+            "settingSources": [],
+            "model": "haiku",
+            "effort": "low",
+        }}})
     );
 }
 
