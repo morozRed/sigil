@@ -153,9 +153,6 @@ pub fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<
     let found = Index::open_or_rebuild(paths, |index| index.since(week_start))
         .map_err(|error| error.to_string())?;
     let mut hash = blake3::Hasher::new();
-    // Bumped when the Summary keeps its lines differently, so a cache written the old way is
-    // asked for again. 2: lines up to 240 characters, no longer cut at 120.
-    hash_field(&mut hash, b"summary-lines-2");
     hash_field(&mut hash, agent.as_bytes());
     hash_field(&mut hash, prompt.as_bytes());
 

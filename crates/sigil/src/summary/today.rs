@@ -23,6 +23,8 @@ const MAX_NOTE: usize = 6_000;
 /// a sentence that runs a little over is never cut; only a runaway line is.
 const MAX_LINE: usize = 240;
 const MAX_LINES: usize = 3;
+/// 2: lines kept whole up to `MAX_LINE`, where 1 cut them at 120 characters.
+const CACHE_FORMAT: u32 = 2;
 
 #[derive(Default)]
 pub struct TodaySummary {
@@ -258,6 +260,10 @@ fn log(error: impl std::fmt::Display) {
 
 #[derive(Default, Deserialize, Serialize)]
 struct Cache {
+    /// Which way of keeping lines wrote this cache. One from another way is dropped on load,
+    /// so its lines never show and the refresh interval does not hold back a new summary.
+    #[serde(default)]
+    format: u32,
     agent: String,
     digest: String,
     lines: Vec<String>,
@@ -312,6 +318,7 @@ fn refresh(
     if stopped() {
         return Ok(());
     }
+    cache.format = CACHE_FORMAT;
     cache.agent = agent.to_string();
     cache.attempted = Some(now);
     save_cache(&cache_path, &cache)?;
@@ -344,7 +351,7 @@ fn load_cache(path: &Path) -> Cache {
     read(path, 8192)
         .ok()
         .and_then(|text| serde_yaml_ng::from_str::<Cache>(&text).ok())
-        .filter(|cache| valid_lines(&cache.lines))
+        .filter(|cache| cache.format == CACHE_FORMAT && valid_lines(&cache.lines))
         .unwrap_or_default()
 }
 

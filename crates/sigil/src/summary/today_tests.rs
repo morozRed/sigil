@@ -294,3 +294,30 @@ fn backticks_in_a_reply_are_dropped() {
     let line = Line::styled("Confirm adding `--kind` **first**.");
     assert_eq!(line.text, "Confirm adding --kind first.");
 }
+
+#[test]
+fn a_cache_from_an_older_format_is_asked_for_again_inside_the_interval() {
+    let (_home, paths, config, now) = setup();
+    note(&paths, &now, "Send the extension to Michael.");
+    let path = paths.state.join("summary").join(format!("today-{}.yaml", now.date()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let attempted = now.timestamp();
+    std::fs::write(
+        &path,
+        format!("agent: fake\ndigest: old\nlines:\n- Cut short…\nattempted: {attempted}\ngenerated: {attempted}\n"),
+    )
+    .unwrap();
+    let shown = RefCell::new(Vec::new());
+    let publish = |lines: Vec<Line>| shown.borrow_mut().push(lines);
+    let asked = RefCell::new(false);
+    refresh(&paths, &config, &now, &publish, |_, _| {
+        *asked.borrow_mut() = true;
+        Ok("Send the extension to Michael.".into())
+    })
+    .unwrap();
+    assert!(*asked.borrow(), "the old cache does not hold back a new summary");
+    assert!(
+        shown.borrow().iter().flatten().all(|line| line.text != "Cut short…"),
+        "its lines never show"
+    );
+}
