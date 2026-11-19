@@ -11,7 +11,7 @@ use futures_channel::oneshot;
 use serde::{Deserialize, Serialize};
 use sigil_agents::Timestamp;
 use sigil_core::writer::{Mode, create_dir_durable, write_atomic};
-use sigil_core::{Config, Paths};
+use sigil_core::{AgentId, Config, Paths};
 use sigil_hooks::overview::Zoned;
 
 use super::Line;
@@ -22,9 +22,10 @@ const MAX_NOTE: usize = 6_000;
 /// The prompt asks for lines under 120 characters. A longer one is kept whole up to this, so
 /// a sentence that runs a little over is never cut; only a runaway line is.
 const MAX_LINE: usize = 240;
-const MAX_LINES: usize = 3;
-/// 2: lines kept whole up to `MAX_LINE`, where 1 cut them at 120 characters.
-const CACHE_FORMAT: u32 = 2;
+/// Room for what is open, what got done and what comes next.
+const MAX_LINES: usize = 8;
+/// 3: up to eight lines, none about a waiting agent, where 2 held three and the agent wrote those.
+const CACHE_FORMAT: u32 = 3;
 
 #[derive(Default)]
 pub struct TodaySummary {
@@ -100,7 +101,8 @@ impl TodaySummary {
     }
 }
 
-/// What the worker hands the panel: the Summary's lines and when the agent wrote them.
+/// What the worker hands the panel: the Summary's lines, then one for each waiting agent, and
+/// when the agent wrote them.
 #[derive(Debug, Default, PartialEq)]
 struct Published {
     lines: Vec<Line>,
@@ -112,9 +114,14 @@ impl Published {
         Published::default()
     }
 
-    fn of(cache: &Cache, now: &Zoned) -> Published {
+    fn of(cache: &Cache, now: &Zoned, waiting: &[Line]) -> Published {
         Published {
-            lines: cache.lines.iter().map(|line| Line::styled(line)).collect(),
+            lines: cache
+                .lines
+                .iter()
+                .map(|line| Line::styled(line))
+                .chain(waiting.iter().cloned())
+                .collect(),
             generated: cache.generated.map(|at| {
                 let local = at.to_zoned(now.time_zone().clone());
                 format!("{:02}:{:02}", local.hour(), local.minute())
@@ -187,18 +194,10 @@ impl Worker {
                                 *phase = Phase::Agent(wait);
                             }
                             let agent = config.summary.agent.as_ref().expect("configured worker");
-                            let run = sigil_acp::Unattended {
-                                agent,
-                                prompt,
-                                cwd: &paths.notes,
-                                timeout,
-                                tuning: config.summary.tuning(),
-                            };
                             let answer =
-                                sigil_acp::ask_unattended_until(&paths, &config, run, async {
+                                ask_agent(&paths, &config, agent, prompt, timeout, async {
                                     let _ = (&mut cancelled).await;
-                                })
-                                .map_err(|error| error.to_string());
+                                });
                             let mut phase = running.lock().unwrap();
                             if matches!(*phase, Phase::Agent(_)) {
                                 *phase = Phase::Preparing;
@@ -293,12 +292,13 @@ fn refresh(
         cache.lines.clear();
         cache.generated = None;
     }
-    publish(Published::of(&cache, now));
+    let waiting = super::waiting(paths, now.timestamp())?;
+    publish(Published::of(&cache, now, &waiting));
 
     let prompt = prompt(paths)?;
     let context = context(paths, now, agent.as_str(), &prompt)?;
     if context.is_empty() {
-        publish(Published::empty());
+        publish(Published::of(&Cache::default(), now, &waiting));
         return Ok(());
     }
     if context.digest == cache.digest {
@@ -322,10 +322,7 @@ fn refresh(
     cache.agent = agent.to_string();
     cache.attempted = Some(now);
     save_cache(&cache_path, &cache)?;
-    let Some(reply) = ask(
-        prompt,
-        Duration::from_secs(u64::from(config.summary.timeout_seconds).max(1)),
-    ) else {
+    let Some(reply) = ask(prompt, timeout(config)) else {
         return Ok(());
     };
     match reply.and_then(parse_lines) {
@@ -334,7 +331,7 @@ fn refresh(
             cache.lines = lines;
             cache.generated = Some(now);
             save_cache(&cache_path, &cache)?;
-            publish(Published::of(&cache, zoned));
+            publish(Published::of(&cache, zoned, &waiting));
             Ok(())
         }
         Err(reason) => {
@@ -363,27 +360,74 @@ fn save_cache(path: &Path, cache: &Cache) -> Result<(), String> {
 }
 
 /// Takes the agent's reply as the Summary's lines. A reply longer than the Summary holds is cut
-/// down rather than thrown away: at most three lines, keeping any line about a waiting agent, and
-/// each shortened at a word to `MAX_LINE` characters.
+/// down rather than thrown away: its first `MAX_LINES` lines, each shortened at a word to
+/// `MAX_LINE` characters.
 fn parse_lines(text: String) -> Result<Vec<String>, String> {
-    let lines: Vec<&str> = text
+    let lines: Vec<String> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .collect();
-    let (waiting, rest): (Vec<&str>, Vec<&str>) =
-        lines.iter().partition(|line| super::Line::waits(line));
-    let waiting = &waiting[..waiting.len().min(MAX_LINES)];
-    let rest = &rest[..rest.len().min(MAX_LINES - waiting.len())];
-    let lines: Vec<String> = rest
-        .iter()
-        .chain(waiting)
-        .map(|line| shorten(line))
+        .take(MAX_LINES)
+        .map(shorten)
         .collect();
     if lines.is_empty() || !valid_lines(&lines) {
-        return Err("expected one to three short summary lines".into());
+        return Err(format!("expected one to {MAX_LINES} short summary lines"));
     }
     Ok(lines)
+}
+
+/// What `sigil summary` prints: the Summary as its agent writes it at `now`, from the notes made
+/// by then, then the agents waiting on the user. It neither reads nor writes the cache, so any
+/// moment can be replayed. With `context_only`, the prompt the agent would get, unsent.
+pub fn replay(
+    paths: &Paths,
+    config: &Config,
+    now: &Zoned,
+    context_only: bool,
+    ask: impl FnOnce(&AgentId, String) -> Result<String, String>,
+) -> Result<String, String> {
+    let template = prompt(paths)?;
+    let agent = config.summary.agent.as_ref();
+    let context = context(paths, now, agent.map_or("", AgentId::as_str), &template)?;
+    let prompt = context.prompt(&template);
+    if context_only {
+        return Ok(prompt);
+    }
+    let agent = agent
+        .ok_or("no summary agent is set; `sigil config set summary.agent <id> --yes` picks one")?;
+    let mut lines = Vec::new();
+    if !context.is_empty() {
+        lines = ask(agent, prompt).and_then(parse_lines)?;
+    }
+    lines.extend(
+        super::waiting(paths, now.timestamp())?
+            .into_iter()
+            .map(|line| line.text),
+    );
+    Ok(lines.iter().map(|line| format!("{line}\n")).collect())
+}
+
+/// One unattended turn of the summary agent, read-only, in the notes folder.
+pub fn ask_agent(
+    paths: &Paths,
+    config: &Config,
+    agent: &AgentId,
+    prompt: String,
+    timeout: Duration,
+    stop: impl Future<Output = ()>,
+) -> Result<String, String> {
+    let run = sigil_acp::Unattended {
+        agent,
+        prompt,
+        cwd: &paths.notes,
+        timeout,
+        tuning: config.summary.tuning(),
+    };
+    sigil_acp::ask_unattended_until(paths, config, run, stop).map_err(|error| error.to_string())
+}
+
+pub fn timeout(config: &Config) -> Duration {
+    Duration::from_secs(u64::from(config.summary.timeout_seconds).max(1))
 }
 
 /// `line` cut at a word to fit `MAX_LINE` characters, ending in "…". A cut that leaves a bold

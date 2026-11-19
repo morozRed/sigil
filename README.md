@@ -61,7 +61,7 @@ The terminal does the same and keeps the comments in `~/.sigil/config.yaml`. `si
 ./target/release/sigil agents track install claude-code
 ```
 
-Naming an agent in `brief.agent` or `summary.agent` sends note text to its provider, so Settings asks for a second <kbd>Enter</kbd> and `config set` asks for `--yes`. `agents add` keeps API keys in the Keychain with `--secret`. `agents track install` adds the session hooks to Claude Code or Codex and leaves a `.sigil-backup` of the file it changed.
+Naming an agent in `brief.agent` or `summary.agent` sends note text to its provider, so Settings asks for a second <kbd>Enter</kbd> and `config set` asks for `--yes`. `sigil summary --at "2026-11-19 09:00"` asks that agent for the Summary as it would have read at that time, from the notes made by then, and caches nothing. Add `--context-only` to print the prompt without sending it. `agents add` keeps API keys in the Keychain with `--secret`. `agents track install` adds the session hooks to Claude Code or Codex and leaves a `.sigil-backup` of the file it changed.
 
 ## Status
 

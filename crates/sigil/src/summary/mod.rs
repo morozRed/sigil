@@ -1,3 +1,6 @@
+use sigil_agents::{AgentState, LiveStore, Timestamp};
+use sigil_core::Paths;
+
 mod context;
 pub mod templates;
 pub mod today;
@@ -33,12 +36,6 @@ impl Line {
     /// dropped, since the line has no code style.
     pub fn styled(line: &str) -> Self {
         let line = &line.replace('`', "");
-        if let Some(at) = waiting_at(line) {
-            return Self::new([
-                (line[..at].replace("**", ""), Tone::Highlight),
-                (line[at..].replace("**", ""), Tone::Waiting),
-            ]);
-        }
         if !line.matches("**").count().is_multiple_of(2) {
             return Self::plain(line);
         }
@@ -54,11 +51,6 @@ impl Line {
         }))
     }
 
-    /// Whether the line says an agent is waiting on the user.
-    pub fn waits(line: &str) -> bool {
-        waiting_at(line).is_some()
-    }
-
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -67,9 +59,22 @@ impl Line {
     }
 }
 
-/// Where "codex needs one answer from you" or "… is waiting on you" starts its waiting part.
-fn waiting_at(line: &str) -> Option<usize> {
-    line.find(" needs ")
-        .filter(|&at| line[at..].contains(" from you"))
-        .or_else(|| line.find(" is waiting on you"))
+/// One line for each coding agent waiting on the user as of `now`, read from the live session
+/// states. The Summary's agent never writes these, so it cannot name an agent that is not there.
+pub fn waiting(paths: &Paths, now: Timestamp) -> Result<Vec<Line>, String> {
+    let loaded = LiveStore::new(paths).load(now)?;
+    Ok(loaded
+        .sessions
+        .iter()
+        .filter(|live| live.state == AgentState::WaitingOnYou && live.last_event <= now)
+        .map(|live| {
+            Line::new([
+                (
+                    format!("{} in {}", live.tool.as_str(), live.project()),
+                    Tone::Highlight,
+                ),
+                (" is waiting on you.".to_owned(), Tone::Waiting),
+            ])
+        })
+        .collect())
 }
