@@ -10,13 +10,3 @@ fn hooks_show_the_next_runs() {
     assert_eq!(lines[1].text, "Changelog at 18:00 tomorrow.");
     assert_eq!(hooks([]), [Line::plain("No hooks scheduled.")]);
 }
-
-#[test]
-fn an_agent_written_line_keeps_emphasis_and_never_shows_as_waiting() {
-    let outcome = Line::styled("The router race is **fixed.**");
-    assert_eq!(outcome.text, "The router race is fixed.");
-    assert_eq!(outcome.spans, [(19..25, Tone::Highlight)]);
-    let agent = Line::styled("**codex** needs one answer from you.");
-    assert_eq!(agent.text, "codex needs one answer from you.");
-    assert_eq!(agent.spans, [(0..5, Tone::Highlight)]);
-}

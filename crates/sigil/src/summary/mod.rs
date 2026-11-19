@@ -41,25 +41,6 @@ impl Line {
         Self { text, spans }
     }
 
-    /// A Summary line from the agent: `**bold**` marks the highlight, and code backticks are
-    /// dropped, since the line has no code style.
-    pub fn styled(line: &str) -> Self {
-        let line = &line.replace('`', "");
-        if !line.matches("**").count().is_multiple_of(2) {
-            return Self::plain(line);
-        }
-        Self::new(line.split("**").enumerate().map(|(index, part)| {
-            (
-                part,
-                if index.is_multiple_of(2) {
-                    Tone::Plain
-                } else {
-                    Tone::Highlight
-                },
-            )
-        }))
-    }
-
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
