@@ -1,0 +1,20 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 1.20, "type": "key", "name": "Down"},
+  {"t": 1.30, "type": "key", "name": "Enter"},
+  {"t": 2.00, "type": "mark", "name": "editing"},
+  {"t": 2.10, "type": "type", "text": " and its tests", "every": 0.01},
+  {"t": 2.50, "type": "key", "name": "Enter"},
+  {"t": 2.90, "type": "mark", "name": "edited"},
+  {"t": 3.00, "type": "type", "text": "line one", "every": 0.01},
+  {"t": 3.30, "type": "key", "name": "Enter", "shift": true},
+  {"t": 3.40, "type": "type", "text": "line two", "every": 0.01},
+  {"t": 4.40, "type": "mark", "name": "two-lines"},
+  {"t": 4.50, "type": "key", "name": "Enter"},
+  {"t": 4.90, "type": "mark", "name": "captured"},
+  {"t": 5.00, "type": "key", "name": "e", "cmd": true},
+  {"t": 5.20, "type": "mark", "name": "editing-last"},
+  {"t": 5.30, "type": "key", "name": "Escape"},
+  {"t": 5.50, "type": "mark", "name": "cancelled"}
+ ]}

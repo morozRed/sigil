@@ -108,6 +108,7 @@ body {
 .summary .warn { color: var(--orange); }
 .list { margin: 0; padding: 0; list-style: none; }
 .list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
+.list li.pick { background: var(--seg); margin: 0 -8px; padding: 7px 8px; border-radius: 7px; }   /* notes.rs PICK_PAD */
 .list time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .list .warn { color: var(--orange); }
 /* The Agents tab's two-line row (agents_view.rs): the headline over what the session is doing, 52 pt in all. */
@@ -315,6 +316,18 @@ const tabs = {
   settings: { label: 'Settings' },
 };
 const order = Object.keys(tabs);
+/* plate.rs PROMPTS: the empty field asks one per summon, never the same twice running. The first summon after launch
+   asks the first. From 17:00 the last one is weighted up. The field also takes Shift+Enter for a new line in the
+   panel (a multi-line field that grows the row); this mock's <input> stays one line. */
+const prompts = ['What just happened?', 'What are you on now?', 'What got done?', "What's next?", 'Anything blocking you?', "What's first tomorrow?"];
+let prompt = 0, summons = 0;
+function nextPrompt() {
+  if (summons++ === 0) return prompt = 0;
+  const weight = i => (i === 5 && new Date().getHours() >= 17 ? 4 : 1);
+  const others = prompts.map((_, i) => i).filter(i => i !== prompt);
+  let roll = Math.random() * others.reduce((sum, i) => sum + weight(i), 0);
+  return prompt = others.find(i => (roll -= weight(i)) < 0) ?? others[0];
+}
 /* st.pick is a row id, kept across renders as the panel keeps it by row id.
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
@@ -417,7 +430,10 @@ function hooksItems() {
   it.push({ id: 'new-hook', left: 'New hook…', plain: true });
   return it;
 }
-const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : [];
+/* The Notes list's rows, which ↑ ↓ pick. Enter edits the picked note in the field (note_edit.rs), ⌘O opens its file. */
+const dayRows = () => st.day ? tabs.today.days[st.day - 1][1] : tabs.today.list;
+const noteItems = () => dayRows().map((row, i) => ({ id: 'note-' + i, note: row }));
+const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : st.tab === 'today' && st.view === 'list' ? noteItems() : [];
 const pickable = it => !it.label && !it.nopick;
 
 function rowHTML(it) {
@@ -439,7 +455,7 @@ function renderBody() {
     body.innerHTML = `<p class="label">${t.label}</p><div class="rows" id="rows">${hooksItems().map(rowHTML).join('')}</div>`;
   } else if (st.tab === 'today' && st.view === 'list') {
     const [day, list] = st.day ? t.days[st.day - 1] : ['Today', t.list];
-    body.innerHTML = `<p class="label">${day}</p><ul class="list">${list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`;
+    body.innerHTML = `<p class="label">${day}</p><ul class="list" id="rows">${list.map(([a, b], i) => `<li data-id="note-${i}"${st.pick === 'note-' + i ? ' class="pick"' : ''}><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`;
   } else {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
       ? (st.tab === 'today' && st.summaryFailed
@@ -468,15 +484,17 @@ function foot() {
   let h = '';
   if (st.tab === 'settings') h = k('↵', 'change') + k('⌘⌫', 'remove');
   else if (st.tab === 'hooks' && st.view === 'list') h = k('␣', 'on/off') + k('⌘R', 'run') + k('→', 'edit') + k('⌘E', 'open');
-  else if (st.tab === 'today' && st.view === 'list') h = k('↵', 'open') + k('← →', 'day');
+  else if (st.tab === 'today' && st.view === 'list') h = k('↵', 'edit') + k('⌘O', 'open') + k('← →', 'day');
   else if (st.view === 'list') h = k('↵', 'open');
-  $('#keys').innerHTML = h + k('⌘1–4', 'switch') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
+  const roomy = !(st.view === 'list' && (st.tab === 'hooks' || st.tab === 'today'));   // those lists need the room
+  $('#keys').innerHTML = h + (roomy ? k('⌘1–4', 'switch') : '') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
 }
 
 /* The field row's right end. A mode or a refusal takes it over from the save hint, as field_note does. */
 function modeNote() {
   const t = st.target;
   if (st.problem) return { words: st.problem, warn: true };
+  if (st.mode === 'edit' && t.note) return { words: '↵ save · esc cancel' };
   if (st.mode === 'edit') return { words: '↵ set · esc cancel' };
   if (st.mode === 'choose') return { words: '↵ pick · esc cancel' };
   if (st.mode === 'confirm') return { words: `Sends your notes to ${recipient(input.value.trim())} · ↵ confirm · esc cancel` };
@@ -507,7 +525,7 @@ function enterMode(mode, target, seed) {
   if (!st.mode) draft = input.value;           // the draft is parked, never edited
   st.mode = mode; st.target = target; st.problem = '';
   input.value = seed || '';
-  input.placeholder = target && target.placeholder || 'What just happened?';
+  input.placeholder = target ? target.placeholder || (target.note ? '' : prompts[0]) : prompts[prompt];
   $('#chip').textContent = target && target.title || ''; $('#chip').hidden = !(target && target.title);
   if (seed) input.select();
   updateStrip();
@@ -516,7 +534,7 @@ function leaveMode() {
   if (!st.mode) return;
   if (st.mode === 'choose') { st.pick = st.target.back; st.mode = null; renderBody(); }
   st.mode = null; st.target = null; st.problem = '';
-  input.value = draft; input.placeholder = 'What just happened?';
+  input.value = draft; input.placeholder = prompts[prompt];
   $('#chip').hidden = true;
   updateStrip();
 }
@@ -536,6 +554,8 @@ function commitValue() {
     if (!it.choice) { t.cfg[2] = ''; if (tuning[t.cfg[0]]) tuning[t.cfg[0]] = { model: '', effort: '' }; leaveMode(); saved(); return renderBody(); }
     input.value = it.choice; st.mode = 'confirm'; return updateStrip();
   }
+  if (t.note && !v) { st.problem = 'A note needs some text · esc cancel'; return updateStrip(); }
+  if (t.note) { t.note[1] = v; st.pick = null; leaveMode(); saved(); return renderBody(); }   // body only; front matter and created stay
   if (t.kind === 'num' && !/^\d+$/.test(v)) { st.problem = `${t.key} takes a whole number of ${t.unitName}`; return updateStrip(); }
   if (t.kind === 'agent' && v && st.mode === 'edit') { st.mode = 'confirm'; return updateStrip(); }   // two steps: note text goes to a provider
   if (t.field) { t.row.f[t.field] = v; if (t.field === 'Title') t.row.title = v; }
@@ -555,9 +575,11 @@ function pickKey(e) {
   st.pick = list[i < 0 ? (d > 0 ? 0 : list.length - 1) : (i + d + list.length) % list.length].id;
   renderBody();
 }
+function editNote(row) { enterMode('edit', { title: 'Note', note: row }, row[1]); input.setSelectionRange(input.value.length, input.value.length); }
 function enterRow() {
   const it = items().find(i => i.id === st.pick);
   if (!it) return;
+  if (it.note) return editNote(it.note);
   if (it.cfg) {
     const c = it.cfg;
     if (c[3] === 'bool') { c[2] = c[2] === 'true' ? 'false' : 'true'; saved(); renderBody(); }
@@ -620,6 +642,7 @@ function stage(name) {
 async function summon() {
   if (st.shown) return;
   const g = ++gen; st.shown = true; st.day = 0;
+  input.placeholder = prompts[nextPrompt()];
   document.documentElement.style.setProperty('--w', W() + 'px');
   badge.classList.remove('drawn');   // reset while still hidden, so nothing animates backwards
   toast.classList.remove('on');
@@ -692,13 +715,14 @@ input.addEventListener('keydown', e => {
     goTab(order[(i + d + order.length) % order.length]);
   } else if (st.mode === 'choose' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault(); pickKey(e);
-  } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab === 'hooks' && st.view === 'list'))) {
+  } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab !== 'agents' && st.view === 'list'))) {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
     else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
-  } else if (!st.mode && !input.value && st.tab === 'today' && st.view === 'list' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-    e.preventDefault();                          // ← an older day with notes, → a newer one, never past today
-    st.day = Math.max(0, Math.min(tabs.today.days.length, st.day + (e.key === 'ArrowLeft' ? 1 : -1)));
-    renderBody();
+    else if (st.tab === 'today' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();                        // ← an older day with notes, → a newer one, never past today
+      st.day = Math.max(0, Math.min(tabs.today.days.length, st.day + (e.key === 'ArrowLeft' ? 1 : -1)));
+      st.pick = null; renderBody();
+    }
   }
 });
 /* ⌘1–4 jump to a tab and ⌘, opens Settings; holding ⌘ alone reveals the numbers */
@@ -712,6 +736,11 @@ document.addEventListener('keydown', e => {
   const n = /^Digit([1-4])$/.exec(e.code);
   if (n) { e.preventDefault(); goTab(order[+n[1] - 1]); }
   else if (e.code === 'Comma') { e.preventDefault(); goTab('settings'); }
+  else if (e.code === 'KeyE' && st.tab !== 'hooks') {   // the pick, else the note saved last
+    e.preventDefault();
+    const it = items().find(i => i.id === st.pick);
+    editNote(it && it.note ? it.note : tabs.today.list[0]);
+  }
 }, true);
 document.addEventListener('keyup', e => { if (e.key === 'Meta' || e.key === 'Control') clearMods(); });
 window.addEventListener('blur', clearMods);
@@ -736,6 +765,7 @@ window.addEventListener('resize', () => { document.documentElement.style.setProp
 const mocks = {
   'Capture (Notes)': () => { goTab('today'); },
   'Notes: yesterday': () => { st.view = 'list'; st.day = 1; goTab('today'); },
+  'Notes: editing a note': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); enterRow(); },
   'Notes: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
   'Agents': () => { st.view = 'list'; goTab('agents'); },
   'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },

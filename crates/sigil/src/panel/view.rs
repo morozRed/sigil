@@ -6,7 +6,8 @@ use super::tabs::Tab;
 use super::{Host, below, hint, keys, opening, toast};
 use sigil::ui::plate::FIELD_TYPE;
 use sigil::ui::tokens::{
-    CORNER, FIELD_GAP, FIELD_INSET, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE, SEG_ON, WIDTH,
+    CORNER, FIELD_GAP, FIELD_INSET, FIELD_LINE, FIELD_ROW, INK, INK_3, ORANGE, PLATE, PLATE_EDGE,
+    SEG_ON, WIDTH,
 };
 
 /// The design's `.r-input` padding, kept on the right and, with no badge, on the left.
@@ -53,7 +54,11 @@ fn plate(field_row: El, below: Option<El>) -> El {
 }
 
 fn field_row(badge: Option<El>, chip: Option<El>, field: El, tail: El) -> El {
-    let row = row().key("field-row").h(FIELD_ROW).pr(FIELD_PAD).center_y();
+    let row = row()
+        .key("field-row")
+        .min_h(FIELD_ROW)
+        .pr(FIELD_PAD)
+        .center_y();
     let row = match badge {
         Some(badge) => row.child(el().key("inset").w(FIELD_INSET).h_full().child(badge)),
         None => row.pl(FIELD_PAD),
@@ -102,12 +107,19 @@ fn note(note: &Option<FieldNote>) -> Option<El> {
 }
 
 /// The field is bound to the capture text or, in a Settings edit, to the value being edited.
-/// Either way it keeps its key, so focus stays where it is.
+/// Either way it keeps its key, so focus stays where it is. A line or a note wraps and grows the
+/// row, and Shift+Enter starts a new line in it. A Settings value stays on one line.
 fn field(s: &Host) -> El {
-    text_input(s.panel.active_edit(), FIELD_TYPE)
-        .key("field")
-        .single_line()
+    let field = text_input(s.panel.active_edit(), FIELD_TYPE).key("field");
+    let field = if s.panel.multi_line() {
+        field.wrap_anywhere()
+    } else {
+        field.single_line()
+    };
+    field
         .grow(1.0)
+        // One line fills the 48 pt row exactly, and each further line grows it.
+        .my((FIELD_ROW - FIELD_LINE) / 2.0)
         // Held to the row, so a long line scrolls under the caret instead of widening the plate.
         .shrink()
         .color(INK.into())

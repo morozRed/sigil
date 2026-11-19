@@ -52,7 +52,7 @@ enum Foot {
     Plain,
     /// Enter opens the picked row.
     Opens,
-    /// The Notes list: Enter opens the picked note, and ← → switch the day.
+    /// The Notes list: Enter edits the picked note, ⌘O opens its file, and ← → switch the day.
     Notes,
     /// The Settings tab: Enter changes a row and ⌘⌫ removes it.
     Settings,
@@ -353,7 +353,8 @@ fn footer(foot: Foot) -> El {
     match foot {
         Foot::Opens => keys.push(act("↵", "open", bare(Key::Enter))),
         Foot::Notes => {
-            keys.push(act("↵", "open", bare(Key::Enter)));
+            keys.push(act("↵", "edit", bare(Key::Enter)));
+            keys.push(act("⌘O", "open", cmd(Key::Command('o'))));
             keys.push(key("← →", "day").px(4.0));
         }
         Foot::Acts => keys.push(act("↵", "start", bare(Key::Enter))),
@@ -369,8 +370,8 @@ fn footer(foot: Foot) -> El {
         }
         Foot::Plain => {}
     }
-    // The Hooks list needs the room for its own keys.
-    if foot != Foot::Hooks {
+    // The Hooks and Notes lists need the room for their own keys.
+    if !matches!(foot, Foot::Hooks | Foot::Notes) {
         keys.push(key("⌘1–4", "switch").px(4.0));
     }
     let esc = if foot == Foot::Settings {

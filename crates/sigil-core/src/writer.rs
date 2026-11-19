@@ -185,6 +185,21 @@ pub enum Written {
         commit: Box<Commit>,
         error: Error,
     },
+    Edited {
+        path: PathBuf,
+    },
+    EditFailed {
+        edit: Box<Edit>,
+        error: Error,
+    },
+}
+
+/// A new body for the note at `path`, edited at `edited`. See `Store::edit_body`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub path: PathBuf,
+    pub body: String,
+    pub edited: jiff::Timestamp,
 }
 
 /// Calls return without touching disk, and every job runs in the order of the calls, so a late
@@ -204,6 +219,7 @@ struct Shared {
 enum Job {
     Commit(Commit),
     Clear(Draft),
+    Edit(Edit),
 }
 
 #[derive(Default)]
@@ -266,6 +282,13 @@ impl StoreHandle {
         self.shared.update(|jobs| jobs.queue.push_back(job));
     }
 
+    /// Rewrites a note's body after every commit handed over before it, so an edit of a note
+    /// whose commit is still queued lands on the committed file.
+    pub fn edit(&self, edit: Edit) {
+        self.shared
+            .update(|jobs| jobs.queue.push_back(Job::Edit(edit)));
+    }
+
     /// Discards the draft at its revision, in order with the autosaves and commits before it.
     pub fn clear_draft(&self, draft: Draft) {
         self.shared
@@ -324,6 +347,15 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
                         Ok((id, path)) => Written::Committed { id, path },
                         Err(error) => Written::CommitFailed {
                             commit: Box::new(commit),
+                            error,
+                        },
+                    });
+                }
+                Job::Edit(edit) => {
+                    report(match store.edit_body(&edit.path, &edit.body, edit.edited) {
+                        Ok(()) => Written::Edited { path: edit.path },
+                        Err(error) => Written::EditFailed {
+                            edit: Box::new(edit),
                             error,
                         },
                     });

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{KeyEvent, Mods, TextEdit};
+use sigil::ui::plate::next_prompt;
 use sigil_core::writer::Commit;
 use sigil_core::{AgentTool, CaptureContext, Draft, Written};
 use sigil_hooks::edit::Field;
@@ -79,6 +80,14 @@ pub enum Effect {
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
+    /// Reads a note's body so the field can edit it. A note the panel does not edit, such as an
+    /// agent session, is opened instead.
+    EditNote(PathBuf),
+    /// Hands a note's new body to the background writer.
+    SaveNote {
+        path: PathBuf,
+        body: String,
+    },
     Quit,
 }
 
@@ -112,6 +121,10 @@ pub struct Panel {
     pub agent_pick: Option<super::agent_pick::AgentPick>,
     /// The effort that pass ended on, held while a new agent waits for its confirmation.
     pub agent_pick_effort: Option<String>,
+    /// Which of `PROMPTS` the empty capture field asks. `None` before the first summon.
+    pub prompt: Option<usize>,
+    /// The note last committed in this process, which ⌘E edits when nothing is picked.
+    pub last_saved: Option<PathBuf>,
 }
 
 impl Panel {
@@ -136,6 +149,8 @@ impl Panel {
             problem: None,
             agent_pick: None,
             agent_pick_effort: None,
+            prompt: None,
+            last_saved: None,
         };
         panel.value.focused = true;
         hint::update(&mut panel.hint, &panel.edit.text);
@@ -176,6 +191,15 @@ impl Panel {
         self.tabs.on_summon();
         self.edit.set_caret(self.edit.text.len());
         self.edit.focused = true;
+    }
+
+    /// Each summon asks a new question. The first after launch asks the first one, and later
+    /// ones follow `next_prompt` at local `hour` with the random `roll`.
+    pub fn advance_prompt(&mut self, hour: i8, roll: u64) {
+        self.prompt = Some(match self.prompt {
+            None => 0,
+            Some(last) => next_prompt(last, hour, roll),
+        });
     }
 
     pub fn on_focus(&mut self, keys: bool) {
@@ -288,6 +312,7 @@ impl Panel {
             Keyed::RefreshTracking => Some(vec![Effect::RefreshTracking]),
             Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
             Keyed::Open(path) => Some(vec![Effect::Open(path)]),
+            Keyed::Edit(picked) => Some(self.note_to_edit(picked).into_iter().collect()),
         }
     }
 
@@ -356,6 +381,10 @@ impl Panel {
                     Commit::Draft(failed) if self.edit.text.is_empty() => failed,
                     _ => return None,
                 }
+            }
+            Written::Committed { path, .. } => {
+                self.last_saved = Some(path);
+                return None;
             }
             _ => return None,
         };

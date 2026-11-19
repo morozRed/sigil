@@ -13,6 +13,7 @@ mod keys;
 mod mod_tests;
 #[cfg(test)]
 mod motion_tests;
+mod note_edit;
 mod opening;
 mod perf;
 mod reload;
@@ -78,6 +79,11 @@ impl Host {
             match effect {
                 Effect::Capture => {
                     let (now, context) = (self.now(tx), context::capture());
+                    let roll = std::hash::BuildHasher::hash_one(
+                        &std::hash::RandomState::new(),
+                        Instant::now(),
+                    );
+                    self.panel.advance_prompt(jiff::Zoned::now().hour(), roll);
                     self.panel.on_summon(now, context);
                     self.panel.tabs.refresh();
                     if self.panel.opening.expects_frame() {
@@ -140,6 +146,12 @@ impl Host {
                         self.panel.tabs.refresh();
                     }
                 }
+                Effect::EditNote(path) => self.edit_note(path, tx),
+                Effect::SaveNote { path, body } => self.store.edit(sigil_core::Edit {
+                    path,
+                    body,
+                    edited: jiff::Timestamp::now(),
+                }),
                 Effect::Quit => self.me.quit(),
             }
         }
@@ -181,6 +193,16 @@ impl Host {
                 eprintln!("sigil panel: note not saved: {error}")
             }
             Written::Committed { .. } => self.panel.tabs.notes.request(),
+            Written::Edited { .. } => {
+                self.panel.tabs.notes.request();
+                let effects = self.panel.on_note_saved(self.now(tx));
+                self.run(effects, tx);
+            }
+            Written::EditFailed { edit, error } => {
+                eprintln!("sigil panel: note edit not saved: {error}");
+                self.panel
+                    .on_note_failed((**edit).clone(), &error.to_string());
+            }
         }
         let effect = self.panel.on_written(written);
         self.run(effect, tx);
