@@ -245,7 +245,7 @@ body {
       </div>
       <div class="r-tabs">
         <div class="tabs" role="tablist" id="tabs">
-          <button class="tab" role="tab" data-tab="today" aria-selected="true" aria-keyshortcuts="Meta+1">Today<span class="num">⌘1</span></button>
+          <button class="tab" role="tab" data-tab="today" aria-selected="true" aria-keyshortcuts="Meta+1">Notes<span class="num">⌘1</span></button>
           <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+2">Agents<span class="num">⌘2</span></button>
           <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+3">Hooks<span class="num">⌘3</span></button>
         </div>
@@ -291,6 +291,12 @@ const tabs = {
     label: 'Today so far',
     summary: [S('', 'The router race is ') + S('hi', 'fixed.'), S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
     list: [['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
+    /* notes.rs: the List shows one day at a time, newest day first. ← and → with the field empty step to the
+       nearest day that has notes, never past today, and a summon starts on today. */
+    days: [
+      ['Yesterday', [['18:10', 'for tomorrow: profile the summary cache'], ['10:02', 'paired on the hook scheduler tests']]],
+      ['Mon 16 Nov', [['17:45', 'shipped the search filters'], ['09:20', 'read through the index rebuild path']]],
+    ],
   },
   agents: {
     label: '1 waiting on you · 1 agent running',
@@ -312,7 +318,7 @@ const order = Object.keys(tabs);
 /* st.pick is a row id, kept across renders as the panel keeps it by row id.
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
-const st = { tab: 'today', view: 'summary', shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false };
+const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false };
 let draft = '';
 
 /* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
@@ -349,7 +355,7 @@ const agentValue = c => { const a = agentRows.find(x => x.id === c[2]); const t 
 const fmt = c => { const [, , raw, kind, , unit] = c; return kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : kind === 'agent' && tuning[c[0]] ? agentValue(c) : raw + (unit ? ' ' + unit : ''); };
 const cfgRow = key => cfg.find(c => c[0] === key);
 
-const purpose = { 'summary.agent': "Sums up today's notes on the Today tab" };
+const purpose = { 'summary.agent': "Sums up today's notes on the Notes tab" };
 const stepPurpose = { model: { 'summary.agent': 'Which model sums up the day' },
   effort: { 'summary.agent': 'How hard it thinks about the summary' } };
 function settingsItems() {
@@ -431,6 +437,9 @@ function renderBody() {
     body.innerHTML = `<div class="rows" id="rows">${settingsItems().map(rowHTML).join('')}</div>`;
   } else if (st.tab === 'hooks' && st.view === 'list') {
     body.innerHTML = `<p class="label">${t.label}</p><div class="rows" id="rows">${hooksItems().map(rowHTML).join('')}</div>`;
+  } else if (st.tab === 'today' && st.view === 'list') {
+    const [day, list] = st.day ? t.days[st.day - 1] : ['Today', t.list];
+    body.innerHTML = `<p class="label">${day}</p><ul class="list">${list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`;
   } else {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
       ? (st.tab === 'today' && st.summaryFailed
@@ -459,6 +468,7 @@ function foot() {
   let h = '';
   if (st.tab === 'settings') h = k('↵', 'change') + k('⌘⌫', 'remove');
   else if (st.tab === 'hooks' && st.view === 'list') h = k('␣', 'on/off') + k('⌘R', 'run') + k('→', 'edit') + k('⌘E', 'open');
+  else if (st.tab === 'today' && st.view === 'list') h = k('↵', 'open') + k('← →', 'day');
   else if (st.view === 'list') h = k('↵', 'open');
   $('#keys').innerHTML = h + k('⌘1–4', 'switch') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
 }
@@ -609,7 +619,7 @@ function stage(name) {
 
 async function summon() {
   if (st.shown) return;
-  const g = ++gen; st.shown = true;
+  const g = ++gen; st.shown = true; st.day = 0;
   document.documentElement.style.setProperty('--w', W() + 'px');
   badge.classList.remove('drawn');   // reset while still hidden, so nothing animates backwards
   toast.classList.remove('on');
@@ -685,6 +695,10 @@ input.addEventListener('keydown', e => {
   } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab === 'hooks' && st.view === 'list'))) {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
     else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
+  } else if (!st.mode && !input.value && st.tab === 'today' && st.view === 'list' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault();                          // ← an older day with notes, → a newer one, never past today
+    st.day = Math.max(0, Math.min(tabs.today.days.length, st.day + (e.key === 'ArrowLeft' ? 1 : -1)));
+    renderBody();
   }
 });
 /* ⌘1–4 jump to a tab and ⌘, opens Settings; holding ⌘ alone reveals the numbers */
@@ -720,8 +734,9 @@ window.addEventListener('resize', () => { document.documentElement.style.setProp
 
 /* ---------- review states: jump straight to a Settings or Hooks state ---------- */
 const mocks = {
-  'Capture (Today)': () => { goTab('today'); },
-  'Today: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
+  'Capture (Notes)': () => { goTab('today'); },
+  'Notes: yesterday': () => { st.view = 'list'; st.day = 1; goTab('today'); },
+  'Notes: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
   'Agents': () => { st.view = 'list'; goTab('agents'); },
   'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
   'Settings: choosing an agent': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); },
@@ -737,7 +752,7 @@ const mocks = {
   'Hooks: a hook expanded': () => { st.view = 'list'; st.pick = 'hook-standup'; st.open = 'standup'; goTab('hooks'); },
 };
 function applyMock(name) {
-  leaveMode(); st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false;
+  leaveMode(); st.day = 0; st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false;
   mocks[name]();
 }
 const sel = $('#mock');

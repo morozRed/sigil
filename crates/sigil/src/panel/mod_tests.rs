@@ -84,7 +84,7 @@ fn opening_a_note_that_is_gone_forgets_its_pick_and_opens_nothing() {
     let home = std::env::temp_dir().join(format!("sigil-open-forget-{}", std::process::id()));
     let mut state = super::motion_tests::host(&home);
     let missing = home.join("deleted.md");
-    let row = |name: &str| super::tabs::today::Row {
+    let row = |name: &str| super::tabs::notes::Row {
         path: home.join(name),
         key: name.to_owned(),
         time: "09:00".to_owned(),
@@ -93,8 +93,11 @@ fn opening_a_note_that_is_gone_forgets_its_pick_and_opens_nothing() {
     state
         .panel
         .tabs
-        .today
-        .show(vec![row("deleted.md"), row("other.md")]);
+        .notes
+        .show(super::tabs::notes::Day::today(vec![
+            row("deleted.md"),
+            row("other.md"),
+        ]));
     state.panel.tabs.picked = Some(missing.clone());
 
     let mut runtime = Runtime::new(state, super::view::view, (720.0, 48.0), Env::new(true, 1.0));

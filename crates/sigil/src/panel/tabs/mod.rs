@@ -1,4 +1,4 @@
-//! The tab strip's state: which tab shows, the row picked in the Today list, and whether ⌘ has
+//! The tab strip's state: which tab shows, the row picked in the Notes list, and whether ⌘ has
 //! been held long enough to show the tab numbers. Nothing here touches Rune's clock, so the
 //! caller passes the time every transition happens at.
 
@@ -8,20 +8,21 @@ pub mod agents;
 pub mod agents_view;
 pub mod hook_rows;
 pub mod hooks;
+pub mod notes;
 pub mod settings;
 pub mod settings_view;
-pub mod today;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, Mods};
+use sigil_index::Toward;
 
 use crate::summary::today::TodaySummary;
 pub use agents::Agents;
 pub use hooks::HookList;
+pub use notes::Notes;
 pub use settings::SettingsTab;
-pub use today::Today;
 
 /// The design's `modsTimer`.
 pub const REVEAL_AFTER: Duration = Duration::from_millis(250);
@@ -40,7 +41,7 @@ impl Tab {
 
     pub fn name(self) -> &'static str {
         match self {
-            Tab::Today => "Today",
+            Tab::Today => "Notes",
             Tab::Agents => "Agents",
             Tab::Hooks => "Hooks",
             Tab::Settings => "Settings",
@@ -49,7 +50,7 @@ impl Tab {
 
     pub fn key(self) -> &'static str {
         match self {
-            Tab::Today => "tab-today",
+            Tab::Today => "tab-notes",
             Tab::Agents => "tab-agents",
             Tab::Hooks => "tab-hooks",
             Tab::Settings => "tab-settings",
@@ -111,7 +112,7 @@ pub struct TabsState {
     pub picked: Option<PathBuf>,
     /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
     hold: Option<Instant>,
-    pub today: Today,
+    pub notes: Notes,
     pub today_summary: TodaySummary,
     summary_on_summon: bool,
     pub agents: Agents,
@@ -120,9 +121,11 @@ pub struct TabsState {
 }
 
 impl TabsState {
-    /// A fresh summon starts on whichever tab was last open, with nothing picked and no key held.
+    /// A fresh summon starts on whichever tab was last open, with nothing picked, no key held,
+    /// and the Notes list back on today.
     pub fn on_summon(&mut self) {
         self.summary_on_summon = true;
+        self.notes.back_to_today();
         self.picked = None;
         self.hooks.reset_view();
         self.hold = None;
@@ -161,7 +164,7 @@ impl TabsState {
     pub fn attach(&mut self, paths: sigil_core::Paths) {
         self.hooks.attach(paths.clone());
         self.agents.attach(paths.clone());
-        self.today.attach(paths);
+        self.notes.attach(paths);
     }
 
     pub fn set_waker(&mut self, waker: rune::Waker) {
@@ -169,14 +172,14 @@ impl TabsState {
         self.hooks.set_waker(waker.clone());
         self.settings.set_waker(waker.clone());
         self.agents.set_waker(waker.clone());
-        self.today.set_waker(waker);
+        self.notes.set_waker(waker);
     }
 
-    /// Asks for fresh data: Today's notes and the agent sessions always, because the panel opens
+    /// Asks for fresh data: the Notes list and the agent sessions always, because the panel opens
     /// on them or a switch to their tab should find them ready, and the hooks only while their
     /// tab shows. Selecting the Hooks tab asks for them itself.
     pub fn refresh(&self) {
-        self.today.request();
+        self.notes.request();
         self.agents.request();
         if self.tab == Tab::Hooks {
             self.hooks.request();
@@ -259,8 +262,19 @@ impl TabsState {
             Key::Down if list_keys => self.pick(false),
             Key::Up if list_keys => self.pick(true),
             Key::Enter if list_keys => self.opened().map_or(Keyed::Ignored, Keyed::Open),
+            Key::Left if list_keys && self.tab == Tab::Today => self.step_day(Toward::Earlier),
+            Key::Right if list_keys && self.tab == Tab::Today => self.step_day(Toward::Later),
             _ => Keyed::Ignored,
         }
+    }
+
+    /// Moves the Notes list a day with notes back or forward. The pick belongs to the day it
+    /// was made on.
+    fn step_day(&mut self, toward: Toward) -> Keyed {
+        if self.notes.step(toward) {
+            self.picked = None;
+        }
+        Keyed::Taken
     }
 
     /// Moves the pick one row, wrapping at both ends. Down from nothing picks the first row and
@@ -277,7 +291,7 @@ impl TabsState {
             (Some(at), true) => (at + count - 1) % count,
         };
         let (path, key) = match self.tab {
-            Tab::Today => (&self.today.rows[next].path, &self.today.rows[next].key),
+            Tab::Today => (&self.notes.rows[next].path, &self.notes.rows[next].key),
             Tab::Agents => (&self.agents.rows[next].path, &self.agents.rows[next].key),
             Tab::Hooks => (&self.hooks.rows[next].path, &self.hooks.rows[next].key),
             Tab::Settings => unreachable!("the tab has no path-keyed rows"),
@@ -289,7 +303,7 @@ impl TabsState {
     /// The tabs with a list of rows have rows to pick.
     fn rows(&self) -> usize {
         match self.tab {
-            Tab::Today => self.today.rows.len(),
+            Tab::Today => self.notes.rows.len(),
             Tab::Agents => self.agents.rows.len(),
             Tab::Hooks => self.hooks.rows.len(),
             _ => 0,
@@ -300,7 +314,7 @@ impl TabsState {
     /// row number, so a refresh that moves or removes rows cannot move the pick to another file.
     fn path_at(&self, at: usize) -> Option<&Path> {
         match self.tab {
-            Tab::Today => self.today.rows.get(at).map(|row| row.path.as_path()),
+            Tab::Today => self.notes.rows.get(at).map(|row| row.path.as_path()),
             Tab::Agents => self.agents.rows.get(at).map(|row| row.path.as_path()),
             Tab::Hooks => self.hooks.rows.get(at).map(|row| row.path.as_path()),
             _ => None,
@@ -389,9 +403,9 @@ impl TabsState {
         landed
     }
 
-    /// Takes the newest Today list the index query produced. Whether the view changed.
-    pub fn take_today(&mut self) -> bool {
-        let landed = self.today.take();
+    /// Takes the newest Notes list the index query produced. Whether the view changed.
+    pub fn take_notes(&mut self) -> bool {
+        let landed = self.notes.take();
         if landed {
             self.drop_gone_pick();
         }
@@ -414,9 +428,9 @@ impl TabsState {
 
     /// Takes every list that landed. Whether the view changed.
     pub fn take_landed(&mut self) -> bool {
-        let (today, agents, hooks) = (self.take_today(), self.take_agents(), self.take_hooks());
+        let (notes, agents, hooks) = (self.take_notes(), self.take_agents(), self.take_hooks());
         let settings = self.settings.take();
-        self.today_summary.take() || today || agents || hooks || settings
+        self.today_summary.take() || notes || agents || hooks || settings
     }
 }
 

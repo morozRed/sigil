@@ -7,4 +7,4 @@ mod search;
 
 pub use reconcile::{ReconcileReport, Skipped};
 pub use schema::{Error, Fresh, Index, Reset, Result, VERSION};
-pub use search::{Hit, Query, json};
+pub use search::{Hit, Query, Toward, json};

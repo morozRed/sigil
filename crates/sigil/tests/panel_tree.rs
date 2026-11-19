@@ -114,15 +114,35 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
-    tree_with(script, home, mark, out, &[])
+    tree_with(script, home, mark, out, &[], &[])
 }
 
 /// The tree at `mark` with the opening skipped, so the window already has its settled height.
 fn settled_tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
-    tree_with(script, home, mark, out, &[("SIGIL_REDUCE_MOTION", "1")])
+    tree_with(
+        script,
+        home,
+        mark,
+        out,
+        &[("SIGIL_REDUCE_MOTION", "1")],
+        &[],
+    )
 }
 
-fn tree_with(script: &Path, home: &Path, mark: &str, out: &Path, env: &[(&str, &str)]) -> Value {
+/// The tree at `mark` with the script held to the wall clock, so an answer from a background
+/// read lands before the mark however busy the machine is.
+fn live_tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
+    tree_with(script, home, mark, out, &[], &["--realtime"])
+}
+
+fn tree_with(
+    script: &Path,
+    home: &Path,
+    mark: &str,
+    out: &Path,
+    env: &[(&str, &str)],
+    flags: &[&str],
+) -> Value {
     let status = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home)
@@ -130,6 +150,7 @@ fn tree_with(script: &Path, home: &Path, mark: &str, out: &Path, env: &[(&str, &
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
         .arg(script)
+        .args(flags)
         .arg("--tree")
         .arg(out)
         .args(["--at", &format!("mark:{mark}")])
@@ -429,8 +450,8 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
     };
 
     let today = settled("today");
-    assert_eq!(selected(&today), ["tab-today"]);
-    assert_eq!(text_of(&today, "label").as_deref(), Some("Today so far"));
+    assert_eq!(selected(&today), ["tab-notes"]);
+    assert_eq!(text_of(&today, "label").as_deref(), Some("Today"));
     let rows = list_rows(&today);
     assert!(!rows.is_empty() && rows.len() <= 12, "{}", rows.len());
     let first_time = elements(&today)
@@ -476,7 +497,7 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
     assert_eq!(cycle("tab1"), ["tab-agents"]);
     assert_eq!(cycle("tab2"), ["tab-hooks"]);
     assert_eq!(cycle("tab3"), ["tab-settings"]);
-    assert_eq!(cycle("tab4"), ["tab-today"]);
+    assert_eq!(cycle("tab4"), ["tab-notes"]);
     assert_eq!(cycle("shift-tab"), ["tab-settings"]);
 
     let picked = at("picked");
@@ -510,6 +531,87 @@ fn an_empty_day_says_so() {
         Some("Nothing captured today yet.")
     );
     assert!(list_rows(&today).is_empty());
+}
+
+/// Two invented notes `days_ago` days before today, at 09:00 and 11:00 local time.
+fn seed_day(home: &Path, days_ago: i64, words: &str) -> jiff::civil::Date {
+    let day = jiff::Zoned::now().date() - jiff::Span::new().days(days_ago);
+    let folder = home.join("notes/inbox/seeded");
+    fs::create_dir_all(&folder).expect("folder");
+    for (n, hour) in [(1, 9), (2, 11)] {
+        let created = day
+            .at(hour, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::system())
+            .expect("a local time");
+        fs::write(
+            folder.join(format!("{day}-{n}.md")),
+            format!(
+                "---\nschema: 1\nid: 01M78Y0QEGVXSKR6J0SG{days_ago:02}{n:04}\ncreated: {created}\nkind: scrap\nsource: cli\n---\n{words} {n}\n",
+                created = created.timestamp().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ),
+        )
+        .expect("note");
+    }
+    day
+}
+
+/// The rows on screen, leaving out the previous day's rows while they fade out.
+fn row_texts(tree: &Value) -> Vec<String> {
+    list_rows(tree)
+        .iter()
+        .filter(|row| row["opacity"].as_f64().unwrap_or(1.0) > 0.5)
+        .filter_map(|row| {
+            let path = format!("{}/#1", row["path"].as_str()?);
+            let text = elements(tree).iter().find(|e| e["path"] == path.as_str())?;
+            Some(text["text"].as_str()?.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn left_and_right_step_the_notes_list_through_days_with_notes() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/notes_days.json");
+    let dir = scratch("panel-tree-notes-days");
+    let home = dir.join("home");
+    seed_day(&home, 0, "planned the release");
+    seed_day(&home, 1, "reviewed the parser");
+    let earlier = seed_day(&home, 3, "drafted the changelog");
+    let today = jiff::Zoned::now().date();
+    let earlier_header = if earlier.year() == today.year() {
+        earlier.strftime("%a %-d %b").to_string()
+    } else {
+        earlier.strftime("%a %-d %b %Y").to_string()
+    };
+    let at = |mark: &str| live_tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
+    let shows = |mark: &str| {
+        let tree = at(mark);
+        (
+            text_of(&tree, "label").unwrap_or_default(),
+            row_texts(&tree),
+        )
+    };
+    let day = |header: &str, words: &str| {
+        (
+            header.to_owned(),
+            vec![format!("{words} 2"), format!("{words} 1")],
+        )
+    };
+
+    let first = at("today");
+    assert_eq!(text_of(&first, "label").as_deref(), Some("Today"));
+    assert!(
+        elements(&first).iter().any(|e| e["text"] == "day"),
+        "the footer names the arrows"
+    );
+    assert_eq!(shows("still-today"), day("Today", "planned the release"));
+    assert_eq!(shows("yesterday"), day("Yesterday", "reviewed the parser"));
+    assert_eq!(
+        shows("earlier"),
+        day(&earlier_header, "drafted the changelog")
+    );
+    assert_eq!(shows("first-day").0, earlier_header);
+    assert_eq!(shows("back"), day("Today", "planned the release"));
+    assert_eq!(shows("resummoned").0, "Today", "a summon starts on today");
 }
 
 fn opening_at(dir: &Path, mark: &str) -> Value {
