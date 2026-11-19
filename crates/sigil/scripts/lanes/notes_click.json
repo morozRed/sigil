@@ -1,0 +1,19 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 2.00, "type": "tap", "key": "view-list"},
+  {"t": 2.30, "type": "tap", "key": "label"},
+  {"t": 2.50, "type": "key", "name": "Left"},
+  {"t": 2.80, "type": "mark", "name": "yesterday"},
+  {"t": 2.90, "type": "key", "name": "Down"},
+  {"t": 3.00, "type": "key", "name": "Enter"},
+  {"t": 3.40, "type": "mark", "name": "editing"},
+  {"t": 3.50, "type": "type", "text": " and its tests", "every": 0.01},
+  {"t": 3.90, "type": "key", "name": "Enter"},
+  {"t": 4.30, "type": "mark", "name": "edited"},
+  {"t": 4.40, "type": "tap", "key": "tab-agents"},
+  {"t": 4.60, "type": "tap", "key": "tab-notes"},
+  {"t": 4.80, "type": "tap", "key": "label"},
+  {"t": 5.00, "type": "type", "text": "next line", "every": 0.01},
+  {"t": 5.40, "type": "mark", "name": "typed"}
+ ]}
