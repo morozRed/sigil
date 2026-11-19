@@ -6,16 +6,16 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-blake3 = "1.8.7"
 clap.workspace = true
 futures-channel = "0.3.34"
-jiff = "0.2.42"
+jiff = { version = "0.2.42", features = ["serde"] }
 libc = "0.2.191"
 plist = "1.9"
 rune.workspace = true
 rune-kit.workspace = true
 rune-mac.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
 serde_yaml_ng = "0.10.0"
 sigil-core = { path = "../sigil-core" }
 sigil-index = { path = "../sigil-index" }
@@ -27,5 +27,4 @@ sigil-mac = { path = "../sigil-mac" }
 [dev-dependencies]
 rusqlite = "0.42.0"
 sigil-acp = { path = "../sigil-acp", features = ["test-support"] }
-serde_json.workspace = true
 tempfile = "3.27.0"

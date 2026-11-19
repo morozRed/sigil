@@ -7,7 +7,7 @@ use crate::summary::Tone;
 
 use super::tabs::settings::Row;
 use super::tabs::{Tab, View, agents_view, hooks, notes, settings_view};
-use super::{Host, glare};
+use super::{Host, glare, summary_view};
 use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, TABS_ROW};
 
 pub use super::tabs::TabsState;
@@ -40,8 +40,6 @@ const SUMMARY_TYPE: TextStyle = TextStyle::new(17.0, 450.0)
     .lh(27.0)
     .tracking(-0.01 * 17.0)
     .features(FONT_FEATURES);
-/// A Summary line wraps to this many lines before it ends in "…".
-const SUMMARY_WRAP: usize = 3;
 /// Space between Summary lines, so a wrapped line reads as one item.
 const SUMMARY_GAP: f32 = 6.0;
 const FOOT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES);
@@ -216,7 +214,8 @@ fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Opt
         (View::List, Tab::Today) => notes::body(state),
         (View::List, Tab::Agents) => agents_view::body(state),
         (View::List, Tab::Hooks) => hooks::body(state),
-        (View::Summary, tab) => summary_body(state, tab, glare),
+        (View::Summary, Tab::Today) => summary_view::body(state, glare),
+        (View::Summary, tab) => summary_body(state, tab),
     };
     col()
         .key("body")
@@ -227,29 +226,16 @@ fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Opt
         .child(shown)
 }
 
-fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
-    let today_title = match &state.today_summary.generated {
-        Some(at) if !state.today_summary.lines.is_empty() => format!("Today so far · as of {at}"),
-        _ => "Today so far".to_owned(),
-    };
+/// The Agents and Hooks Summaries: lines written from data, one row each.
+fn summary_body(state: &TabsState, tab: Tab) -> El {
     let (title, lines) = match tab {
-        Tab::Today => (today_title.as_str(), state.today_summary.lines.clone()),
         Tab::Agents if state.agents.rows.is_empty() => (state.agents.label.as_str(), Vec::new()),
         Tab::Agents => (state.agents.label.as_str(), state.agents.summary.clone()),
         Tab::Hooks if !state.summary_ready() => ("Next runs", Vec::new()),
         Tab::Hooks => ("Next runs", state.hooks.summary()),
-        Tab::Settings => ("Settings", Vec::new()),
+        Tab::Today | Tab::Settings => (tab.name(), Vec::new()),
     };
-    let style = SUMMARY_TYPE;
-    // The Today summary is sentences, which wrap; an Agents line is a status, kept to one row.
-    let wrap = if tab == Tab::Today { SUMMARY_WRAP } else { 1 };
-    let empty = lines.is_empty().then(|| {
-        let words = no_summary(state, tab);
-        match glare.filter(|_| state.summing_up()) {
-            Some(seconds) => glaring_line(words, seconds),
-            None => empty_line(words),
-        }
-    });
+    let empty = lines.is_empty().then(|| empty_line(no_summary(state, tab)));
     col()
         .key("summary")
         .child(label(title))
@@ -269,9 +255,9 @@ fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
                 .collect();
             rich(line.text, spans)
                 .key(format!("summary-line-{at}"))
-                .font(style)
+                .font(SUMMARY_TYPE)
                 .color(INK_2.into())
-                .max_lines(wrap)
+                .max_lines(1)
                 .mt(if at == 0 { 0.0 } else { SUMMARY_GAP })
         }))
 }
@@ -279,14 +265,9 @@ fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
 /// Why a Summary the user picked has no lines yet.
 fn no_summary(state: &TabsState, tab: Tab) -> &'static str {
     match tab {
-        Tab::Today if !state.today_summary.enabled() => {
-            "Pick a Summary agent in Settings to sum up the day"
-        }
-        Tab::Today if state.today_summary.failed => "The summary agent failed · Settings shows why",
-        Tab::Today => "Summing up the day…",
         Tab::Agents if state.agents.loaded => "No agents running",
         Tab::Hooks if state.hooks.loaded => "No hooks scheduled",
-        Tab::Agents | Tab::Hooks | Tab::Settings => "Reading…",
+        Tab::Today | Tab::Agents | Tab::Hooks | Tab::Settings => "Reading…",
     }
 }
 
@@ -311,7 +292,7 @@ pub fn empty_line(words: &str) -> El {
 }
 
 /// An empty line that is still waiting, with the glare across it.
-fn glaring_line(words: &str, seconds: f32) -> El {
+pub fn glaring_line(words: &str, seconds: f32) -> El {
     rich(words, glare::spans(words, seconds))
         .key("empty")
         .font(LABEL_TYPE)

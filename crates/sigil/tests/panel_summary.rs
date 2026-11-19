@@ -60,8 +60,10 @@ fn text(tree: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+const REPLY: &str = r#"{"threads": [{"id": "+1", "title": "Router race fixed", "status": "done", "cite": ["n1"]}]}"#;
+
 #[test]
-fn today_is_opt_in_and_reuses_the_real_fake_agent_summary() {
+fn today_is_opt_in_and_shows_the_sections_from_a_fake_reply() {
     let home = tempfile::tempdir().unwrap();
     let config = Config::default();
     let paths = Paths::new(home.path().into(), &config);
@@ -72,13 +74,14 @@ fn today_is_opt_in_and_reuses_the_real_fake_agent_summary() {
     let agent = sigil_acp::fake_agent_path();
     let record = home.path().join("acp.jsonl");
     let yaml = format!(
-        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--record\", {:?}]\n",
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--record\", {:?}, \"--reply\", {}]\n",
         agent.display().to_string(),
-        record.display().to_string()
+        record.display().to_string(),
+        serde_json::to_string(REPLY).unwrap()
     );
     fs::write(paths.config_file(), &yaml).unwrap();
     let off = panel(home.path(), summon(), &[]);
-    assert!(text(&off, "summary-line-0").is_none());
+    assert!(text(&off, "summary-done-0").is_none());
     assert!(!record.exists(), "having a profile must not opt in");
     fs::write(
         paths.config_file(),
@@ -86,14 +89,41 @@ fn today_is_opt_in_and_reuses_the_real_fake_agent_summary() {
     )
     .unwrap();
     let on = panel(home.path(), summon(), &[]);
-    assert_eq!(text(&on, "summary-line-0").as_deref(), Some("pong"));
+    assert_eq!(text(&on, "summary-done").as_deref(), Some("Done recently"));
+    assert_eq!(
+        text(&on, "summary-done-0").as_deref(),
+        Some("Router race fixed · today")
+    );
+    assert_eq!(
+        text(&on, "label").as_deref(),
+        Some("Where things stand · as of 09:00")
+    );
     let transcript = fs::read(&record).unwrap();
     assert!(String::from_utf8_lossy(&transcript).contains("The router race is fixed."));
     let second = panel(home.path(), summon(), &[]);
-    assert_eq!(text(&second, "summary-line-0").as_deref(), Some("pong"));
+    assert_eq!(
+        text(&second, "summary-done-0").as_deref(),
+        Some("Router race fixed · today")
+    );
     assert_eq!(
         fs::read(record).unwrap(),
         transcript,
-        "cached summon must not start another turn"
+        "a summon with no new notes must not start another turn"
     );
+}
+
+#[test]
+fn an_empty_notes_folder_says_nothing_is_open_instead_of_waiting() {
+    let home = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let paths = Paths::new(home.path().into(), &config);
+    paths.ensure().unwrap();
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+    );
+    fs::write(paths.config_file(), &yaml).unwrap();
+    let pick_summary = json!({"t": 1.0, "type": "tap", "key": "view-summary"});
+    let tree = panel(home.path(), summon(), &[pick_summary]);
+    assert_eq!(text(&tree, "empty").as_deref(), Some("Nothing open"));
 }

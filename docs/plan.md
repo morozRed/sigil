@@ -1436,7 +1436,7 @@ The three tag rows are the design's sample rules. SG-02 seeds them into the defa
 ~/.sigil/                                    SIGIL_HOME overrides this root
   config.yaml          hotkey, notes_dir override, agent profiles (secrets as Keychain refs), hint tags, summary, updates
   hooks/<id>.yaml      one YAML file per hook
-  prompts/today.md     prompt templates
+  prompts/summary.md   your instructions for the summary agent, in place of the default
   notes/               the source of truth, or the folder notes_dir names
     inbox/2026/11/20261109T094112Z-7MMNZF.md     one note per file, YAML frontmatter with schema: 1, suffix is the ULID's last 6 characters
     agents/2026/11/<session id>.md               Sigil-run and ingested sessions
@@ -1447,7 +1447,7 @@ The three tag rows are the design's sample rules. SG-02 seeds them into the defa
     ended              the last 32 drafts that ended, so a late autosave is dropped
     runs/<hook>/<run key>.json, .lock, .latest   one record per run, keyed by slot or run id
     agents/<tool>-<session>.json                   one live state file per agent session
-    summary/today-<date>.yaml                      cached Today summary
+    summary/state.json, rebuild.json, lock         the Summary's threads, rebuilt from the notes
     perf.jsonl         only with SIGIL_PERF=1
     logs/ingest.log, logs/hooks.log
   .gitignore           holds state/

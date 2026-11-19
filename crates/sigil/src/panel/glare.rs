@@ -1,5 +1,5 @@
-//! A band of light that sweeps across a line while it waits on something, such as "Summing up
-//! the day…". The panel polls a frame every `FRAME` only while such a line is on screen, so the
+//! A band of light that sweeps across a line while it waits on something, such as "Reading your
+//! notes…". The panel polls a frame every `FRAME` only while such a line is on screen, so the
 //! idle panel stays idle.
 
 use std::time::Duration;

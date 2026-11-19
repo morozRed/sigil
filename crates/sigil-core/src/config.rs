@@ -38,7 +38,7 @@ hint:
     - any_of: [hook]
       tag: hooks
 
-# The Today summary sends today's notes to this agent's provider, so it stays off until named.
+# The summary sends your notes to this agent's provider, so it stays off until named.
 # model and effort are values the agent lists (`sigil agents models <agent>`), such as sonnet
 # and high for Claude. Unset, the agent picks.
 summary:
