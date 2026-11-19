@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use rusqlite::types::Value;
-use rusqlite::{Row, params_from_iter};
+use rusqlite::{OptionalExtension, Row, params_from_iter};
 use serde::Serialize;
 use sigil_core::{Intent, NoteId, NoteKind, Source, Tag};
 
@@ -97,9 +97,52 @@ impl Index {
         self.listed(&query, None)
     }
 
-    /// Every note created since the start of today in the Mac's time zone, newest first.
-    pub fn today(&self) -> Result<Vec<Hit>> {
-        self.since(day_start(&Zoned::now()))
+    /// Every note created on the calendar day `day` falls on, in `day`'s time zone, newest
+    /// first. Only `kinds` are listed, or every kind when it is empty.
+    pub fn day(&self, day: &Zoned, kinds: &[NoteKind]) -> Result<Vec<Hit>> {
+        let (start, end) = day_bounds(day);
+        let query = Query {
+            kinds: kinds.to_vec(),
+            since: Some(start),
+            until: Some(end),
+            ..Query::default()
+        };
+        self.listed(&query, None)
+    }
+
+    /// The nearest day before or after `day` that has a note of `kinds`, as the moment that
+    /// note was created, in `day`'s time zone. It reads one row off the `created` index, so a
+    /// jump over months of empty days costs what a jump over one does.
+    pub fn day_beside(
+        &self,
+        day: &Zoned,
+        toward: Toward,
+        kinds: &[NoteKind],
+    ) -> Result<Option<Zoned>> {
+        let (start, end) = day_bounds(day);
+        let (since, until, order) = match toward {
+            Toward::Earlier => (None, Some(start), "DESC"),
+            Toward::Later => (Some(end), None, "ASC"),
+        };
+        let query = Query {
+            kinds: kinds.to_vec(),
+            since,
+            until,
+            ..Query::default()
+        };
+        let mut sql = "SELECT n.created FROM notes n WHERE 1".to_owned();
+        let mut params = Vec::new();
+        filter(&query, &mut sql, &mut params);
+        sql.push_str(&format!(" ORDER BY n.created {order} LIMIT 1"));
+        let db = |e| Error::db(&self.file)(e);
+        let mut statement = self.conn.prepare_cached(&sql).map_err(db)?;
+        let created: Option<i64> = statement
+            .query_row(params_from_iter(params), |row| row.get(0))
+            .optional()
+            .map_err(db)?;
+        Ok(created
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+            .map(|at| at.to_zoned(day.time_zone().clone())))
     }
 
     fn listed(&self, query: &Query, limit: Option<usize>) -> Result<Vec<Hit>> {
@@ -148,6 +191,21 @@ impl Index {
             snippet: one_line(&text(10)?.unwrap_or_default()),
         })
     }
+}
+
+/// Which way `Index::day_beside` looks from a day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Earlier,
+    Later,
+}
+
+/// The first instant of `day`'s day and the first instant of the day after it.
+fn day_bounds(day: &Zoned) -> (Timestamp, Timestamp) {
+    let end = day
+        .tomorrow()
+        .map_or(Timestamp::MAX, |tomorrow| day_start(&tomorrow));
+    (day_start(day), end)
 }
 
 /// The first instant of `now`'s day in its zone. On a day whose midnight a daylight-saving

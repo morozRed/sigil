@@ -5,7 +5,7 @@ use rune::{Key, KeyEvent, Mods};
 
 use super::super::hint::HintState;
 use super::super::state::{Effect, Panel};
-use super::today::Row;
+use super::notes::{Day, Row};
 use super::*;
 
 fn key(key: Key, mods: Mods) -> KeyEvent {
@@ -48,8 +48,8 @@ fn panel_with(names: &[&str]) -> Panel {
     let mut panel = Panel::new(Instant::now(), None, HintState::default());
     panel
         .tabs
-        .today
-        .show(names.iter().map(|n| row(n)).collect());
+        .notes
+        .show(Day::today(names.iter().map(|n| row(n)).collect()));
     panel
 }
 
@@ -220,9 +220,31 @@ fn up_and_down_leave_the_field_alone_while_it_has_text() {
 }
 
 #[test]
+fn left_and_right_switch_the_day_only_from_an_empty_field() {
+    let mut panel = panel_with(&["first", "second"]);
+    let down = plain(Key::Down);
+    field_key(&mut panel, &down);
+    assert_eq!(
+        field_key(&mut panel, &plain(Key::Right)),
+        Some(Vec::new()),
+        "→ on today goes nowhere"
+    );
+    assert_eq!(panel.tabs.picked_row(), Some(0), "and keeps the pick");
+    assert_eq!(field_key(&mut panel, &plain(Key::Left)), Some(Vec::new()));
+    assert_eq!(panel.tabs.picked, None, "a pick belongs to its day");
+
+    panel.edit.insert("x");
+    assert_eq!(field_key(&mut panel, &plain(Key::Left)), None);
+    panel.edit.clear();
+    panel.tabs.select(Tab::Agents);
+    assert_eq!(field_key(&mut panel, &plain(Key::Left)), None);
+}
+
+#[test]
 fn pick_wraps() {
     let mut tabs = TabsState::default();
-    tabs.today.show(vec![row("a"), row("b"), row("c")]);
+    tabs.notes
+        .show(Day::today(vec![row("a"), row("b"), row("c")]));
     let (up, down) = (plain(Key::Up), plain(Key::Down));
     let mut picks = Vec::new();
     for _ in 0..4 {
@@ -238,7 +260,9 @@ fn pick_wraps() {
     );
 
     let mut fresh = TabsState::default();
-    fresh.today.show(vec![row("a"), row("b"), row("c")]);
+    fresh
+        .notes
+        .show(Day::today(vec![row("a"), row("b"), row("c")]));
     fresh.on_key(&up, true);
     assert_eq!(
         fresh.picked_row(),
@@ -251,7 +275,7 @@ fn pick_wraps() {
 fn an_empty_list_or_another_tab_has_nothing_to_pick() {
     let mut tabs = TabsState::default();
     assert_eq!(tabs.on_key(&plain(Key::Down), true), Keyed::Ignored);
-    tabs.today.show(vec![row("a")]);
+    tabs.notes.show(Day::today(vec![row("a")]));
     tabs.select(Tab::Agents);
     assert_eq!(tabs.on_key(&plain(Key::Down), true), Keyed::Ignored);
     assert_eq!(tabs.on_key(&plain(Key::Enter), true), Keyed::Ignored);
@@ -266,8 +290,8 @@ fn a_refresh_that_shifts_the_rows_keeps_the_pick_on_its_note() {
 
     panel
         .tabs
-        .today
-        .show(vec![row("new"), row("a"), row("b"), row("c")]);
+        .notes
+        .show(Day::today(vec![row("new"), row("a"), row("b"), row("c")]));
     panel.tabs.drop_gone_pick();
 
     assert_eq!(panel.tabs.picked_row(), Some(2), "the highlight follows b");
@@ -280,11 +304,11 @@ fn a_refresh_that_shifts_the_rows_keeps_the_pick_on_its_note() {
 #[test]
 fn a_refresh_that_lost_the_picked_note_drops_the_pick() {
     let mut tabs = TabsState::default();
-    tabs.today.show(vec![row("a"), row("b")]);
+    tabs.notes.show(Day::today(vec![row("a"), row("b")]));
     tabs.on_key(&plain(Key::Up), true);
     assert_eq!(tabs.picked_row(), Some(1));
 
-    tabs.today.show(vec![row("a"), row("c")]);
+    tabs.notes.show(Day::today(vec![row("a"), row("c")]));
     tabs.drop_gone_pick();
 
     assert_eq!(tabs.picked, None);
@@ -292,12 +316,12 @@ fn a_refresh_that_lost_the_picked_note_drops_the_pick() {
 }
 
 fn landed(tabs: &mut TabsState) {
-    let before = tabs.today.generation;
-    tabs.today.request();
+    let before = tabs.notes.generation;
+    tabs.notes.request();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while tabs.today.generation == before {
+    while tabs.notes.generation == before {
         assert!(Instant::now() < deadline, "the Today list never landed");
-        tabs.take_today();
+        tabs.take_notes();
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -318,18 +342,18 @@ fn a_list_that_lands_without_the_picked_note_drops_the_pick() {
         .1;
 
     let mut tabs = TabsState::default();
-    tabs.today.attach(paths);
+    tabs.notes.attach(paths);
     landed(&mut tabs);
-    assert_eq!(tabs.today.rows.len(), 2);
-    let at = tabs.today.rows.iter().position(|r| r.path == gone).unwrap();
+    assert_eq!(tabs.notes.rows.len(), 2);
+    let at = tabs.notes.rows.iter().position(|r| r.path == gone).unwrap();
     tabs.picked = Some(gone.clone());
     assert_eq!(tabs.picked_row(), Some(at));
 
     std::fs::remove_file(&gone).expect("delete the note");
     landed(&mut tabs);
 
-    assert_eq!(tabs.today.rows.len(), 1);
-    assert_eq!(tabs.today.rows[0].path, kept);
+    assert_eq!(tabs.notes.rows.len(), 1);
+    assert_eq!(tabs.notes.rows[0].path, kept);
     assert_eq!(
         tabs.picked, None,
         "a landed list drops a pick it no longer holds"
@@ -340,7 +364,7 @@ fn a_list_that_lands_without_the_picked_note_drops_the_pick() {
 #[test]
 fn forgetting_a_gone_note_drops_only_its_own_pick() {
     let mut tabs = TabsState::default();
-    tabs.today.show(vec![row("a"), row("b")]);
+    tabs.notes.show(Day::today(vec![row("a"), row("b")]));
     tabs.on_key(&plain(Key::Down), true);
     tabs.forget(&PathBuf::from("/notes/b.md"));
     assert_eq!(tabs.picked_row(), Some(0));
@@ -351,7 +375,8 @@ fn forgetting_a_gone_note_drops_only_its_own_pick() {
 #[test]
 fn a_summon_clears_the_pick() {
     let mut tabs = TabsState::default();
-    tabs.today.show(vec![row("a"), row("b"), row("c")]);
+    tabs.notes
+        .show(Day::today(vec![row("a"), row("b"), row("c")]));
     tabs.on_key(&plain(Key::Up), true);
     tabs.on_summon();
     assert_eq!(tabs.picked, None);
@@ -422,7 +447,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
     panel.tabs.hooks.request();
     let deadline = Instant::now() + Duration::from_secs(20);
     let filled = |tabs: &TabsState| {
-        !tabs.today.rows.is_empty() && !tabs.agents.rows.is_empty() && !tabs.hooks.rows.is_empty()
+        !tabs.notes.rows.is_empty() && !tabs.agents.rows.is_empty() && !tabs.hooks.rows.is_empty()
     };
     while !filled(&panel.tabs) {
         assert!(Instant::now() < deadline, "a list never landed");
@@ -438,7 +463,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
         assert_eq!(panel.tabs.rows(), rows, "{tab:?} shows its rows");
         seen.push((tab, first_open(&mut panel)));
     }
-    let top = panel.tabs.today.rows[0].path.clone();
+    let top = panel.tabs.notes.rows[0].path.clone();
     assert!(
         [&today_note, &moved].contains(&&top),
         "Today lists the capture and the moved session note"

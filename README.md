@@ -9,7 +9,7 @@
 <p align="center"><strong>Beta.</strong> Sigil is an experiment under active development.</p>
 
 <p align="center">
-  <img src="docs/assets/panel.png" width="880" alt="Sigil's panel with a draft in the capture field and four notes in the Today tab, next to the Markdown file a saved line becomes">
+  <img src="docs/assets/panel.png" width="880" alt="Sigil's panel with a draft in the capture field and four notes in the Notes tab, next to the Markdown file a saved line becomes">
 </p>
 
 > [!WARNING]
@@ -30,7 +30,7 @@ Then press the shortcut to open the panel. To install and launch **Sigil Notes.a
 
 ## Find what you captured
 
-The **Today** tab shows the day's notes. You can also add and search notes from the terminal.
+The **Notes** tab shows one day's notes. With the field empty, ← and → step to the day before or after that has notes. You can also add and search notes from the terminal.
 
 ```sh
 ./target/release/sigil add "Review the search index changes"

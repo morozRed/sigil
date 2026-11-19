@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use jiff::{SignedDuration, Timestamp, Zoned};
+use jiff::{Timestamp, Zoned};
 use sigil_core::{Config, Note, NoteId, NoteKind, Paths, Source, Store, Tag};
 use tempfile::TempDir;
 
 use crate::search::day_start;
-use crate::{Hit, Index, Query};
+use crate::{Hit, Index, Query, Toward};
 
 fn home() -> (TempDir, Paths) {
     let dir = tempfile::tempdir().unwrap();
@@ -181,44 +181,73 @@ fn a_day_without_midnight_starts_at_one() {
     assert_eq!(paths_of(index.since(day_start(&now)).unwrap()), [first]);
 }
 
-const TODAY_ZONE: &str = "Pacific/Kiritimati";
+fn kiritimati(at: &str) -> Zoned {
+    format!("{at}[Pacific/Kiritimati]").parse().unwrap()
+}
 
-/// Kiritimati is 14 hours ahead of UTC, so its day never starts at UTC midnight. The test
-/// reruns itself in a child process with `TZ` set, so it changes no other test's zone.
+/// Kiritimati is 14 hours ahead of UTC, so its day never starts at UTC midnight: a note just
+/// after its midnight was written on the UTC day before.
 #[test]
-fn today_reads_the_system_zone() {
-    if std::env::var_os("SIGIL_TODAY_CHILD").is_none() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "search::tests::today_reads_the_system_zone"])
-            .env("TZ", TODAY_ZONE)
-            .env("SIGIL_TODAY_CHILD", "1")
-            .output()
-            .unwrap();
-        let out = String::from_utf8_lossy(&child.stdout);
-        assert!(child.status.success(), "{out}");
-        assert!(out.contains("1 passed"), "{out}");
-        return;
-    }
+fn a_day_lists_the_notes_of_that_day_in_its_zone() {
     let (_dir, paths) = home();
-    let now = Timestamp::now();
-    let local = day_start(&now.in_tz(TODAY_ZONE).unwrap());
-    let utc = day_start(&now.in_tz("UTC").unwrap());
-    let between = local + utc.duration_since(local) / 2;
-    let fresh = add(&paths, "written just now");
-    let edge = created_at(&paths, "between the two midnights", &between.to_string());
+    created_at(&paths, "late on the sixteenth", "2026-11-16T23:30:00+14:00");
+    let early = created_at(&paths, "just after midnight", "2026-11-17T00:10:00+14:00");
+    let late = created_at(&paths, "last thing that day", "2026-11-17T23:50:00+14:00");
     created_at(
         &paths,
-        "written two days ago",
-        &(now - SignedDuration::from_hours(50)).to_string(),
+        "early on the eighteenth",
+        "2026-11-18T00:05:00+14:00",
     );
     let index = index(&paths);
 
-    let expected = if local < utc {
-        vec![fresh, edge]
-    } else {
-        vec![fresh]
+    let day = kiritimati("2026-11-17T12:00:00+14:00");
+    assert_eq!(paths_of(index.day(&day, &[]).unwrap()), [late, early]);
+    let empty = kiritimati("2026-11-20T12:00:00+14:00");
+    assert!(index.day(&empty, &[]).unwrap().is_empty());
+}
+
+#[test]
+fn day_beside_skips_days_without_notes_of_the_kinds_asked_for() {
+    let (_dir, paths) = home();
+    created_at(&paths, "first day", "2026-11-10T09:00:00+14:00");
+    let mut session = Note::new("an agent session", Source::Cli);
+    session.kind = NoteKind::AgentSession;
+    session.created = "2026-11-14T09:00:00+14:00".parse().unwrap();
+    commit(&paths, &session);
+    created_at(&paths, "middle day", "2026-11-17T23:50:00+14:00");
+    created_at(&paths, "last day", "2026-11-19T00:05:00+14:00");
+    let index = index(&paths);
+    let beside = |at: &str, toward, kinds: &[NoteKind]| {
+        index
+            .day_beside(&kiritimati(at), toward, kinds)
+            .unwrap()
+            .map(|day| {
+                (
+                    day.date().to_string(),
+                    day.time_zone().iana_name().map(str::to_owned),
+                )
+            })
     };
-    assert_eq!(paths_of(index.today().unwrap()), expected);
+    let on = |date: &str| Some((date.to_owned(), Some("Pacific/Kiritimati".to_owned())));
+    let captured = [NoteKind::Scrap];
+
+    let from = "2026-11-17T08:00:00+14:00";
+    assert_eq!(beside(from, Toward::Earlier, &captured), on("2026-11-10"));
+    assert_eq!(beside(from, Toward::Earlier, &[]), on("2026-11-14"));
+    assert_eq!(beside(from, Toward::Later, &captured), on("2026-11-19"));
+    let empty_day = "2026-11-12T08:00:00+14:00";
+    assert_eq!(
+        beside(empty_day, Toward::Later, &captured),
+        on("2026-11-17")
+    );
+    assert_eq!(
+        beside("2026-11-10T20:00:00+14:00", Toward::Earlier, &captured),
+        None
+    );
+    assert_eq!(
+        beside("2026-11-19T20:00:00+14:00", Toward::Later, &captured),
+        None
+    );
 }
 
 #[test]

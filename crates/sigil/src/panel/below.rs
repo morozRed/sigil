@@ -6,7 +6,7 @@ use sigil::ui::keycap;
 use crate::summary::Tone;
 
 use super::tabs::settings::Row;
-use super::tabs::{Tab, View, agents_view, hooks, settings_view, today};
+use super::tabs::{Tab, View, agents_view, hooks, notes, settings_view};
 use super::{Host, glare};
 use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, TABS_ROW};
 
@@ -52,6 +52,8 @@ enum Foot {
     Plain,
     /// Enter opens the picked row.
     Opens,
+    /// The Notes list: Enter opens the picked note, and ← → switch the day.
+    Notes,
     /// The Settings tab: Enter changes a row and ⌘⌫ removes it.
     Settings,
     /// The Hooks list: Space, ⌘R, → and ⌘E act on the picked hook.
@@ -69,6 +71,7 @@ impl Foot {
                 Some(item) if item.hook.is_some() => Foot::Hooks,
                 _ => Foot::Acts,
             },
+            Tab::Today if state.effective_view() == View::List => Foot::Notes,
             _ if state.effective_view() == View::List => Foot::Opens,
             _ => Foot::Plain,
         }
@@ -210,7 +213,7 @@ fn view_control(selected: View) -> El {
 fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Option<f32>) -> El {
     let shown = match (state.effective_view(), state.tab) {
         (_, Tab::Settings) => settings_view::body(state, settings, highlight),
-        (View::List, Tab::Today) => today::body(state),
+        (View::List, Tab::Today) => notes::body(state),
         (View::List, Tab::Agents) => agents_view::body(state),
         (View::List, Tab::Hooks) => hooks::body(state),
         (View::Summary, tab) => summary_body(state, tab, glare),
@@ -349,6 +352,10 @@ fn footer(foot: Foot) -> El {
     let mut keys: Vec<El> = Vec::new();
     match foot {
         Foot::Opens => keys.push(act("↵", "open", bare(Key::Enter))),
+        Foot::Notes => {
+            keys.push(act("↵", "open", bare(Key::Enter)));
+            keys.push(key("← →", "day").px(4.0));
+        }
         Foot::Acts => keys.push(act("↵", "start", bare(Key::Enter))),
         Foot::Hooks => {
             keys.push(act("␣", "on/off", bare(Key::Text(" ".into()))));

@@ -189,7 +189,7 @@ fn read_owned(
     )
 }
 
-/// The first line of the note, the one the index and the Today tab show as its title.
+/// The first line of the note, the one the index and search show as its title.
 fn header(live: &LiveSession, title: Option<&str>) -> String {
     let branch = live
         .branch

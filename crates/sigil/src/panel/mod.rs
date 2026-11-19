@@ -180,7 +180,7 @@ impl Host {
             Written::CommitFailed { error, .. } => {
                 eprintln!("sigil panel: note not saved: {error}")
             }
-            Written::Committed { .. } => self.panel.tabs.today.request(),
+            Written::Committed { .. } => self.panel.tabs.notes.request(),
         }
         let effect = self.panel.on_written(written);
         self.run(effect, tx);
