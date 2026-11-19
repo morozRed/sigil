@@ -40,7 +40,7 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
         &paths,
         NoteKind::Scrap,
         "2026-11-13T08:15:00Z",
-        "Move omas.cloud to Corretto.",
+        "Move the blog to Corretto.",
     );
     commit(
         &paths,
@@ -52,7 +52,7 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
         &paths,
         NoteKind::Scrap,
         "2026-11-12T17:00:00Z",
-        "Promised Michael the extension.",
+        "Promised Priya the extension.",
     );
     commit(
         &paths,
@@ -69,15 +69,15 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
     let prompt = prompt(&paths, &now);
 
     let today = prompt.find("# Today").unwrap();
-    let before = prompt.find("# The 7 days before").unwrap();
+    let before = prompt.find("# Last notes before today").unwrap();
     let capture = prompt
-        .find("- 08:15 captured: Move omas.cloud to Corretto.")
+        .find("- 08:15 captured: Move the blog to Corretto.")
         .unwrap();
     let session = prompt
         .find("- 08:40 agent session: Java 17 RCE · claude-code in metrics (main). Last said: The amd64 build **passed** with the fix. **Next:** commit to main.")
         .unwrap();
     let yesterday = prompt
-        .find("- Thu 12 Nov 17:00 captured: Promised Michael the extension.")
+        .find("- Thu 12 Nov 17:00 captured: Promised Priya the extension.")
         .unwrap();
     assert!(
         today < capture && capture < session && session < before && before < yesterday,
@@ -108,21 +108,136 @@ fn a_session_from_earlier_days_shows_only_its_headline() {
 }
 
 #[test]
-fn a_week_without_today_is_empty_and_changes_move_the_digest() {
+fn an_empty_week_is_empty_and_a_note_yesterday_moves_the_digest() {
     let (_home, paths, now) = home();
+    let quiet = context(&paths, &now, "fake", "p").unwrap();
+    assert!(quiet.is_empty(), "nothing to sum up");
     commit(
         &paths,
         NoteKind::Scrap,
         "2026-11-12T17:00:00Z",
         "Yesterday only.",
     );
-    let quiet = context(&paths, &now, "fake", "p").unwrap();
-    assert!(
-        quiet.is_empty(),
-        "nothing today, so no summary is asked for"
-    );
-    commit(&paths, NoteKind::Scrap, "2026-11-13T08:00:00Z", "Today.");
     let busy = context(&paths, &now, "fake", "p").unwrap();
-    assert!(!busy.is_empty());
+    assert!(
+        !busy.is_empty(),
+        "yesterday's last notes are worth a summary"
+    );
     assert_ne!(quiet.digest, busy.digest);
+}
+
+#[test]
+fn a_long_capture_reaches_the_agent_whole_in_every_section() {
+    let (_home, paths, now) = home();
+    let long = format!(
+        "Plan: water the plants, {}fix the gate, and last, read the long report.",
+        "sort the shelf of old maps, ".repeat(7)
+    );
+    assert!(long.len() > 200, "{}", long.len());
+    for created in [
+        "2026-11-13T08:00:00Z",
+        "2026-11-12T21:40:00Z",
+        "2026-11-09T10:00:00Z",
+    ] {
+        commit(&paths, NoteKind::Scrap, created, &long);
+    }
+    let prompt = prompt(&paths, &now);
+    assert_eq!(prompt.matches(long.as_str()).count(), 3, "{prompt}");
+}
+
+#[test]
+fn the_last_day_with_captures_is_its_own_section_before_the_background() {
+    let (_home, paths, now) = home();
+    commit(
+        &paths,
+        NoteKind::Scrap,
+        "2026-11-10T09:00:00Z",
+        "An older capture.",
+    );
+    commit(
+        &paths,
+        NoteKind::Scrap,
+        "2026-11-11T09:00:00Z",
+        "Shipped the relay.",
+    );
+    commit(
+        &paths,
+        NoteKind::Scrap,
+        "2026-11-11T22:27:00Z",
+        "For tomorrow: call the bank.",
+    );
+    commit(
+        &paths,
+        NoteKind::AgentSession,
+        "2026-11-12T12:00:00Z",
+        SESSION,
+    );
+    let prompt = prompt(&paths, &now);
+    let (_, last) = prompt.split_once("# Last notes before today").unwrap();
+    let (last, background) = last.split_once("# Earlier").unwrap();
+    assert!(
+        last.contains("- Wed 11 Nov 09:00 captured: Shipped the relay.\n"),
+        "{prompt}"
+    );
+    assert!(
+        last.contains("- Wed 11 Nov 22:27 captured: For tomorrow: call the bank.\n"),
+        "{prompt}"
+    );
+    assert!(background.contains("An older capture."), "{prompt}");
+    assert!(
+        background.contains("Java 17 RCE"),
+        "a session note stays background: {prompt}"
+    );
+}
+
+#[test]
+fn a_note_made_after_now_is_left_out() {
+    let (_home, paths, now) = home();
+    commit(
+        &paths,
+        NoteKind::Scrap,
+        "2026-11-13T08:59:00Z",
+        "Before now.",
+    );
+    commit(
+        &paths,
+        NoteKind::Scrap,
+        "2026-11-13T09:01:00Z",
+        "After now.",
+    );
+    let prompt = prompt(&paths, &now);
+    assert!(prompt.contains("Before now."), "{prompt}");
+    assert!(!prompt.contains("After now."), "{prompt}");
+}
+
+#[test]
+fn the_oldest_background_is_left_out_whole_when_the_budget_runs_out() {
+    let (_home, paths, now) = home();
+    commit(&paths, NoteKind::Scrap, "2026-11-13T08:00:00Z", "Today.");
+    let filler = "word ".repeat(1_000);
+    for day in 6..=12 {
+        for hour in 10..=12 {
+            let created = format!("2026-11-{day:02}T{hour}:00:00Z");
+            commit(
+                &paths,
+                NoteKind::Scrap,
+                &created,
+                &format!("{day}-{hour} {filler}"),
+            );
+        }
+    }
+    let prompt = prompt(&paths, &now);
+    assert!(prompt.len() <= MAX_CONTEXT + 1_000, "{}", prompt.len());
+    assert!(prompt.contains("- 08:00 captured: Today.\n"));
+    assert!(
+        prompt.contains("12-12 "),
+        "the newest earlier capture stays"
+    );
+    assert!(!prompt.contains("6-10 "), "the oldest one goes");
+    for line in prompt.lines().filter(|line| line.contains(" captured: ")) {
+        assert!(
+            line.ends_with("Today.") || line.ends_with("word"),
+            "cut: {line}"
+        );
+    }
 }

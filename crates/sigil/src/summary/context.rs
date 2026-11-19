@@ -1,12 +1,14 @@
-//! What the Today summary's agent reads: today in full, and the week before it as background, so
-//! the agent can tie a capture to the coding session doing that work and to what came before.
+//! What the Today summary's agent reads: today in full, the user's last captures before today,
+//! and the week before as background, so the agent can tie a capture to the coding session doing
+//! that work and to what came before.
 //!
 //! Today holds each capture with its time, and each agent session note touched today as its
-//! headline (title, tool, project, branch) and the start of the agent's last message. The
-//! background holds one short line for each capture and session note of the last seven days.
-//! The live session states close the bundle.
+//! headline (title, tool, project, branch) and the start of the agent's last message. The last
+//! notes are every capture from the most recent earlier day with one, kept apart from the
+//! background so a plan written last night reads as today's plan. The background holds each
+//! other capture and session headline of the last seven days. Captures are never cut: when the
+//! whole exceeds the budget, the oldest records of a section are left out.
 
-use sigil_agents::LiveStore;
 use sigil_core::{NoteKind, Paths, frontmatter};
 use sigil_hooks::overview::Zoned;
 use sigil_index::{Hit, Index};
@@ -15,14 +17,12 @@ use super::today::read;
 
 /// Days before today that the background covers.
 pub const BACKGROUND_DAYS: i64 = 7;
-const MAX_TODAY: usize = 32_000;
-const MAX_BACKGROUND: usize = 12_000;
-const MAX_STATES: usize = 4_000;
+/// A busy week of captures and session notes comes to about 8 KB, so this holds a week
+/// several times busier.
+const MAX_CONTEXT: usize = 64_000;
 const MAX_NOTE: usize = 6_000;
 /// How much of an agent's last message today's section keeps.
 const MAX_EXCERPT: usize = 600;
-/// How long one background line may be.
-const MAX_BACKGROUND_LINE: usize = 200;
 
 const LAST_MESSAGE: &str = "<!-- sigil:last-message -->";
 const LAST_MESSAGE_END: &str = "<!-- /sigil:last-message -->";
@@ -30,72 +30,65 @@ const LAST_MESSAGE_END: &str = "<!-- /sigil:last-message -->";
 pub struct Context {
     pub digest: String,
     today: Vec<Hit>,
+    last: Vec<Hit>,
     background: Vec<Hit>,
-    states: String,
     now: Zoned,
 }
 
 impl Context {
     pub fn is_empty(&self) -> bool {
-        self.today.is_empty() && self.states.is_empty()
+        self.today.is_empty() && self.last.is_empty()
     }
 
     pub fn prompt(&self, template: &str) -> String {
-        let mut today = String::new();
-        for hit in &self.today {
-            if let Some(record) = self.record(hit, true) {
-                push_record(&mut today, &record, MAX_TODAY);
+        let mut left = MAX_CONTEXT;
+        let mut section = |hits: &[Hit], today: bool| {
+            let mut kept = Vec::new();
+            for hit in hits.iter().rev() {
+                let Some(record) = self.record(hit, today) else {
+                    continue;
+                };
+                let Some(rest) = left.checked_sub(record.len() + 3) else {
+                    break;
+                };
+                left = rest;
+                kept.push(format!("- {record}\n"));
             }
-        }
-        // Newest first while the budget lasts, then put back in order.
-        let mut kept = Vec::new();
-        let mut used = 0;
-        for hit in self.background.iter().rev() {
-            let Some(record) = self.record(hit, false) else {
-                continue;
-            };
-            used += record.len() + 3;
-            if used > MAX_BACKGROUND {
-                break;
-            }
-            kept.push(record);
-        }
-        let mut background = String::new();
-        for record in kept.iter().rev() {
-            push_record(&mut background, record, usize::MAX);
-        }
+            kept.into_iter().rev().collect::<String>()
+        };
+        let today = section(&self.today, true);
+        let last = section(&self.last, false);
+        let background = section(&self.background, false);
         format!(
-            "{template}\n\n# Today, oldest first\n{today}\n# The {BACKGROUND_DAYS} days before, oldest first\n{background}\n# Coding agents now\n{}",
-            self.states
+            "{template}\n\n# Today, oldest first\n{today}\n# Last notes before today, oldest first\n{last}\n# Earlier in the {BACKGROUND_DAYS} days before, oldest first\n{background}"
         )
     }
 
-    /// One note as the agent reads it, or `None` for a note that cannot be read.
-    fn record(&self, hit: &Hit, full: bool) -> Option<String> {
+    /// One note as the agent reads it, or `None` for a note that cannot be read. With `today`,
+    /// the time has no day and a session note keeps the start of the agent's last message.
+    fn record(&self, hit: &Hit, today: bool) -> Option<String> {
         let text = read(&hit.path, MAX_NOTE).ok()?;
         let parsed = frontmatter::parse(&hit.path, &text).ok();
         let body = parsed.as_ref().map_or(text.as_str(), |note| note.body());
-        let zone = self.now.time_zone().clone();
-        let (at, what) = match hit.kind {
-            NoteKind::AgentSession => (hit.modified, session(body, full)),
-            _ => (hit.created, one_line(body)),
+        let (what, label) = match hit.kind {
+            NoteKind::AgentSession => (session(body, today), "agent session"),
+            _ => (one_line(body), "captured"),
         };
-        let local = at.to_zoned(zone);
-        let when = if full {
+        let local = at(hit).to_zoned(self.now.time_zone().clone());
+        let when = if today {
             format!("{:02}:{:02}", local.hour(), local.minute())
         } else {
             local.strftime("%a %-d %b %H:%M").to_string()
         };
-        let label = match hit.kind {
-            NoteKind::AgentSession => "agent session",
-            _ => "captured",
-        };
-        let record = format!("{when} {label}: {what}");
-        Some(if full {
-            record
-        } else {
-            cut(&record, MAX_BACKGROUND_LINE)
-        })
+        Some(format!("{when} {label}: {what}").trim().to_owned())
+    }
+}
+
+/// When a note counts: a capture when it was made, a session note when it last changed.
+fn at(hit: &Hit) -> jiff::Timestamp {
+    match hit.kind {
+        NoteKind::AgentSession => hit.modified,
+        _ => hit.created,
     }
 }
 
@@ -141,10 +134,11 @@ fn cut(text: &str, limit: usize) -> String {
     format!("{}…", &text[..text.floor_char_boundary(limit)])
 }
 
+/// The records as of `now`: a note made after it is left out, so an earlier `now` replays the
+/// Summary as it stood then.
 pub fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<Context, String> {
     let fail = |error: jiff::Error| error.to_string();
     let today_start = now.start_of_day().map_err(fail)?;
-    let end = now.end_of_day().map_err(fail)?.timestamp();
     let week_start = today_start
         .checked_sub(jiff::Span::new().days(BACKGROUND_DAYS))
         .map_err(fail)?
@@ -158,54 +152,37 @@ pub fn context(paths: &Paths, now: &Zoned, agent: &str, prompt: &str) -> Result<
 
     // A session note is today's when it changed today, even if the session began earlier.
     let mut today = Vec::new();
-    let mut background = Vec::new();
+    let mut earlier = Vec::new();
     for hit in found.value.into_iter().rev() {
-        let at = match hit.kind {
-            NoteKind::Scrap => hit.created,
-            NoteKind::AgentSession => hit.modified,
-            _ => continue,
-        };
-        if at > end {
+        if !matches!(hit.kind, NoteKind::Scrap | NoteKind::AgentSession)
+            || at(&hit) > now.timestamp()
+        {
             continue;
         }
         hash_note(&mut hash, &hit);
-        if at >= today_start {
+        if at(&hit) >= today_start {
             today.push(hit);
         } else {
-            background.push(hit);
+            earlier.push(hit);
         }
     }
-    let at = |hit: &Hit| match hit.kind {
-        NoteKind::AgentSession => hit.modified,
-        _ => hit.created,
-    };
     today.sort_by_key(at);
-    background.sort_by_key(at);
-
-    let mut states = String::new();
-    let loaded = LiveStore::new(paths).load(now.timestamp())?;
-    for live in loaded
-        .sessions
+    earlier.sort_by_key(at);
+    let day = |hit: &Hit| at(hit).to_zoned(now.time_zone().clone()).date();
+    let last_day = earlier
+        .iter()
+        .rev()
+        .find(|hit| hit.kind == NoteKind::Scrap)
+        .map(day);
+    let (last, background) = earlier
         .into_iter()
-        .filter(|live| live.last_event >= today_start && live.last_event <= end)
-    {
-        let entry = format!(
-            "{} in {} is {}",
-            live.tool.as_str(),
-            live.project(),
-            live.state
-        );
-        hash_field(&mut hash, live.session.as_str().as_bytes());
-        hash_field(&mut hash, entry.as_bytes());
-        hash_field(&mut hash, &live.last_event.as_nanosecond().to_le_bytes());
-        push_record(&mut states, &entry, MAX_STATES);
-    }
+        .partition(|hit| hit.kind == NoteKind::Scrap && Some(day(hit)) == last_day);
 
     Ok(Context {
         digest: hash.finalize().to_hex().to_string(),
         today,
+        last,
         background,
-        states,
         now: now.clone(),
     })
 }
@@ -222,17 +199,6 @@ fn hash_note(hash: &mut blake3::Hasher, hit: &Hit) {
 fn hash_field(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(&bytes.len().to_le_bytes());
     hash.update(bytes);
-}
-
-fn push_record(out: &mut String, text: &str, limit: usize) {
-    let remaining = limit.saturating_sub(out.len());
-    let text = text.trim();
-    if remaining > 3 && !text.is_empty() {
-        let end = text.floor_char_boundary(text.len().min(remaining - 3));
-        out.push_str("- ");
-        out.push_str(&text[..end]);
-        out.push('\n');
-    }
 }
 
 #[cfg(test)]

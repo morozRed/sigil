@@ -4,6 +4,7 @@ use sigil_core::{Note, Source, Store};
 use sigil_index::Index;
 
 use super::*;
+use crate::summary::Tone;
 
 fn refresh(
     paths: &Paths,
@@ -227,20 +228,108 @@ fn a_failed_summary_run_is_flagged_so_the_panel_can_say_why_it_is_empty() {
 }
 
 #[test]
-fn a_long_reply_is_cut_to_three_lines_that_keep_the_waiting_one() {
+fn a_long_reply_is_cut_to_its_first_lines_each_at_a_word() {
     let long = format!(
         "In sigil, the **glare** landed {}",
         "and then more words ".repeat(12)
     );
-    let reply =
-        format!("{long}\nSecond line.\nThird line.\nclaude-code needs one answer from you.");
-    let lines = parse_lines(reply).unwrap();
-    assert_eq!(lines.len(), 3);
+    let rest: String = (2..=10).map(|n| format!("Line {n}.\n")).collect();
+    let lines = parse_lines(format!("{long}\n{rest}")).unwrap();
+    assert_eq!(lines.len(), MAX_LINES);
     assert!(lines[0].starts_with("In sigil, the **glare** landed"));
     assert!(lines[0].ends_with('…') && lines[0].chars().count() <= MAX_LINE);
     assert!(!lines[0].ends_with(" …"));
-    assert_eq!(lines[1], "Second line.");
-    assert_eq!(lines[2], "claude-code needs one answer from you.");
+    assert_eq!(lines[MAX_LINES - 1], format!("Line {MAX_LINES}."));
+}
+
+fn waiting_agent(paths: &Paths, tool: &str, project: &str, at: &str) {
+    let live: sigil_agents::LiveSession = serde_json::from_value(serde_json::json!({
+        "tool": tool,
+        "session": "fake-session",
+        "cwd": format!("/work/{project}"),
+        "state": "waiting_on_you",
+        "since": at,
+        "started": at,
+        "last_event": at,
+        "note": sigil_core::NoteId::generate().to_string(),
+    }))
+    .unwrap();
+    sigil_agents::LiveStore::new(paths).put(&live).unwrap();
+}
+
+#[test]
+fn waiting_agents_come_from_the_live_state_and_never_from_the_reply() {
+    let (_home, paths, config, now) = setup();
+    note(&paths, &now, "Reviewed the relay patch.");
+    waiting_agent(&paths, "claude-code", "relay", "2026-11-13T08:50:00Z");
+    let lines = RefCell::new(Vec::new());
+    let publish = |next| {
+        lines.replace(next);
+    };
+    refresh(&paths, &config, &now, &publish, |prompt, _| {
+        assert!(!prompt.to_lowercase().contains("codex"), "{prompt}");
+        Ok("You reviewed the **relay patch**.".into())
+    })
+    .unwrap();
+    let lines = lines.into_inner();
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "You reviewed the relay patch.",
+            "claude-code in relay is waiting on you."
+        ]
+    );
+    assert_eq!(
+        lines[1].spans,
+        [(0..20, Tone::Highlight), (20..39, Tone::Waiting)]
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("codex")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_replay_reads_only_the_notes_made_by_then_and_leaves_the_cache_alone() {
+    let (_home, paths, config, _) = setup();
+    let then: Zoned = "2026-11-13T09:00:00+00:00[UTC]".parse().unwrap();
+    let later: Zoned = "2026-11-13T11:00:00+00:00[UTC]".parse().unwrap();
+    note(&paths, &then, "Made by then.");
+    note(&paths, &later, "Made later.");
+    waiting_agent(&paths, "claude-code", "relay", "2026-11-13T10:00:00Z");
+
+    let prompt = replay(&paths, &Config::default(), &then, true, |_, _| {
+        panic!("context only")
+    })
+    .unwrap();
+    assert!(prompt.contains("Made by then."), "{prompt}");
+    assert!(!prompt.contains("Made later."), "{prompt}");
+
+    let printed = replay(&paths, &config, &then, false, |agent, prompt| {
+        assert_eq!(agent.as_str(), "fake");
+        assert!(!prompt.contains("Made later."));
+        Ok("You made **one** note.\nNothing else.".into())
+    })
+    .unwrap();
+    assert_eq!(
+        printed, "You made **one** note.\nNothing else.\n",
+        "an agent waiting since after then is not shown"
+    );
+    let printed = replay(&paths, &config, &later, false, |_, _| {
+        Ok("Two notes.".into())
+    })
+    .unwrap();
+    assert_eq!(
+        printed,
+        "Two notes.\nclaude-code in relay is waiting on you.\n"
+    );
+    assert!(!paths.state.join("summary").exists(), "nothing is cached");
+
+    let unset = replay(&paths, &Config::default(), &then, false, |_, _| {
+        panic!("no agent is set")
+    });
+    assert!(unset.unwrap_err().contains("summary.agent"));
 }
 
 #[test]
@@ -253,7 +342,7 @@ fn a_cut_through_bold_drops_the_unpaired_markers() {
 
 #[test]
 fn a_sentence_a_little_over_the_asked_length_is_kept_whole() {
-    let line = "Still open: you need to send the extension to Michael at Siemens, and you planned \
+    let line = "Still open: you need to send the extension to Priya at Northwind, and you planned \
                 to watch the release of the new reporting improvements.";
     assert!(line.chars().count() > 120);
     assert_eq!(parse_lines(line.to_owned()).unwrap(), [line]);
@@ -298,7 +387,7 @@ fn backticks_in_a_reply_are_dropped() {
 #[test]
 fn a_cache_from_an_older_format_is_asked_for_again_inside_the_interval() {
     let (_home, paths, config, now) = setup();
-    note(&paths, &now, "Send the extension to Michael.");
+    note(&paths, &now, "Send the extension to Priya.");
     let path = paths
         .state
         .join("summary")
@@ -315,7 +404,7 @@ fn a_cache_from_an_older_format_is_asked_for_again_inside_the_interval() {
     let asked = RefCell::new(false);
     refresh(&paths, &config, &now, &publish, |_, _| {
         *asked.borrow_mut() = true;
-        Ok("Send the extension to Michael.".into())
+        Ok("Send the extension to Priya.".into())
     })
     .unwrap();
     assert!(

@@ -44,7 +44,7 @@ commands! {
     Show in show,
     Hooks in hooks,
     Config in config,
-    Ask in ask, Agents in agents,
+    Ask in ask, Agents in agents, Summary in summary,
     Search in search,
     Index in index,
     Ingest in ingest, Sessions in sessions,
