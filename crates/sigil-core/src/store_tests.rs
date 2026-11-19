@@ -593,3 +593,67 @@ fn commit_loop_child() {
             .expect("commit");
     }
 }
+
+#[test]
+fn an_edit_replaces_the_body_and_keeps_the_frontmatter_as_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let path = store.paths().notes.join("kept.md");
+    let head = "schema: 1\nid: 01JC8K0000000000000000TEST\ncreated: 2026-11-17T09:30:00+01:00\nkind: scrap\nsource: cli\n# the user's own comment\nmood: calm\n";
+    std::fs::write(&path, format!("---\n{head}---\nfirst take\n")).expect("note");
+    let at = |s: &str| s.parse::<Timestamp>().expect("timestamp");
+
+    store
+        .edit_body(
+            &path,
+            "second take\nwith a new line",
+            at("2026-11-18T10:00:00Z"),
+        )
+        .expect("edit");
+    let text = std::fs::read_to_string(&path).expect("read");
+    assert_eq!(
+        text,
+        format!("---\n{head}edited: 2026-11-18T10:00:00Z\n---\nsecond take\nwith a new line\n")
+    );
+    let Parsed::Note(note) = store.read(&path).expect("reads").1 else {
+        panic!("still a note")
+    };
+    assert_eq!(note.created, at("2026-11-17T08:30:00Z"));
+
+    store
+        .edit_body(&path, "third take\n", at("2026-11-19T11:00:00Z"))
+        .expect("edit again");
+    let text = std::fs::read_to_string(&path).expect("read");
+    assert_eq!(
+        text,
+        format!("---\n{head}edited: 2026-11-19T11:00:00Z\n---\nthird take\n"),
+        "a second edit moves `edited`, never adds another"
+    );
+}
+
+#[test]
+fn an_edit_leaves_an_agent_session_and_a_file_this_sigil_does_not_fully_read_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_in(dir.path());
+    let now = Timestamp::now();
+    for (name, text) in [
+        ("bare.md", "just markdown\n"),
+        (
+            "session.md",
+            "---\nschema: 1\nid: 01JC8K0000000000000000TEST\ncreated: 2026-11-17T09:30:00+01:00\nkind: agent_session\nsource: cli\n---\nthe agent's turns\n",
+        ),
+        (
+            "newer.md",
+            "---\nschema: 99\nid: 01JC8K0000000000000000TEST\n---\nfrom the future\n",
+        ),
+    ] {
+        let path = store.paths().notes.join(name);
+        std::fs::write(&path, text).expect("file");
+        assert!(store.edit_body(&path, "replaced", now).is_err(), "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            text,
+            "{name}"
+        );
+    }
+}

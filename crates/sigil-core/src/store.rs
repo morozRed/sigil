@@ -1,13 +1,16 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+
 use crate::error::{Error, Result};
 use crate::frontmatter::{self, Parsed};
-use crate::note::{Draft, Note, NoteId};
+use crate::note::{Draft, Note, NoteId, NoteKind};
 use crate::paths::{PENDING, Paths, hidden_component};
 use crate::writer::{
     Mode, create_dir_durable, create_dirs_synced, remove_file, sync_dir, write_atomic,
 };
+use crate::yaml_edit;
 
 /// A draft commit that has not ended: the draft as Enter sent it and the note id it chose.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,6 +150,32 @@ impl Store {
         let text = std::fs::read_to_string(path).map_err(Error::io(path))?;
         let parsed = frontmatter::parse(path, &text)?;
         Ok((text, parsed))
+    }
+
+    /// Replaces the body of the note at `path` and sets `edited` in its frontmatter. Every
+    /// other line of the frontmatter stays as written, `created` included, so the note keeps
+    /// its place in the day it was captured. Only a note this Sigil reads in full is rewritten,
+    /// and never an agent session note, whose body `sigil ingest` owns.
+    pub fn edit_body(&self, path: &Path, body: &str, edited: Timestamp) -> Result<()> {
+        let refuse = |reason: String| Error::Note {
+            path: path.to_owned(),
+            reason,
+        };
+        let (text, parsed) = self.read(path)?;
+        if let Some(warning) = parsed.warning(path) {
+            return Err(refuse(warning));
+        }
+        if matches!(&parsed, Parsed::Note(note) if note.kind == NoteKind::AgentSession) {
+            return Err(refuse("is an agent session note".into()));
+        }
+        let (head, _) = frontmatter::split(&text)
+            .map_err(refuse)?
+            .ok_or_else(|| refuse("has no frontmatter".into()))?;
+        let head = yaml_edit::set_scalar(head, &["edited"], &edited.to_string()).map_err(refuse)?;
+        let newline = if body.ends_with('\n') { "" } else { "\n" };
+        let edited = format!("---\n{head}---\n{body}{newline}");
+        frontmatter::parse(path, &edited)?;
+        write_atomic(path, edited.as_bytes(), Mode::Replace)
     }
 
     /// Drops a late autosave: one of a draft that ended, or whose commit is pending, at its

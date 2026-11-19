@@ -10,7 +10,7 @@ use jiff::civil::Date;
 use rune::{Color, El, GrowthSpec, Latest, ScrollSpec, TextStyle, col, row, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_3, SEG};
 use sigil_core::{NoteKind, Paths};
-use sigil_index::{Hit, Index, Toward};
+use sigil_index::{Hit, Index, Query, Toward};
 
 use super::TabsState;
 use crate::panel::Host;
@@ -68,6 +68,8 @@ pub struct Day {
     /// "Today", "Yesterday", or the date, as "Mon 17 Nov".
     pub header: String,
     pub rows: Vec<Row>,
+    /// The newest note the list could show on any day, which ⌘E edits after a restart.
+    pub newest: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -78,6 +80,8 @@ pub struct Notes {
     /// Counts the lists that landed, so the virtual list rebuilds rows whose keys did not change.
     pub generation: u64,
     pub header: String,
+    /// The newest note the list could show on any day, as the last answer found it.
+    pub newest: Option<PathBuf>,
     /// The day the rows are from, or `None` for today.
     shown: Option<Zoned>,
     /// Whether the rows are today's, so → has nowhere to go.
@@ -154,6 +158,7 @@ impl Notes {
         self.steps = 0;
         self.header = day.header;
         self.rows = day.rows;
+        self.newest = day.newest;
         self.loaded = true;
         self.generation += 1;
     }
@@ -179,7 +184,13 @@ fn list(index: &Index, from: Option<&Zoned>, steps: i32, now: &Zoned) -> sigil_i
         on = now.clone();
     }
     let rows = index.day(&on, &LISTED)?.into_iter().map(Row::new).collect();
+    let newest = index.search(&Query {
+        kinds: LISTED.to_vec(),
+        limit: 1,
+        ..Query::default()
+    })?;
     Ok(Day {
+        newest: newest.into_iter().next().map(|hit| hit.path),
         today: on.date() == now.date(),
         header: header(on.date(), now.date()),
         on,
@@ -206,7 +217,8 @@ pub fn body(state: &TabsState) -> El {
     let notes = &state.notes;
     let shown = col().child(label(&notes.header));
     match (notes.rows.len(), notes.loaded) {
-        (0, true) => shown.child(empty_line("Nothing captured today yet.")),
+        (0, true) if notes.on_today => shown.child(empty_line("Nothing captured today yet.")),
+        (0, true) => shown.child(empty_line("Nothing captured that day.")),
         (0, false) => shown,
         (count, _) => shown.child(rows(count, notes.generation)),
     }
@@ -277,6 +289,7 @@ impl Day {
         Day {
             on: Zoned::now(),
             today: true,
+            newest: rows.first().map(|row: &Row| row.path.clone()),
             header: "Today".to_owned(),
             rows,
         }

@@ -98,6 +98,8 @@ pub enum Keyed {
     RefreshTracking,
     Picked(String),
     Open(PathBuf),
+    /// Edit the picked note, or with `None` the note saved last.
+    Edit(Option<PathBuf>),
 }
 
 #[derive(Default)]
@@ -252,8 +254,14 @@ impl TabsState {
         } = event.mods;
         let list_keys =
             field_empty && !(shift || cmd || alt || ctrl) && self.effective_view() == View::List;
+        let cmd_alone = cmd && !(shift || alt || ctrl);
         match &event.key {
             Key::Command(',') if cmd => self.select(Tab::Settings),
+            // The Hooks list has its own ⌘E, which opens the hook's file.
+            Key::Command('e') if cmd_alone && self.tab != Tab::Hooks => {
+                Keyed::Edit(self.picked_note())
+            }
+            Key::Command('o') if cmd_alone => self.opened().map_or(Keyed::Ignored, Keyed::Open),
             Key::Command(c) if cmd => match Tab::ALL.into_iter().find(|t| t.digit() == *c) {
                 Some(tab) => self.select(tab),
                 None => Keyed::Ignored,
@@ -261,11 +269,23 @@ impl TabsState {
             Key::Tab if !(cmd || alt || ctrl) => self.select(self.tab.step(shift)),
             Key::Down if list_keys => self.pick(false),
             Key::Up if list_keys => self.pick(true),
+            Key::Enter if list_keys && self.tab == Tab::Today => match self.picked_note() {
+                Some(path) => Keyed::Edit(Some(path)),
+                None => Keyed::Ignored,
+            },
             Key::Enter if list_keys => self.opened().map_or(Keyed::Ignored, Keyed::Open),
             Key::Left if list_keys && self.tab == Tab::Today => self.step_day(Toward::Earlier),
             Key::Right if list_keys && self.tab == Tab::Today => self.step_day(Toward::Later),
             _ => Keyed::Ignored,
         }
+    }
+
+    /// The note picked in the Notes list. A pick on another tab is no note to edit.
+    fn picked_note(&self) -> Option<PathBuf> {
+        (self.tab == Tab::Today)
+            .then(|| self.picked_row().and_then(|at| self.path_at(at)))
+            .flatten()
+            .map(Path::to_path_buf)
     }
 
     /// Moves the Notes list a day with notes back or forward. The pick belongs to the day it

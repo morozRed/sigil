@@ -15,6 +15,7 @@ use sigil_core::AgentTool;
 use sigil_core::Setting;
 use sigil_hooks::edit::Field;
 
+use super::hook_actions::field_hint;
 use super::settings_io::ConfigEdit;
 use super::state::{Effect, Panel};
 use super::tabs::Tab;
@@ -23,7 +24,7 @@ use super::tabs::settings::{
     parse_tag_rule, short_reason, status_of, validate_chord,
 };
 use super::toast::{self, Toast};
-use sigil::ui::plate::PLACEHOLDER;
+use sigil::ui::plate::{PLACEHOLDER, PROMPTS};
 use sigil_core::SettingKind;
 
 /// What the value being edited is for.
@@ -39,6 +40,10 @@ pub enum Target {
     },
     /// The title of a hook about to be created.
     NewHook,
+    /// The body of the saved note whose file is `path`.
+    Note {
+        path: PathBuf,
+    },
 }
 
 /// What a second press confirms on the Hooks tab.
@@ -90,16 +95,6 @@ impl Mode {
                 | Mode::Confirming { saving: true, .. }
                 | Mode::Recording { saving: true, .. }
         )
-    }
-}
-
-/// What a hook field expects, where the format is not obvious.
-fn field_hint(field: Field) -> Option<&'static str> {
-    match field {
-        Field::At => Some("HH:MM"),
-        Field::Weekdays => Some("mon,wed or weekdays or daily"),
-        Field::Missed => Some("skip or 12h"),
-        _ => None,
     }
 }
 
@@ -195,10 +190,14 @@ impl Panel {
                 _ => PLACEHOLDER,
             },
             Mode::Choosing { .. } => "Pick one below with ↑ ↓ or a click",
-            // The note on the right is the question, and the field has nothing to ask for.
+            // The note on the right says what the field is for, so it asks for nothing.
             Mode::Confirming { .. } | Mode::HookConfirm { .. } => "",
+            Mode::Editing {
+                target: Target::Note { .. },
+                ..
+            } => "",
             Mode::Recording { .. } => "Press the new shortcut",
-            _ => PLACEHOLDER,
+            Mode::Capture => PROMPTS[self.prompt.unwrap_or(0)],
         }
     }
 
@@ -212,6 +211,7 @@ impl Panel {
                 Target::AddTag => "New tag rule".to_owned(),
                 Target::HookField { field, .. } => field.title().to_owned(),
                 Target::NewHook => "New hook".to_owned(),
+                Target::Note { .. } => "Note".to_owned(),
             },
             Mode::Confirming { setting, .. }
             | Mode::Choosing { setting, .. }
@@ -317,6 +317,7 @@ impl Panel {
                     Target::AddAgent => "↵ add · esc cancel",
                     Target::AddTag => "↵ add · esc cancel",
                     Target::NewHook => "↵ create · esc cancel",
+                    Target::Note { .. } => "↵ save · esc cancel",
                 }
                 .to_owned(),
             )),
@@ -412,6 +413,7 @@ impl Panel {
     fn submit_value(&mut self, target: Target) -> Vec<Effect> {
         let text = self.value.text.trim().to_owned();
         let edit = match &target {
+            Target::Note { path } => return self.submit_note(path.clone()),
             Target::HookField { path, field } => {
                 let effect = Effect::ApplyHookEdit {
                     path: path.clone(),
@@ -582,6 +584,9 @@ impl Panel {
                 Some(RowKind::Choice(at)) => self.choose(setting, *at),
                 _ => Vec::new(),
             };
+        }
+        if self.holds_note() {
+            return Vec::new();
         }
         if self.mode != Mode::Capture {
             self.cancel_edit();

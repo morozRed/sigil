@@ -614,6 +614,89 @@ fn left_and_right_step_the_notes_list_through_days_with_notes() {
     assert_eq!(shows("resummoned").0, "Today", "a summon starts on today");
 }
 
+#[test]
+fn a_note_is_edited_in_place_and_a_capture_takes_a_second_line() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/notes_edit.json");
+    let dir = scratch("panel-tree-notes-edit");
+    let created = jiff::Zoned::now()
+        .date()
+        .at(9, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::system())
+        .expect("a local time")
+        .timestamp();
+    let head = format!(
+        "schema: 1\nid: 01M78Y0QEGVXSKR6J0SGED0001\ncreated: {created}\nkind: scrap\nsource: cli\n# kept as written\nmood: calm\n"
+    );
+    let at = |mark: &str| {
+        let home = dir.join(format!("home-{mark}"));
+        let folder = home.join("notes/inbox/seeded");
+        fs::create_dir_all(&folder).expect("folder");
+        let seeded = folder.join("fixed.md");
+        fs::write(&seeded, format!("---\n{head}---\nfixed the parser\n")).expect("note");
+        let tree = live_tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
+        (tree, home, seeded)
+    };
+
+    let (editing, _, _) = at("editing");
+    assert_eq!(
+        text_of(&editing, "field").as_deref(),
+        Some("fixed the parser")
+    );
+    assert!(
+        text_of(&editing, "editing").is_some(),
+        "the chip names the note edit"
+    );
+
+    let (edited, _, seeded) = at("edited");
+    assert_eq!(text_of(&edited, "field").as_deref(), Some(""));
+    let text = fs::read_to_string(&seeded).expect("the note");
+    let (front, body) = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("---\n"))
+        .expect("frontmatter");
+    assert_eq!(body, "fixed the parser and its tests\n");
+    let edited_line = front
+        .strip_prefix(head.as_str())
+        .expect("every line before stays as written");
+    assert!(
+        edited_line.starts_with("edited: ") && edited_line.ends_with("Z\n"),
+        "{edited_line}"
+    );
+
+    let (one_line, _, _) = at("editing");
+    let (two_lines, _, _) = at("two-lines");
+    assert_eq!(
+        text_of(&two_lines, "field").as_deref(),
+        Some("line one\nline two")
+    );
+    assert!(
+        rect_of(&two_lines, "field-row")[3] > rect_of(&one_line, "field-row")[3],
+        "the second line grows the row"
+    );
+
+    let (_, home, _) = at("captured");
+    assert!(
+        notes(&home)
+            .iter()
+            .any(|note| note.ends_with("---\nline one\nline two")),
+        "{:?}",
+        notes(&home)
+    );
+
+    let (editing_last, _, _) = at("editing-last");
+    assert_eq!(
+        text_of(&editing_last, "field").as_deref(),
+        Some("line one\nline two"),
+        "⌘E edits the note saved last"
+    );
+    let (cancelled, _, _) = at("cancelled");
+    assert_eq!(text_of(&cancelled, "field").as_deref(), Some(""));
+    assert!(
+        opacity_of(&cancelled, "editing") < 0.5,
+        "the chip fades out"
+    );
+}
+
 fn opening_at(dir: &Path, mark: &str) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/opening.json");
     let out = dir.join(format!("{mark}.json"));

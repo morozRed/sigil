@@ -100,3 +100,40 @@ fn arrows_step_over_days_without_captures_and_stop_at_today() {
     );
     assert_eq!(walk(&index, first, 5).0, "Today", "never past today");
 }
+
+#[test]
+fn every_day_names_the_newest_note_command_e_can_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned(), &Config::default());
+    paths.ensure().unwrap();
+    let store = Store::new(paths.clone());
+    note(
+        &store,
+        "older",
+        NoteKind::Scrap,
+        "2026-11-16T09:00:00+01:00",
+    );
+    note(
+        &store,
+        "hook said",
+        NoteKind::HookOutput,
+        "2026-11-17T09:00:00+01:00",
+    );
+    note(
+        &store,
+        "a later session",
+        NoteKind::AgentSession,
+        "2026-11-18T09:00:00+01:00",
+    );
+    let mut index = Index::open(&paths).unwrap();
+    index.reconcile().unwrap();
+
+    let day = list(&index, None, 0, &at("2026-11-19T12:00:00+01:00")).unwrap();
+    assert!(day.rows.is_empty(), "nothing today");
+    let newest = day.newest.expect("a note to edit");
+    let body = std::fs::read_to_string(newest).unwrap();
+    assert!(
+        body.trim_end().ends_with("hook said"),
+        "the agent session is newer but not editable"
+    );
+}

@@ -206,6 +206,16 @@ impl Panel {
     }
 }
 
+/// What a hook field expects, where the format is not obvious.
+pub(super) fn field_hint(field: Field) -> Option<&'static str> {
+    match field {
+        Field::At => Some("HH:MM"),
+        Field::Weekdays => Some("mon,wed or weekdays or daily"),
+        Field::Missed => Some("skip or 12h"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 #[path = "hook_actions_tests.rs"]
 mod tests;

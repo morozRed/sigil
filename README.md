@@ -30,7 +30,7 @@ Then press the shortcut to open the panel. To install and launch **Sigil Notes.a
 
 ## Find what you captured
 
-The **Notes** tab shows one day's notes. With the field empty, ← and → step to the day before or after that has notes. You can also add and search notes from the terminal.
+The **Notes** tab shows one day's notes. With the field empty, ← and → step to the day before or after that has notes. Enter on a picked note edits it in the field, ⌘E edits the note you saved last, and ⌘O opens the file. Shift+Enter starts a new line. An edit ends only with Enter to save or Esc to cancel, so switching tabs waits and hiding the panel keeps the edit for next time. You can also add and search notes from the terminal.
 
 ```sh
 ./target/release/sigil add "Review the search index changes"

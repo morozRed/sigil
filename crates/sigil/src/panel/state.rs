@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{KeyEvent, Mods, TextEdit};
+use sigil::ui::plate::next_prompt;
 use sigil_core::writer::Commit;
 use sigil_core::{AgentTool, CaptureContext, Draft, Written};
 use sigil_hooks::edit::Field;
@@ -79,6 +80,14 @@ pub enum Effect {
     Wake(Duration),
     /// Hands a note to the default editor, which takes the keys on purpose.
     Open(PathBuf),
+    /// Reads a note's body so the field can edit it. A note the panel does not edit, such as an
+    /// agent session, is opened instead.
+    EditNote(PathBuf),
+    /// Hands a note's new body to the background writer.
+    SaveNote {
+        path: PathBuf,
+        body: String,
+    },
     Quit,
 }
 
@@ -112,6 +121,10 @@ pub struct Panel {
     pub agent_pick: Option<super::agent_pick::AgentPick>,
     /// The effort that pass ended on, held while a new agent waits for its confirmation.
     pub agent_pick_effort: Option<String>,
+    /// Which of `PROMPTS` the empty capture field asks. `None` before the first summon.
+    pub prompt: Option<usize>,
+    /// The note last committed in this process, which ⌘E edits when nothing is picked.
+    pub last_saved: Option<PathBuf>,
 }
 
 impl Panel {
@@ -136,6 +149,8 @@ impl Panel {
             problem: None,
             agent_pick: None,
             agent_pick_effort: None,
+            prompt: None,
+            last_saved: None,
         };
         panel.value.focused = true;
         hint::update(&mut panel.hint, &panel.edit.text);
@@ -172,10 +187,21 @@ impl Panel {
         self.context = context;
         self.opening = opening::start(now);
         self.toast = None;
-        self.cancel_edit();
+        if !self.editing_note() {
+            self.cancel_edit();
+        }
         self.tabs.on_summon();
         self.edit.set_caret(self.edit.text.len());
         self.edit.focused = true;
+    }
+
+    /// Each summon asks a new question. The first after launch asks the first one, and later
+    /// ones follow `next_prompt` at local `hour` with the random `roll`.
+    pub fn advance_prompt(&mut self, hour: i8, roll: u64) {
+        self.prompt = Some(match self.prompt {
+            None => 0,
+            Some(last) => next_prompt(last, hour, roll),
+        });
     }
 
     pub fn on_focus(&mut self, keys: bool) {
@@ -183,9 +209,12 @@ impl Panel {
     }
 
     /// Esc and the hotkey on a panel with keys. A pending autosave is handed over before the hide,
-    /// so the draft is durable without waiting for a timer the hidden panel may never run.
+    /// so the draft is durable without waiting for a timer the hidden panel may never run. A note
+    /// being edited stays open for the next summon, since only Esc cancels it.
     pub fn on_dismiss(&mut self) -> Vec<Effect> {
-        self.cancel_edit();
+        if !self.editing_note() {
+            self.cancel_edit();
+        }
         if !mem::replace(&mut self.shown, false) {
             return Vec::new();
         }
@@ -272,6 +301,9 @@ impl Panel {
         if let Some(effects) = self.on_mode_key(event, field_empty) {
             return Some(effects);
         }
+        if super::note_edit::leaves_note(event) && self.holds_note() {
+            return Some(Vec::new());
+        }
         // An edit's Up, Down and Enter belong to its field, whatever the value holds.
         let field_empty = field_empty && self.mode == Mode::Capture;
         let before = self.tabs.tab;
@@ -288,11 +320,15 @@ impl Panel {
             Keyed::RefreshTracking => Some(vec![Effect::RefreshTracking]),
             Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
             Keyed::Open(path) => Some(vec![Effect::Open(path)]),
+            Keyed::Edit(picked) => Some(self.note_to_edit(picked).into_iter().collect()),
         }
     }
 
     pub fn select_tab(&mut self, tab: Tab) -> Option<Effect> {
         if tab != self.tabs.tab {
+            if self.holds_note() {
+                return None;
+            }
             self.cancel_edit();
         }
         let keyed = self.tabs.select(tab);
@@ -356,6 +392,10 @@ impl Panel {
                     Commit::Draft(failed) if self.edit.text.is_empty() => failed,
                     _ => return None,
                 }
+            }
+            Written::Committed { path, .. } => {
+                self.last_saved = Some(path);
+                return None;
             }
             _ => return None,
         };

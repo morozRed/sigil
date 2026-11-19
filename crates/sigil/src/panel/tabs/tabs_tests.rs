@@ -174,7 +174,7 @@ fn enter_with_text_saves_not_opens() {
 }
 
 #[test]
-fn enter_with_empty_field_opens_pick() {
+fn enter_with_empty_field_edits_the_picked_note() {
     let mut panel = panel_with(&["first", "second", "third"]);
     assert_eq!(
         field_key(&mut panel, &plain(Key::Enter)),
@@ -192,7 +192,7 @@ fn enter_with_empty_field_opens_pick() {
     let opened = field_key(&mut panel, &plain(Key::Enter));
     assert_eq!(
         opened,
-        Some(vec![Effect::Open(PathBuf::from("/notes/second.md"))])
+        Some(vec![Effect::EditNote(PathBuf::from("/notes/second.md"))])
     );
     assert!(
         panel.on_submit(Instant::now()).is_empty(),
@@ -297,7 +297,7 @@ fn a_refresh_that_shifts_the_rows_keeps_the_pick_on_its_note() {
     assert_eq!(panel.tabs.picked_row(), Some(2), "the highlight follows b");
     assert_eq!(
         field_key(&mut panel, &plain(Key::Enter)),
-        Some(vec![Effect::Open(PathBuf::from("/notes/b.md"))])
+        Some(vec![Effect::EditNote(PathBuf::from("/notes/b.md"))])
     );
 }
 
@@ -389,7 +389,7 @@ fn first_open(panel: &mut Panel) -> Option<Vec<Effect>> {
 }
 
 #[test]
-fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
+fn one_refresh_fills_every_list_and_enter_edits_a_note_or_opens_the_file() {
     use sigil_agents::{AgentState, LiveSession, LiveStore, Timestamp};
     use sigil_core::{AgentTool, NoteId, Source};
 
@@ -471,7 +471,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
     assert_eq!(
         seen,
         [
-            (Tab::Today, Some(vec![Effect::Open(top)])),
+            (Tab::Today, Some(vec![Effect::EditNote(top)])),
             (Tab::Agents, Some(vec![Effect::Open(moved)])),
             (Tab::Hooks, Some(vec![Effect::Open(hook_file)])),
         ]
