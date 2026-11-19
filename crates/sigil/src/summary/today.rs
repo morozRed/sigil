@@ -292,7 +292,15 @@ fn refresh(
         cache.lines.clear();
         cache.generated = None;
     }
-    let waiting = super::waiting(paths, now.timestamp())?;
+    let waiting: Vec<Line> = super::waiting(paths, now.timestamp())?
+        .into_iter()
+        .map(|name| {
+            Line::new([
+                (name, super::Tone::Highlight),
+                (" is waiting on you.".to_owned(), super::Tone::Waiting),
+            ])
+        })
+        .collect();
     publish(Published::of(&cache, now, &waiting));
 
     let prompt = prompt(paths)?;
@@ -402,7 +410,7 @@ pub fn replay(
     lines.extend(
         super::waiting(paths, now.timestamp())?
             .into_iter()
-            .map(|line| line.text),
+            .map(|name| format!("{name} is waiting on you.")),
     );
     Ok(lines.iter().map(|line| format!("{line}\n")).collect())
 }

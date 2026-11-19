@@ -1,34 +1,5 @@
-use jiff::tz::TimeZone;
-
 use super::*;
-use crate::summary::reply::Seen;
-
-fn note(name: &str, at: &str) -> NoteRef {
-    NoteRef {
-        key: NoteKey::Path(format!("{name}.md").into()),
-        at: at.parse().unwrap(),
-    }
-}
-
-/// Applies `reply` as the agent's answer to a batch of `notes`, with every thread shown.
-fn reduce(state: &mut State, reply: &str, notes: &[NoteRef]) {
-    let seen = Seen {
-        threads: state.threads().iter().map(|thread| thread.id).collect(),
-        notes: notes.to_vec(),
-        zone: TimeZone::UTC,
-        day: notes
-            .iter()
-            .map(|n| n.at)
-            .max()
-            .unwrap()
-            .to_zoned(TimeZone::UTC)
-            .date(),
-    };
-    let delta = Delta::parse(reply, &seen).unwrap();
-    assert!(delta.dropped.is_empty(), "{:?}", delta.dropped);
-    let through = notes.iter().map(|n| n.at).max().unwrap();
-    state.apply(delta, through);
-}
+use crate::summary::fixtures::{note, reduce};
 
 fn t(n: u32) -> ThreadId {
     ThreadId(n)

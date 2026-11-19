@@ -2,10 +2,16 @@ use sigil_agents::{AgentState, LiveStore, Timestamp};
 use sigil_core::Paths;
 
 mod context;
+#[cfg(test)]
+#[path = "fixtures_tests.rs"]
+mod fixtures;
+mod input;
 mod reply;
+pub mod run;
 mod state;
 pub mod templates;
 pub mod today;
+pub mod view;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -61,22 +67,15 @@ impl Line {
     }
 }
 
-/// One line for each coding agent waiting on the user as of `now`, read from the live session
-/// states. The Summary's agent never writes these, so it cannot name an agent that is not there.
-pub fn waiting(paths: &Paths, now: Timestamp) -> Result<Vec<Line>, String> {
+/// Each coding agent waiting on the user as of `now`, as "tool in project", read from the live
+/// session states. The Summary's agent never writes these, so it cannot name an agent that is
+/// not there.
+pub fn waiting(paths: &Paths, now: Timestamp) -> Result<Vec<String>, String> {
     let loaded = LiveStore::new(paths).load(now)?;
     Ok(loaded
         .sessions
         .iter()
         .filter(|live| live.state == AgentState::WaitingOnYou && live.last_event <= now)
-        .map(|live| {
-            Line::new([
-                (
-                    format!("{} in {}", live.tool.as_str(), live.project()),
-                    Tone::Highlight,
-                ),
-                (" is waiting on you.".to_owned(), Tone::Waiting),
-            ])
-        })
+        .map(|live| format!("{} in {}", live.tool.as_str(), live.project()))
         .collect())
 }
