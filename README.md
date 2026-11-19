@@ -45,13 +45,13 @@ The **Agents** tab shows which Claude Code and Codex sessions are running and wh
 
 You can ask an agent about a saved note with `./target/release/sigil ask --note <id> "What should I follow up on?"`. Sigil connects through the [Agent Client Protocol](https://agentclientprotocol.com).
 
-Use `./target/release/sigil hooks run <id>` to run a YAML hook from `~/.sigil/hooks/`. See the [roadmap](docs/roadmap.md) for scheduled hooks, Morning Brief, and Summary.
+Use `./target/release/sigil hooks run <id>` to run a YAML hook from `~/.sigil/hooks/`. See the [roadmap](docs/roadmap.md) for scheduled hooks and Summary.
 
 In the **Hooks** tab, pick a hook with the arrow keys. <kbd>Space</kbd> turns it on or off, <kbd>⌘R</kbd> runs it now, <kbd>→</kbd> edits its title, time, days, agent and catch-up policy in place, and <kbd>⌘E</kbd> opens its YAML. Choose **New hook…** to start one. The same edits work from the terminal and keep your comments. `sigil hooks new "Evening wrap" --template scheduled` writes a commented, disabled hook (`manual`, `scheduled` or `agent`) and prints its path. `sigil hooks show <id>` lists its settings, and `sigil hooks set <id> at 09:15` changes one (`enabled`, `title`, `at`, `weekdays`, `agent` or `missed`). `sigil hooks enable <id>` and `disable <id>` turn a hook on or off and update its launchd schedule. Enabling a hook that asks an agent warns you that note text goes to that agent's provider.
 
 ## Settings
 
-Open the **Settings** tab with <kbd>⌘5</kbd> or <kbd>⌘,</kbd>. Pick a row with the arrow keys and press <kbd>Enter</kbd>. A toggle flips, a hotkey records the next shortcut you press, and any other value opens in the capture field, where <kbd>Enter</kbd> sets it and <kbd>Esc</kbd> cancels. Your draft is left alone. The tab also lists your agents, installs session tracking for Claude Code and Codex, and edits tag rules.
+Open the **Settings** tab with <kbd>⌘4</kbd> or <kbd>⌘,</kbd>. Pick a row with the arrow keys and press <kbd>Enter</kbd>. A toggle flips, a hotkey records the next shortcut you press, and any other value opens in the capture field, where <kbd>Enter</kbd> sets it and <kbd>Esc</kbd> cancels. Your draft is left alone. The tab also lists your agents, installs session tracking for Claude Code and Codex, and edits tag rules.
 
 The terminal does the same and keeps the comments in `~/.sigil/config.yaml`. `sigil config list` shows every setting, and `sigil config set hotkey cmd+shift+k` changes one. The panel picks up changes the next time you open it. A new `notes_dir` needs a restart (`sigil quit`, then open Sigil again).
 
@@ -61,7 +61,7 @@ The terminal does the same and keeps the comments in `~/.sigil/config.yaml`. `si
 ./target/release/sigil agents track install claude-code
 ```
 
-Naming an agent in `brief.agent` or `summary.agent` sends note text to its provider, so Settings asks for a second <kbd>Enter</kbd> and `config set` asks for `--yes`. `sigil summary --at "2026-11-19 09:00"` asks that agent for the Summary as it would have read at that time, from the notes made by then, and caches nothing. Add `--context-only` to print the prompt without sending it. `agents add` keeps API keys in the Keychain with `--secret`. `agents track install` adds the session hooks to Claude Code or Codex and leaves a `.sigil-backup` of the file it changed.
+Naming an agent in `summary.agent` sends note text to its provider, so Settings asks for a second <kbd>Enter</kbd> and `config set` asks for `--yes`. `sigil summary --at "2026-11-19 09:00"` asks that agent for the Summary as it would have read at that time, from the notes made by then, and caches nothing. Add `--context-only` to print the prompt without sending it. `agents add` keeps API keys in the Keychain with `--secret`. `agents track install` adds the session hooks to Claude Code or Codex and leaves a `.sigil-backup` of the file it changed.
 
 ## Status
 
@@ -70,7 +70,7 @@ Sigil is in beta and runs only on macOS. It started as an experiment in how fast
 Known limits:
 
 - The current Rune version can delay visible typing for about a quarter of a second after the shortcut. Keys typed immediately after the shortcut can reach the previous app. See the [performance notes](docs/roadmap.md#speed-targets).
-- Sigil keeps everything on your Mac. Note text leaves it only when you name an agent for Brief, Summary, `ask` or a hook, and then it goes to that agent's provider.
+- Sigil keeps everything on your Mac. Note text leaves it only when you name an agent for Summary, `ask` or a hook, and then it goes to that agent's provider.
 - There is no installer, auto-update or signed app bundle.
 
 Bug reports and ideas are welcome as [issues](https://github.com/morozRed/sigil/issues). Since the design still moves, please open an issue before a large pull request.

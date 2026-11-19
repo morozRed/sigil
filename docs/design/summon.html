@@ -246,16 +246,15 @@ body {
       <div class="r-tabs">
         <div class="tabs" role="tablist" id="tabs">
           <button class="tab" role="tab" data-tab="today" aria-selected="true" aria-keyshortcuts="Meta+1">Today<span class="num">⌘1</span></button>
-          <button class="tab" role="tab" data-tab="brief" aria-selected="false" aria-keyshortcuts="Meta+2">Brief<span class="num">⌘2</span></button>
-          <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+3">Agents<span class="num">⌘3</span></button>
-          <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+4">Hooks<span class="num">⌘4</span></button>
+          <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+2">Agents<span class="num">⌘2</span></button>
+          <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+3">Hooks<span class="num">⌘3</span></button>
         </div>
         <div class="tabs-end">
           <div class="seg" id="seg">
             <button data-view="summary" aria-pressed="true">Summary</button>
             <button data-view="list" aria-pressed="false">List</button>
           </div>
-          <button class="tab gear" role="tab" data-tab="settings" aria-label="Settings" aria-selected="false" aria-keyshortcuts="Meta+5 Meta+Comma"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span class="num">⌘5</span></button>
+          <button class="tab gear" role="tab" data-tab="settings" aria-label="Settings" aria-selected="false" aria-keyshortcuts="Meta+4 Meta+Comma"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span class="num">⌘4</span></button>
         </div>
       </div>
       <div class="r-body" id="body"></div>
@@ -293,11 +292,6 @@ const tabs = {
     summary: [S('', 'The router race is ') + S('hi', 'fixed.'), S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
     list: [['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
   },
-  brief: {
-    label: 'Morning brief',
-    summary: [S('', 'Yesterday you ') + S('hi', 'shipped 3 fixes.'), S('hi', 'One review ') + S('warn', 'is waiting on you.'), S('', 'First up: ') + S('hi', 'benchmark virtual_rows.')],
-    list: [['Shipped', 'auth token refresh race, focus return, draft restore'], ['Waiting', '<span class="warn">codex retry policy question</span>'], ['Next', 'benchmark virtual_rows']],
-  },
   agents: {
     label: '1 waiting on you · 1 agent running',
     // agent_card.rs words both: a headline is the session's title, else project/branch.
@@ -310,7 +304,7 @@ const tabs = {
   },
   hooks: {
     label: 'Next runs',
-    summary: [S('hi', 'Morning brief ') + S('', 'at 8:30.'), S('hi', 'End-of-day changelog ') + S('', 'at 18:00.')],
+    summary: [S('hi', 'Morning standup ') + S('', 'at 8:30.'), S('hi', 'End-of-day changelog ') + S('', 'at 18:00.')],
   },
   settings: { label: 'Settings' },
 };
@@ -318,15 +312,13 @@ const order = Object.keys(tabs);
 /* st.pick is a row id, kept across renders as the panel keeps it by row id.
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
-const st = { tab: 'today', view: 'summary', shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, noBrief: false, summaryFailed: false, saved: false };
+const st = { tab: 'today', view: 'summary', shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false };
 let draft = '';
 
 /* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
 const cfg = [
   ['hotkey', 'Summon hotkey', 'cmd+shift+space', 'chord'],
   ['notes_dir', 'Notes folder', '~/Documents/Sigil', 'path'],
-  ['brief.agent', 'Brief agent', 'claude', 'agent'],
-  ['brief.open_on_summon', 'Open on Brief', 'true', 'bool'],
   ['summary.agent', 'Summary agent', '', 'agent'],
   ['summary.refresh_minutes', 'Summary refresh', '30', 'num', 'minutes', 'min'],
   ['summary.timeout_seconds', 'Summary timeout', '90', 'num', 'seconds', 's'],
@@ -342,12 +334,12 @@ const agentRows = [
 ];
 const agentWords = a => `${a.builtIn ? a.about : a.cmd} · ${a.status}`;
 const recipient = id => { const a = agentRows.find(x => x.id === id); return a && a.provider ? `${a.label} (${a.provider})` : `${id}'s provider`; };
-const tagRows = [['router', 'router, auth'], ['perf', 'bench, virtual_rows, perf'], ['hooks', 'brief, hook']];
+const tagRows = [['router', 'router, auth'], ['perf', 'bench, virtual_rows, perf'], ['hooks', 'hook']];
 const track = { claude: 'Installed', codex: 'Not installed' };
 const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
 /* agent_pick.rs: an agent row picks the agent, then a model it offers, then that model's effort, and saves all
    three at once. The lists are what the agent itself offers (sigil_acp::discover), its own default as Default. */
-const tuning = { 'brief.agent': { model: '', effort: '' }, 'summary.agent': { model: 'haiku', effort: 'low' } };
+const tuning = { 'summary.agent': { model: 'haiku', effort: 'low' } };
 const claudeModels = [['opus', 'Opus 5.5'], ['fable', 'Fable 5.2'], ['sonnet', 'Sonnet 5.5'], ['haiku', 'Haiku 5.5'], ['claude-haiku-4-5-20251001', 'Haiku 4.5', []]];
 const claudeEfforts = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Xhigh'], ['max', 'Max']];
 const effortsOf = m => (claudeModels.find(x => x[0] === m) || [])[2] || claudeEfforts;
@@ -357,9 +349,9 @@ const agentValue = c => { const a = agentRows.find(x => x.id === c[2]); const t 
 const fmt = c => { const [, , raw, kind, , unit] = c; return kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : kind === 'agent' && tuning[c[0]] ? agentValue(c) : raw + (unit ? ' ' + unit : ''); };
 const cfgRow = key => cfg.find(c => c[0] === key);
 
-const purpose = { 'brief.agent': 'Writes the morning brief from your notes', 'summary.agent': "Sums up today's notes on the Today tab" };
-const stepPurpose = { model: { 'brief.agent': 'Which model writes the morning brief', 'summary.agent': 'Which model sums up the day' },
-  effort: { 'brief.agent': 'How hard it thinks about the brief', 'summary.agent': 'How hard it thinks about the summary' } };
+const purpose = { 'summary.agent': "Sums up today's notes on the Today tab" };
+const stepPurpose = { model: { 'summary.agent': 'Which model sums up the day' },
+  effort: { 'summary.agent': 'How hard it thinks about the summary' } };
 function settingsItems() {
   const it = [];
   if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
@@ -385,7 +377,7 @@ function settingsItems() {
   }
   it.push({ label: 'General' });
   cfg.forEach(c => it.push({ id: 'setting-' + c[0], left: c[1], right: fmt(c), cfg: c, opens: c[3] !== 'bool' }));
-  it.push({ label: 'Agents', about: 'ACP agents that write the Brief and the Summary' });
+  it.push({ label: 'Agents', about: 'ACP agents that write the Summary' });
   agentRows.forEach(a => it.push({ id: 'agent-' + a.id, left: a.label, right: a.builtIn ? agentWords(a) : `${a.cmd} · ${a.policy} · ${a.status}`, rwarn: a.failed, agent: a }));
   it.push({ id: 'add-agent', left: 'Custom agent…', opens: true });
   it.push({ label: 'Tracking', about: 'Lists Claude Code and Codex sessions on the Agents tab' });
@@ -398,10 +390,10 @@ function settingsItems() {
   return it;
 }
 
-/* Hooks: the rows the tab's actions work on (Space on/off, → fields, New hook…, Set up morning brief) */
+/* Hooks: the rows the tab's actions work on (Space on/off, → fields, New hook…) */
 const hookRows = [
-  { id: 'brief', time: '08:30', title: 'Morning brief', day: 'tomorrow', res: 'ran 41 s, today 08:30', on: true,
-    f: { Title: 'Morning brief', 'Time of day': '08:30', Days: 'weekdays', Agent: 'claude', 'If missed': '2h' } },
+  { id: 'standup', time: '08:30', title: 'Morning standup', day: 'tomorrow', res: 'ran 41 s, today 08:30', on: true,
+    f: { Title: 'Morning standup', 'Time of day': '08:30', Days: 'weekdays', Agent: 'claude', 'If missed': '2h' } },
   { id: 'changelog', time: '18:00', title: 'End-of-day changelog', day: '', res: 'ran 12 s, yesterday 18:00', on: true,
     f: { Title: 'End-of-day changelog', 'Time of day': '18:00', Days: 'daily', Agent: 'codex', 'If missed': 'skip' } },
   { id: 'review', time: '17:00', title: 'Weekly review', day: '', res: 'not run yet', on: false,
@@ -409,7 +401,7 @@ const hookRows = [
 ];
 function hooksItems() {
   const it = [];
-  hookRows.filter(h => !(st.noBrief && h.id === 'brief')).forEach(h => {
+  hookRows.forEach(h => {
     it.push({ id: 'hook-' + h.id, hook: h });
     if (st.open === h.id) {
       it.push({ id: `hook-${h.id}-Enabled`, sub: true, left: 'Enabled', right: h.on ? 'On' : 'Off', h, field: 'Enabled' });
@@ -417,7 +409,6 @@ function hooksItems() {
     }
   });
   it.push({ id: 'new-hook', left: 'New hook…', plain: true });
-  if (st.noBrief) it.push({ id: 'setup-brief', left: 'Set up morning brief', plain: true });
   return it;
 }
 const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : [];
@@ -468,8 +459,8 @@ function foot() {
   let h = '';
   if (st.tab === 'settings') h = k('↵', 'change') + k('⌘⌫', 'remove');
   else if (st.tab === 'hooks' && st.view === 'list') h = k('␣', 'on/off') + k('⌘R', 'run') + k('→', 'edit') + k('⌘E', 'open');
-  else if (st.tab !== 'brief' && st.view === 'list') h = k('↵', 'open');
-  $('#keys').innerHTML = h + k('⌘1–5', 'switch') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
+  else if (st.view === 'list') h = k('↵', 'open');
+  $('#keys').innerHTML = h + k('⌘1–4', 'switch') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
 }
 
 /* The field row's right end. A mode or a refusal takes it over from the save hint, as field_note does. */
@@ -488,7 +479,7 @@ function modeNote() {
 function infer(text) {
   const t = text.toLowerCase();
   const kind = /^(fixed|done|shipped|merged|landed)\b/.test(t) ? 'done' : /\b(tomorrow|todo|want to|need to)\b/.test(t) ? 'todo' : t.trim().endsWith('?') ? 'question' : '';
-  const tag = /router|auth/.test(t) ? '#router' : /bench|virtual_rows|perf/.test(t) ? '#perf' : /brief|hook/.test(t) ? '#hooks' : '';
+  const tag = /router|auth/.test(t) ? '#router' : /bench|virtual_rows|perf/.test(t) ? '#perf' : /hook/.test(t) ? '#hooks' : '';
   return [kind, tag].filter(Boolean);
 }
 function updateStrip() {
@@ -696,7 +687,7 @@ input.addEventListener('keydown', e => {
     else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
   }
 });
-/* ⌘1–5 jump to a tab and ⌘, opens Settings; holding ⌘ alone reveals the numbers */
+/* ⌘1–4 jump to a tab and ⌘, opens Settings; holding ⌘ alone reveals the numbers */
 let modsTimer = 0;
 const clearMods = () => { clearTimeout(modsTimer); panel.classList.remove('mods'); };
 document.addEventListener('keydown', e => {
@@ -704,7 +695,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Meta' || e.key === 'Control') { clearTimeout(modsTimer); modsTimer = setTimeout(() => panel.classList.add('mods'), 250); return; }
   clearTimeout(modsTimer);
   if (st.mode || panel.dataset.stage !== 'full' || !(e.metaKey || e.ctrlKey)) return;
-  const n = /^Digit([1-5])$/.exec(e.code);
+  const n = /^Digit([1-4])$/.exec(e.code);
   if (n) { e.preventDefault(); goTab(order[+n[1] - 1]); }
   else if (e.code === 'Comma') { e.preventDefault(); goTab('settings'); }
 }, true);
@@ -733,7 +724,7 @@ const mocks = {
   'Today: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
   'Agents': () => { st.view = 'list'; goTab('agents'); },
   'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
-  'Settings: choosing an agent': () => { st.pick = 'setting-brief.agent'; goTab('settings'); enterRow(); },
+  'Settings: choosing an agent': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); },
   'Settings': () => { st.pick = null; goTab('settings'); },  // goTab picks the first row
   'Settings: a row picked': () => { st.pick = 'setting-notes_dir'; goTab('settings'); },
   'Settings: editing a value': () => { st.pick = 'setting-notes_dir'; goTab('settings'); enterRow(); input.value = '~/Documents/Sigil'; input.select(); updateStrip(); },
@@ -743,11 +734,10 @@ const mocks = {
   'Settings: config error + restart': () => { st.notices = true; st.pick = 'notice-error'; goTab('settings'); },
   'Hooks': () => { st.view = 'list'; st.pick = null; goTab('hooks'); },
   'Hooks: a disabled hook picked': () => { st.view = 'list'; st.pick = 'hook-review'; goTab('hooks'); },
-  'Hooks: a hook expanded': () => { st.view = 'list'; st.pick = 'hook-brief'; st.open = 'brief'; goTab('hooks'); },
-  'Hooks: no brief hook yet': () => { st.view = 'list'; st.noBrief = true; st.pick = 'setup-brief'; goTab('hooks'); },
+  'Hooks: a hook expanded': () => { st.view = 'list'; st.pick = 'hook-standup'; st.open = 'standup'; goTab('hooks'); },
 };
 function applyMock(name) {
-  leaveMode(); st.notices = false; st.open = null; st.noBrief = false; st.summaryFailed = false; st.saved = false;
+  leaveMode(); st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false;
   mocks[name]();
 }
 const sel = $('#mock');

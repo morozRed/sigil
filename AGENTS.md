@@ -47,7 +47,7 @@ For a focused change, start with `cargo test -p <crate>`. Put unit tests alongsi
 - Edit a user's `config.yaml`, hook file or agent settings file only through `sigil_core::config_edit`, `sigil_hooks::edit` and `sigil_agents::tracking`. Never re-serialize the file: they change one value in place, keep comments and layout, re-parse and verify the result, and write atomically. A new setting gets its row in `Setting::ALL` so the CLI and the panel both see it.
 - The Settings edit mode must never touch the capture draft. The value being edited is `panel.value`, the capture text is `panel.edit`, and `Panel::active_edit` picks between them by `Mode`. Esc cancels an edit before it hides the panel.
 - Config reloads on summon (`panel/reload.rs`), with one `stat` and no file watcher, to hold the idle CPU target. Do not add a watcher.
-- Any change that sends note text to a provider (`brief.agent`, `summary.agent`) needs an explicit confirmation: a second Enter in the panel, `--yes` on `sigil config set`. Enabling an agent hook warns the same way.
+- Any change that sends note text to a provider (`summary.agent`) needs an explicit confirmation: a second Enter in the panel, `--yes` on `sigil config set`. Enabling an agent hook warns the same way.
 - Keep ACP turns read-only. Use the fake agent in [`crates/sigil-acp/tests/client_tests.rs`](crates/sigil-acp/tests/client_tests.rs) to exercise protocol and permission behavior without a live provider.
 - Keep the Rune dependencies on the same revision in [`Cargo.toml`](Cargo.toml). Bump Rune in a dedicated PR and run `cargo test -p sigil --test rune_api_smoke` against the new pin.
 

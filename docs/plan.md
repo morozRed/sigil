@@ -1,10 +1,11 @@
 # Sigil v1 plan
 
 Sigil v1 is a macOS accessory app on Rune for one person at a keyboard. ⌘⇧Space shows a 720 pt graphite plate over any app, you type one line, and Enter saves it as a Markdown note, shows "Saved locally" and clears the field for the next line. The panel stays open until Esc or ⌘⇧Space closes it, and then you are back in the app you were in.
-The same `sigil` binary is a CLI (`sigil add`, `sigil search`, `sigil ask`, `sigil hooks run`), an ACP client, the sink for Claude Code hook events, and the process launchd fires for scheduled hooks such as the 08:30 morning brief.
+The same `sigil` binary is a CLI (`sigil add`, `sigil search`, `sigil ask`, `sigil hooks run`), an ACP client, the sink for Claude Code hook events, and the process launchd fires for scheduled hooks.
 The rule the program enforces is that `~/.sigil/notes/` is the only source of truth. Everything under `~/.sigil/state/` is rebuildable or machine-local and safe to delete.
 `docs/roadmap.md` sets scope, numbering and batches. `docs/design/summon.html` is the spec for every panel PR. Appendix E names the data shapes, and SG-02 lands them before any UI.
 The capture loop is usable at SG-03. SG-18 is optional.
+Brief (SG-15's morning brief note, its tab, prompt and `brief:` settings) was removed on 19 Nov 2026. The summary is the one view of the day. The SG-11, SG-15 and SG-16 sections below record the plan as it was built. Appendix E is current.
 PR ids in batch order are SG-01 scaffold and plate, SG-02 store, then SG-03 capture, SG-04 search, SG-05 hooks, SG-06 ACP and SG-07 agent tracking, then SG-08 opening, SG-09 bundle, SG-10 context and save hint and SG-11 tabs, then SG-12 Agents tab, SG-13 Hooks tab and SG-14 schedules, then SG-15 morning brief, SG-16 Summary view, SG-17 release, and the optional SG-18 auto-updates.
 
 ## How to read this
@@ -994,6 +995,8 @@ Native lanes send their first key 60 ms or more after the chord. Keys in the fir
 
 ## Run hooks through agents and ship the morning brief (SG-15)
 
+Brief was removed on 19 Nov 2026. The agent step this PR added to hooks stays.
+
 **Depends on.** SG-14, SG-06 and SG-11.
 
 **Files.**
@@ -1241,7 +1244,7 @@ Native lanes send their first key 60 ms or more after the chord. Keys in the fir
 
 **Verify, unit and live.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
 
-- [ ] On macOS run `cargo test -p sigil --test panel_tree --test panel_settings --test panel_hooks_actions --test panel_hooks --test panel_brief --test panel_summary --test panel_url`. They drive the built binary through Rune and need Metal. Save the transcript as `sg19-panel-tests.txt`.
+- [ ] On macOS run `cargo test -p sigil --test panel_tree --test panel_settings --test panel_hooks_actions --test panel_hooks --test panel_summary --test panel_url`. They drive the built binary through Rune and need Metal. Save the transcript as `sg19-panel-tests.txt`.
 - [ ] Native. Start the app with the default chord and confirm the hotkey registers at launch, with no `Conflict` in the log. The launch chord now goes through a runtime `register_shortcut` and no longer through `App::global_shortcut`, so it can be rebound live.
 - [ ] Native. In Settings, record a new Summon hotkey. Pass when the old chord stops summoning, the new one summons, and `config.yaml` holds the new chord with its comments intact.
 - [ ] Native. Record a chord another app already holds. Pass when the field shows the refusal in orange, the old chord keeps working, and `config.yaml` is unchanged.
@@ -1357,14 +1360,14 @@ These types land in SG-02 (`sigil-core`, including every `Config` section), SG-0
 ```rust
 // sigil-core, SG-02
 pub struct NoteId(Ulid);                       // sortable by time, safe in file names
-pub enum NoteKind { Scrap, Brief, AgentSession, HookOutput }
+pub enum NoteKind { Scrap, AgentSession, HookOutput }   // `kind: brief` from the removed Brief reads as HookOutput
 pub enum Intent { Done, Todo, Question }       // from the save hint, SG-10
 pub enum Source { Panel, Cli, Hook(HookId), Agent { agent: AgentId, session: SessionId }, Ingest { tool: AgentTool, session: String } }
 pub struct CaptureContext { app: String, bundle_id: String, window_title: Option<String>, url: Option<String>, selection: Option<String> }
 pub struct Note { id: NoteId, kind: NoteKind, intent: Option<Intent>, created: Timestamp, tags: Vec<Tag>, source: Source, context: Option<CaptureContext>, extra: serde_yaml_ng::Mapping, body: String }
 pub struct Draft { id: NoteId, revision: u64, text: String, context: Option<CaptureContext> }   // the panel bumps revision on every edit
 pub struct Paths { home: PathBuf, notes: PathBuf, state: PathBuf }
-pub struct Config { hotkey: String, notes_dir: Option<PathBuf>, agents: Vec<AgentProfile>, hint: HintConfig, brief: BriefConfig, summary: SummaryConfig, updates: UpdateConfig }
+pub struct Config { hotkey: String, notes_dir: Option<PathBuf>, agents: Vec<AgentProfile>, hint: HintConfig, summary: SummaryConfig, updates: UpdateConfig }   // a leftover `brief:` section is ignored
 pub struct HintConfig { tags: Vec<TagRule> }
 pub struct TagRule { any_of: Vec<String>, tag: Tag }       // substring match on lowercased text, first rule wins
 pub struct Hint { intent: Option<Intent>, tag: Option<Tag> }
@@ -1377,7 +1380,7 @@ pub fn context::capture() -> Option<CaptureContext>;                  // SG-10
 pub fn hint::text(state: &HintState) -> HintText;                     // SG-10
 pub fn below::view(state: &TabsState) -> Option<El>;                  // SG-11
 pub enum Stage { Sigil, Field, Extend, Settled }
-pub enum Tab { Today, Brief, Agents, Hooks }
+pub enum Tab { Today, Agents, Hooks, Settings }
 pub enum View { Summary, List }
 
 // sigil-hooks, SG-05
@@ -1425,18 +1428,17 @@ The save hint table, ported from the design's `infer()`. Matching runs on the lo
 | Intent | the text ends with `?` | `question` |
 | Tag, seeded in `config.yaml` | the text contains `router` or `auth` | `#router` |
 | Tag, seeded in `config.yaml` | the text contains `bench`, `virtual_rows` or `perf` | `#perf` |
-| Tag, seeded in `config.yaml` | the text contains `brief` or `hook` | `#hooks` |
+| Tag, seeded in `config.yaml` | the text contains `hook` | `#hooks` |
 
 The three tag rows are the design's sample rules. SG-02 seeds them into the default `config.yaml`, where the user edits or deletes them.
 
 ```text
 ~/.sigil/                                    SIGIL_HOME overrides this root
-  config.yaml          hotkey, notes_dir override, agent profiles (secrets as Keychain refs), hint tags, brief, summary, updates
-  hooks/brief.yaml     one YAML file per hook
-  prompts/brief.md     prompt templates, also prompts/today.md
+  config.yaml          hotkey, notes_dir override, agent profiles (secrets as Keychain refs), hint tags, summary, updates
+  hooks/<id>.yaml      one YAML file per hook
+  prompts/today.md     prompt templates
   notes/               the source of truth, or the folder notes_dir names
     inbox/2026/11/20261109T094112Z-7MMNZF.md     one note per file, YAML frontmatter with schema: 1, suffix is the ULID's last 6 characters
-    briefs/2026-11-10.md
     agents/2026/11/<session id>.md               Sigil-run and ingested sessions
   state/               rebuildable or machine-local, safe to delete
     index.sqlite       derived FTS5 index, rebuilt on mismatch or deletion
@@ -1446,7 +1448,6 @@ The three tag rows are the design's sample rules. SG-02 seeds them into the defa
     runs/<hook>/<run key>.json, .lock, .latest   one record per run, keyed by slot or run id
     agents/<tool>-<session>.json                   one live state file per agent session
     summary/today-<date>.yaml                      cached Today summary
-    brief-read.yaml    which brief the panel has shown
     perf.jsonl         only with SIGIL_PERF=1
     logs/ingest.log, logs/hooks.log
   .gitignore           holds state/
