@@ -101,8 +101,8 @@ impl Row {
 /// What an agent setting does, said above its choices.
 pub fn agent_purpose(setting: Setting) -> &'static str {
     match setting {
-        Setting::SummaryAgent => "Sums up today's notes on the Notes tab",
-        Setting::SummaryModel => "Which model sums up the day",
+        Setting::SummaryAgent => "Tracks what is open, done and next across your notes",
+        Setting::SummaryModel => "Which model tracks your notes",
         Setting::SummaryEffort => "How hard it thinks about the summary",
         _ => "",
     }

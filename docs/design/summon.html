@@ -106,6 +106,18 @@ body {
 .summary { margin: 0; font-size: 17px; line-height: 27px; font-weight: 450; letter-spacing: -.01em; color: var(--ink-2); }
 .summary .hi { color: var(--ink); }
 .summary .warn { color: var(--orange); }
+/* The Today Summary is a running state (summary_view.rs): each section's name in a narrow column,
+   its items beside it, one per line. Sections in order: Now, Plan, Waiting, Open, Done recently,
+   Gone quiet. An empty section is left out. Waiting is drawn from the live agent sessions. */
+.sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0; }
+.sections dt { font-size: 13.5px; line-height: 22px; color: var(--ink-3); }
+.sections dd { margin: 0; min-width: 0; font-size: 15px; line-height: 22px; color: var(--ink-2); }
+.sections dd > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sections dd > span + span { margin-top: 4px; }
+.sections .hi { color: var(--ink); }
+.sections .warn { color: var(--orange); }
+.sections .n { display: inline-block; width: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.sections .off, .sections .off .hi { color: var(--ink-3); }
 .list { margin: 0; padding: 0; list-style: none; }
 .list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
 .list li.pick { background: var(--seg); margin: 0 -8px; padding: 7px 8px; border-radius: 7px; }   /* notes.rs PICK_PAD */
@@ -289,8 +301,16 @@ const panel = $('#panel'), shell = $('#shell'), badge = $('#badge'), input = $('
 const S = (cls, t) => `<span class="${cls}">${t}</span>`;
 const tabs = {
   today: {
-    label: 'Today so far',
-    summary: [S('', 'The router race is ') + S('hi', 'fixed.'), S('hi', 'codex ') + S('warn', 'needs one answer from you.'), S('hi', 'claude-code ') + S('', 'is 60% into the atlas.')],
+    label: 'Where things stand · as of 16:05',
+    // Every item is invented. Waiting comes from the live agent sessions, never from the summary agent.
+    sections: [
+      ['Now', [S('hi', 'Benchmarking virtual_rows')]],
+      ['Plan', [S('n', '1') + S('hi', 'Benchmark virtual_rows'), S('off', S('n', '✓') + 'Answer Dana on the retry policy'), S('n', '3') + S('hi', 'Review the focus-return PR')]],
+      ['Waiting', [S('hi', 'claude-code in rune/docs ') + S('warn', 'is waiting on you.')]],
+      ['Open', [S('hi', 'Draft restore loses the cursor') + ' · next: a failing test', S('hi', 'Atlas for rune/docs') + ' · due Friday']],
+      ['Done recently', [S('hi', 'Router race fixed') + ' · today', S('hi', 'Focus return shipped') + ' · Tue']],
+      ['Gone quiet', [S('hi', 'Pricing page copy') + ' · 9 days']],
+    ],
     list: [['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
     /* notes.rs: the List shows one day at a time, newest day first. ← and → with the field empty step to the
        nearest day that has notes, never past today, and a summon starts on today. */
@@ -368,8 +388,8 @@ const agentValue = c => { const a = agentRows.find(x => x.id === c[2]); const t 
 const fmt = c => { const [, , raw, kind, , unit] = c; return kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : kind === 'agent' && tuning[c[0]] ? agentValue(c) : raw + (unit ? ' ' + unit : ''); };
 const cfgRow = key => cfg.find(c => c[0] === key);
 
-const purpose = { 'summary.agent': "Sums up today's notes on the Notes tab" };
-const stepPurpose = { model: { 'summary.agent': 'Which model sums up the day' },
+const purpose = { 'summary.agent': "Tracks what is open, done and next across your notes" };
+const stepPurpose = { model: { 'summary.agent': 'Which model tracks your notes' },
   effort: { 'summary.agent': 'How hard it thinks about the summary' } };
 function settingsItems() {
   const it = [];
@@ -460,7 +480,9 @@ function renderBody() {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
       ? (st.tab === 'today' && st.summaryFailed
         ? `<p class="label" style="color:var(--ink-3);margin:0">The summary agent failed · Settings shows why</p>`   // one dim line, in place of nothing
-        : `<p class="summary">${t.summary.join('<br>')}</p>`)
+        : t.sections
+          ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(i => `<span>${i}</span>`).join('')}</dd>`).join('')}</dl>`
+          : `<p class="summary">${t.summary.join('<br>')}</p>`)
       : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
   }
   document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === st.tab));
