@@ -14,6 +14,8 @@ pub mod templates;
 pub mod view;
 pub mod worker;
 
+pub use input::moved_prompt;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Plain,

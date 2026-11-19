@@ -85,14 +85,14 @@ pub enum Mark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Published {
     pub sections: Sections,
-    /// When the newest note read was made: "16:05", or "Tue 16:05" on an earlier day.
+    /// When a run last brought the state up to date: "16:05", or "Tue 16:05" on an earlier day.
     pub as_of: Option<String>,
 }
 
 impl Published {
     /// `waiting` names each agent waiting on the user, from the live sessions.
     pub fn of(state: &State, now: &Zoned, waiting: &[String]) -> Published {
-        let as_of = state.as_of.map(|at| {
+        let as_of = state.updated.map(|at| {
             let local = at.to_zoned(now.time_zone().clone());
             let format = if local.date() == now.date() {
                 "%H:%M"

@@ -1,4 +1,5 @@
 use super::*;
+use crate::summary::fixtures::new_notes;
 use crate::summary::state::{NoteKey, State};
 
 fn note(name: &str, at: &str) -> NoteRef {
@@ -14,7 +15,7 @@ fn seen(threads: &[u32], notes: &[NoteRef]) -> Seen {
             .iter()
             .map(|n| ThreadId::parse(&format!("t{n}")).unwrap())
             .collect(),
-        notes: notes.to_vec(),
+        notes: new_notes(notes),
         zone: TimeZone::UTC,
         day: "2026-11-12".parse().unwrap(),
     }
@@ -67,10 +68,64 @@ fn an_item_citing_an_unknown_ref_is_dropped_and_the_rest_apply() {
 #[test]
 fn an_update_with_no_cite_is_dropped() {
     let notes = [note("later", "2026-11-12T08:00:00Z")];
-    let reply = r#"{"threads": [{"id": "t1", "status": "done"}, {"id": "t2", "status": "done", "cite": []}]}"#;
+    let reply = r#"{"threads": [{"id": "t1", "status": "done"}, {"id": "t2", "status": "done", "cite": []}, {"id": "t2", "status": "doing", "cite": ["n1"]}]}"#;
     let delta = Delta::parse(reply, &seen(&[1, 2], &notes)).unwrap();
-    assert!(delta.ops.is_empty());
+    assert_eq!(delta.ops.len(), 1);
     assert_eq!(delta.dropped.len(), 2);
+}
+
+#[test]
+fn a_reply_whose_every_item_is_dropped_fails_and_one_that_changes_nothing_does_not() {
+    let notes = [note("later", "2026-11-12T08:00:00Z")];
+    let unusable = r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n7"]}, {"id": "t9", "status": "done", "cite": ["n1"]}],
+        "now": "t9", "plan": {"day": "2026-11-13", "items": ["t9"]}}"#;
+    let error = Delta::parse(unusable, &seen(&[1, 2], &notes)).unwrap_err();
+    assert!(error.contains("t1: cites n7"), "{error}");
+    let quiet = Delta::parse(r#"{"threads": []}"#, &seen(&[1, 2], &notes)).unwrap();
+    assert!(quiet.ops.is_empty() && quiet.dropped.is_empty());
+    assert_eq!(quiet.read.len(), 1, "the note still counts as read");
+}
+
+#[test]
+fn a_plan_with_no_usable_items_keeps_the_old_one_and_only_null_clears_it() {
+    let notes = [note("later", "2026-11-12T08:00:00Z")];
+    for plan in [
+        r#"{"day": "2026-11-13", "items": []}"#,
+        r#"{"day": "2026-11-13", "items": ["t9", "+4"]}"#,
+        r#"{"day": "2026-11-13"}"#,
+    ] {
+        let reply = format!(
+            r#"{{"threads": [{{"id": "t1", "status": "doing", "cite": ["n1"]}}], "plan": {plan}}}"#
+        );
+        let delta = Delta::parse(&reply, &seen(&[1, 2], &notes)).unwrap();
+        assert_eq!(delta.plan, Change::Keep, "{plan}");
+    }
+    let cleared = r#"{"threads": [], "plan": null}"#;
+    let delta = Delta::parse(cleared, &seen(&[1, 2], &notes)).unwrap();
+    assert_eq!(delta.plan, Change::Clear);
+}
+
+#[test]
+fn a_close_dates_from_when_the_note_changed_not_when_it_was_made() {
+    let made = note("old", "2026-11-03T09:00:00Z");
+    let notes = [NewNote {
+        cite: made.clone(),
+        stamp: "2026-11-12T16:00:00Z".parse().unwrap(),
+    }];
+    let reply = r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#;
+    let mut shown = seen(&[1], &[]);
+    shown.notes = notes.to_vec();
+    let delta = Delta::parse(reply, &shown).unwrap();
+    let Op::Update { status, cites, .. } = &delta.ops[0] else {
+        panic!("an update");
+    };
+    assert_eq!(
+        *status,
+        Some(Status::Done {
+            on: "2026-11-12".parse().unwrap()
+        })
+    );
+    assert_eq!(cites.last(), made.at, "activity stays when it was made");
 }
 
 #[test]
@@ -129,8 +184,10 @@ fn the_contract_skeleton_parses() {
     for item in skeleton["threads"].as_array().unwrap() {
         serde_json::from_value::<WireThread>(item.clone()).unwrap();
     }
-    let delta = Delta::parse(&CONTRACT[start..=end], &seen(&[], &[])).unwrap();
-    assert!(delta.ops.is_empty(), "placeholders name no real thread");
+    assert!(
+        Delta::parse(&CONTRACT[start..=end], &seen(&[], &[])).is_err(),
+        "placeholders name no real thread"
+    );
     assert!(!CONTRACT.contains("Priya"));
 }
 
@@ -154,5 +211,5 @@ fn next_and_due_tell_null_from_a_missing_key() {
     );
     let export = state.thread(t(2)).unwrap();
     assert_eq!(export.next.as_ref().unwrap().as_str(), "send the draft");
-    assert_eq!(state.as_of, Some(notes[0].at));
+    assert_eq!(state.updated, Some(notes[0].at));
 }

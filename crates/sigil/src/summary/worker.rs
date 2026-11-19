@@ -136,6 +136,9 @@ enum Phase {
 
 impl Worker {
     fn spawn(paths: Paths, config: Config) -> std::io::Result<Worker> {
+        if let Some(moved) = super::moved_prompt(&paths) {
+            log(moved);
+        }
         let config = Arc::new(Mutex::new(config));
         let shared = config.clone();
         let (requests, jobs) = mpsc::sync_channel::<Option<rune::Waker>>(1);

@@ -65,7 +65,7 @@ pub fn run(
     let slot = Slot::of(run);
     if let Run::Advance { .. } = run {
         let saved = store.load(Slot::Current);
-        if saved.as_of.is_some() {
+        if saved.updated.is_some() {
             landed(&show(&saved));
         }
     }
@@ -75,7 +75,7 @@ pub fn run(
         Run::Advance { throttle: None } | Run::Rebuild => Some(store.lock(true)?),
     };
     let mut state = slot.map(|slot| store.load(slot)).unwrap_or_default();
-    let mut input = Input::gather(paths, state.as_of, now).map_err(RunError::Failed)?;
+    let mut input = Input::gather(paths, &state, now).map_err(RunError::Failed)?;
     let throttled = match run {
         Run::Advance {
             throttle: Some(throttle),
@@ -103,7 +103,7 @@ pub fn run(
                 .and_then(|text| Delta::parse(&text, &batch.seen))
                 .map_err(RunError::Failed)?;
             dropped += delta.dropped.len();
-            state.apply(delta, batch.through);
+            state.apply(delta, now.timestamp());
             if let Some(slot) = slot {
                 store.save(slot, &state)?;
             }
@@ -120,14 +120,14 @@ pub fn run(
     })
 }
 
-/// The first prompt `run` would send, for `--context-only`. Locks and writes nothing. `None`
-/// when no note is new.
+/// The first prompt `run` would send, for `--context-only`. Locks and writes no summary state.
+/// `None` when no note is new.
 pub fn first_prompt(paths: &Paths, now: &Zoned, run: Run) -> Result<Option<String>, String> {
     let store = Store::new(paths);
     let state = Slot::of(run)
         .map(|slot| store.load(slot))
         .unwrap_or_default();
-    let mut input = Input::gather(paths, state.as_of, now)?;
+    let mut input = Input::gather(paths, &state, now)?;
     let template = input::template(paths)?;
     Ok(input
         .next(&template, &state, &clock(run, now))

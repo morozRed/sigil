@@ -7,7 +7,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use sigil_core::{Config, Note, NoteId, NoteKind, Paths, Source, frontmatter};
 
-use super::reply::{Delta, Seen};
+use super::reply::{Delta, NewNote, Seen};
 use super::state::{NoteKey, NoteRef, State};
 
 /// A note known only by its file name, made at `at`.
@@ -18,12 +18,23 @@ pub fn note(name: &str, at: &str) -> NoteRef {
     }
 }
 
+/// `notes` as a batch shows them, each new at the time it was made.
+pub fn new_notes(notes: &[NoteRef]) -> Vec<NewNote> {
+    notes
+        .iter()
+        .map(|cite| NewNote {
+            cite: cite.clone(),
+            stamp: cite.at,
+        })
+        .collect()
+}
+
 /// Applies `reply` as the agent's answer to a batch of `notes`, with every thread shown.
 pub fn reduce(state: &mut State, reply: &str, notes: &[NoteRef]) {
     let through = notes.iter().map(|n| n.at).max().unwrap();
     let seen = Seen {
         threads: state.threads().iter().map(|thread| thread.id).collect(),
-        notes: notes.to_vec(),
+        notes: new_notes(notes),
         zone: TimeZone::UTC,
         day: through.to_zoned(TimeZone::UTC).date(),
     };

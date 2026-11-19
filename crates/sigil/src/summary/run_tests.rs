@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use serde_json::json;
 
 use super::*;
-use crate::summary::fixtures::{capture, edit, home, zoned};
+use crate::summary::fixtures::{capture, edit, home, touch, zoned};
 use crate::summary::view::Section;
 
 const PANEL: Run = Run::Advance {
@@ -68,7 +68,7 @@ fn advance_reads_new_notes_in_batches_and_saves_after_each() {
     assert_eq!(ran.published.sections.iter().count(), 1);
     let state = saved(&home.paths, "state.json").unwrap();
     assert_eq!(state.threads().len(), 12);
-    assert_eq!(state.as_of, Some("2026-11-12T09:12:00Z".parse().unwrap()));
+    assert_eq!(state.updated, Some("2026-11-12T12:00:00Z".parse().unwrap()));
 }
 
 #[test]
@@ -425,4 +425,236 @@ fn waiting_agents_come_from_the_live_state_and_never_from_the_reply() {
         ran.published.sections.to_text(),
         "Waiting\n  claude-code in plugin is waiting on you.\n"
     );
+}
+
+#[test]
+fn a_note_copied_in_with_a_past_date_is_read_on_the_next_run_and_only_once() {
+    let home = home();
+    capture(
+        &home.paths,
+        1,
+        "2026-11-12T10:00:00Z",
+        "Answer Priya on the retry policy.",
+    );
+    let advance = Run::Advance { throttle: None };
+    run(
+        &home.paths,
+        &zoned("2026-11-12T12:00:00Z"),
+        advance,
+        per_note,
+        |_| {},
+    )
+    .unwrap();
+    let synced = capture(
+        &home.paths,
+        2,
+        "2026-11-11T09:00:00Z",
+        "Northwind export moved to Friday.",
+    );
+    touch(&synced, "2026-11-12T13:00:00Z");
+    capture(
+        &home.paths,
+        3,
+        "2026-11-10T09:00:00Z",
+        "Benchmark the plugin's row cache.",
+    );
+    let mut prompts = Vec::new();
+    run(
+        &home.paths,
+        &zoned("2026-11-12T14:00:00Z"),
+        advance,
+        |prompt| {
+            prompts.push(prompt.clone());
+            per_note(prompt)
+        },
+        |_| {},
+    )
+    .unwrap();
+    let prompt = prompts.concat();
+    assert!(
+        prompt.contains("captured: Northwind export moved"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("captured: Benchmark the plugin's row cache."),
+        "a file that kept its old mtime is read too"
+    );
+    assert!(
+        !prompt.contains("captured: Answer Priya"),
+        "a read note is not asked again"
+    );
+    assert_eq!(saved(&home.paths, "state.json").unwrap().threads().len(), 3);
+    run(
+        &home.paths,
+        &zoned("2026-11-12T15:00:00Z"),
+        advance,
+        |_| panic!("every note is read"),
+        |_| {},
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_batch_whose_every_item_is_dropped_fails_and_its_notes_stay_new() {
+    let home = home();
+    capture(
+        &home.paths,
+        1,
+        "2026-11-12T09:00:00Z",
+        "Answer Priya on the retry policy.",
+    );
+    let now = zoned("2026-11-12T12:00:00Z");
+    let advance = Run::Advance { throttle: None };
+    let failed = run(
+        &home.paths,
+        &now,
+        advance,
+        |_| {
+            Some(Ok(
+                r#"{"threads": [{"id": "+1", "title": "Invented", "status": "open", "cite": ["n9"]}]}"#
+                    .into(),
+            ))
+        },
+        |_| {},
+    );
+    assert!(matches!(failed, Err(RunError::Failed(_))), "{failed:?}");
+    let mut asked = false;
+    run(
+        &home.paths,
+        &now,
+        advance,
+        |prompt| {
+            asked = true;
+            assert!(prompt.contains("captured: Answer Priya"));
+            per_note(prompt)
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert!(asked, "the retry reads the note again");
+    assert_eq!(saved(&home.paths, "state.json").unwrap().threads().len(), 1);
+}
+
+#[test]
+fn a_reply_with_an_empty_or_unknown_plan_keeps_the_plan() {
+    let home = home();
+    capture(
+        &home.paths,
+        1,
+        "2026-11-12T21:00:00Z",
+        "For tomorrow: review the plugin PR.",
+    );
+    let advance = Run::Advance { throttle: None };
+    run(
+        &home.paths,
+        &zoned("2026-11-12T22:00:00Z"),
+        advance,
+        |_| {
+            Some(Ok(r#"{"threads": [{"id": "+1", "title": "Review the plugin PR", "status": "open", "cite": ["n1"]}],
+                "plan": {"day": "2026-11-13", "items": ["+1"]}}"#
+                .into()))
+        },
+        |_| {},
+    )
+    .unwrap();
+    let planned = saved(&home.paths, "state.json").unwrap().plan;
+    assert_eq!(planned.as_ref().map(|plan| plan.items.len()), Some(1));
+    for (n, items) in [(2, r#"[]"#), (3, r#"["t9"]"#)] {
+        capture(
+            &home.paths,
+            n,
+            &format!("2026-11-13T0{n}:00:00Z"),
+            "Started on the plugin PR.",
+        );
+        let ran = run(
+            &home.paths,
+            &zoned("2026-11-13T09:00:00Z"),
+            advance,
+            |_| {
+                Some(Ok(format!(
+                    r#"{{"threads": [{{"id": "t1", "status": "doing", "cite": ["n1"]}}],
+                    "plan": {{"day": "2026-11-13", "items": {items}}}}}"#
+                )))
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            saved(&home.paths, "state.json").unwrap().plan,
+            planned,
+            "{items}"
+        );
+        assert!(
+            ran.published
+                .sections
+                .iter()
+                .any(|b| b.section == Section::Plan),
+            "{items}"
+        );
+    }
+}
+
+#[test]
+fn closing_a_thread_by_editing_an_old_note_shows_in_done_recently() {
+    let home = home();
+    let path = capture(
+        &home.paths,
+        1,
+        "2026-11-05T09:00:00Z",
+        "Send Northwind the export by Friday.",
+    );
+    let advance = Run::Advance { throttle: None };
+    run(
+        &home.paths,
+        &zoned("2026-11-05T12:00:00Z"),
+        advance,
+        per_note,
+        |_| {},
+    )
+    .unwrap();
+    edit(
+        &home.paths,
+        &path,
+        "2026-11-13T10:00:00Z",
+        "Sent Northwind the export.",
+    );
+    let ran = run(
+        &home.paths,
+        &zoned("2026-11-13T12:00:00Z"),
+        advance,
+        |_| {
+            Some(Ok(
+                r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#.into(),
+            ))
+        },
+        |_| {},
+    )
+    .unwrap();
+    let done = ran
+        .published
+        .sections
+        .iter()
+        .find(|b| b.section == Section::Done)
+        .expect("the close shows in Done recently");
+    assert_eq!(done.rows[0].detail.as_deref(), Some("today"));
+}
+
+#[test]
+fn the_header_says_when_the_state_was_last_brought_up_to_date() {
+    let home = home();
+    capture(
+        &home.paths,
+        1,
+        "2026-11-12T09:00:00Z",
+        "Answer Priya on the retry policy.",
+    );
+    let ran = run(
+        &home.paths,
+        &zoned("2026-11-12T14:30:00Z"),
+        Run::Advance { throttle: None },
+        per_note,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(ran.published.as_of.as_deref(), Some("14:30"));
 }
