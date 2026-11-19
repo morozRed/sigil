@@ -64,7 +64,8 @@ fn advance_reads_new_notes_in_batches_and_saves_after_each() {
         |_| *landed.borrow_mut() += 1,
     )
     .unwrap();
-    assert_eq!((*asked.borrow(), *landed.borrow(), ran.pending), (2, 2, 0));
+    assert_eq!((*asked.borrow(), *landed.borrow()), (2, 2));
+    assert_eq!(ran.published.sections.iter().count(), 1);
     let state = saved(&home.paths, "state.json").unwrap();
     assert_eq!(state.threads().len(), 12);
     assert_eq!(state.as_of, Some("2026-11-12T09:12:00Z".parse().unwrap()));
@@ -168,7 +169,7 @@ fn a_rebuild_stopped_halfway_leaves_state_json_alone_and_resumes() {
     let before = std::fs::read_to_string(&file).unwrap();
 
     let mut calls = 0;
-    let stopped = run(
+    run(
         &home.paths,
         &now,
         Run::Rebuild,
@@ -179,7 +180,6 @@ fn a_rebuild_stopped_halfway_leaves_state_json_alone_and_resumes() {
         |_| {},
     )
     .unwrap();
-    assert!(stopped.pending > 0);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     let partial = saved(&home.paths, "rebuild.json").unwrap();
 
@@ -321,7 +321,7 @@ fn the_panel_waits_out_the_throttle_before_asking_about_a_new_note() {
         "2026-11-12T09:02:00Z",
         "Northwind export moved to Friday.",
     );
-    let held = run(
+    run(
         &home.paths,
         &zoned("2026-11-12T09:06:00Z"),
         PANEL,
@@ -329,7 +329,6 @@ fn the_panel_waits_out_the_throttle_before_asking_about_a_new_note() {
         |_| {},
     )
     .unwrap();
-    assert_eq!(held.pending, 1);
     let mut asked = false;
     run(
         &home.paths,

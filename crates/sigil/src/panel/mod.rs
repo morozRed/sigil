@@ -20,6 +20,7 @@ mod reload;
 mod settings_host;
 mod settings_io;
 mod state;
+mod summary_view;
 mod tabs;
 mod toast;
 mod view;

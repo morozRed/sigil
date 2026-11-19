@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Mods};
 use sigil_index::Toward;
 
-use crate::summary::today::TodaySummary;
+use crate::summary::worker::TodaySummary;
 pub use agents::Agents;
 pub use hooks::HookList;
 pub use notes::Notes;
@@ -219,19 +219,17 @@ impl TabsState {
         }
     }
 
-    /// Whether the tab's Summary has something to show.
-    /// The Today Summary is on screen and waiting for the agent's lines.
+    /// The Today Summary is on screen and still reading the notes for the first time.
     pub fn summing_up(&self) -> bool {
         self.tab == Tab::Today
             && self.effective_view() == View::Summary
-            && self.today_summary.enabled()
-            && !self.today_summary.failed
-            && self.today_summary.lines.is_empty()
+            && self.today_summary.pending()
     }
 
+    /// Whether the tab's Summary has something to show.
     pub fn summary_ready(&self) -> bool {
         match self.tab {
-            Tab::Today => !self.today_summary.lines.is_empty(),
+            Tab::Today => self.today_summary.ready(),
             // An empty Summary would only say there is nothing, where the list offers actions.
             Tab::Agents => self.agents.loaded && !self.agents.rows.is_empty(),
             Tab::Hooks => {

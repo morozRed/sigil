@@ -38,8 +38,6 @@ pub enum Run {
 #[derive(Debug)]
 pub struct Ran {
     pub published: Published,
-    /// Notes left to read after a stop or a throttle.
-    pub pending: usize,
     /// Reply items left out for naming a note or thread the prompt did not show.
     pub dropped: usize,
 }
@@ -88,7 +86,7 @@ pub fn run(
         _ => false,
     };
     let mut dropped = 0;
-    let mut unasked = 0;
+    let mut stopped = false;
     if !input.is_empty() && !throttled {
         state.attempted = Some(now.timestamp());
         if let Some(slot) = slot {
@@ -98,7 +96,7 @@ pub fn run(
         let clock = clock(run, now);
         while let Some(batch) = input.next(&template, &state, &clock) {
             let Some(reply) = ask(batch.prompt) else {
-                unasked = batch.seen.notes.len();
+                stopped = true;
                 break;
             };
             let delta = reply
@@ -112,14 +110,12 @@ pub fn run(
             landed(&show(&state));
         }
     }
-    let pending = input.len() + unasked;
-    if run == Run::Rebuild && pending == 0 {
+    if run == Run::Rebuild && input.is_empty() && !stopped {
         store.save(Slot::Rebuild, &state)?;
         store.promote()?;
     }
     Ok(Ran {
         published: show(&state),
-        pending,
         dropped,
     })
 }

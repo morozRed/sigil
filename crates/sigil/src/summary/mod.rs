@@ -3,7 +3,6 @@ use std::time::Duration;
 use sigil_agents::{AgentState, LiveStore, Timestamp};
 use sigil_core::{AgentId, Config, Paths};
 
-mod context;
 #[cfg(test)]
 #[path = "fixtures_tests.rs"]
 mod fixtures;
@@ -12,8 +11,8 @@ mod reply;
 pub mod run;
 mod state;
 pub mod templates;
-pub mod today;
 pub mod view;
+pub mod worker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
