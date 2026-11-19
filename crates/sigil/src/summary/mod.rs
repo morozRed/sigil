@@ -2,6 +2,8 @@ use sigil_agents::{AgentState, LiveStore, Timestamp};
 use sigil_core::Paths;
 
 mod context;
+mod reply;
+mod state;
 pub mod templates;
 pub mod today;
 
