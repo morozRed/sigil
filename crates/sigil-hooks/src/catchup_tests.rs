@@ -17,18 +17,18 @@ fn paths_in(dir: &Path) -> Paths {
 
 fn hook_with(missed: &str, at: &str) -> Hook {
     let yaml = format!(
-        "title: Morning brief\ntrigger:\n  schedule:\n    at: \"{at}\"\n{missed}steps:\n  - save_note:\n      path: \"brief/{{{{date}}}}.md\"\n      template: \"slot {{{{date}}}} {{{{time}}}}\"\n"
+        "title: Morning standup\ntrigger:\n  schedule:\n    at: \"{at}\"\n{missed}steps:\n  - save_note:\n      path: \"standup/{{{{date}}}}.md\"\n      template: \"slot {{{{date}}}} {{{{time}}}}\"\n"
     );
-    parse("brief".parse().unwrap(), &yaml).expect("hook parses")
+    parse("standup".parse().unwrap(), &yaml).expect("hook parses")
 }
 
-fn brief() -> Hook {
+fn standup() -> Hook {
     hook_with("", "08:30")
 }
 
 fn failing() -> Hook {
-    let yaml = "title: Morning brief\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - save_note:\n      path: brief/x.md\n      template: \"{{nope}}\"\n";
-    parse("brief".parse().unwrap(), yaml).expect("hook parses")
+    let yaml = "title: Morning standup\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - save_note:\n      path: standup/x.md\n      template: \"{{nope}}\"\n";
+    parse("standup".parse().unwrap(), yaml).expect("hook parses")
 }
 
 fn zoned(text: &str) -> Zoned {
@@ -55,7 +55,7 @@ impl Posts {
 
 fn records(paths: &Paths) -> Vec<RunRecord> {
     RunLog::new(paths)
-        .records(&"brief".parse().unwrap())
+        .records(&"standup".parse().unwrap())
         .records
 }
 
@@ -67,7 +67,7 @@ fn count(paths: &Paths, wanted: impl Fn(&RunOutcome) -> bool) -> usize {
 }
 
 fn notes(paths: &Paths) -> usize {
-    std::fs::read_dir(paths.notes.join("brief")).map_or(0, |dir| dir.count())
+    std::fs::read_dir(paths.notes.join("standup")).map_or(0, |dir| dir.count())
 }
 
 fn ran(ticked: Ticked) -> Ran {
@@ -83,7 +83,7 @@ fn on_time_runs_slot() {
     let paths = paths_in(home.path());
     let posts = Posts::default();
 
-    let ran = ran(tick(&paths, &brief(), &zoned("2026-11-10T08:30:04"), &posts).unwrap());
+    let ran = ran(tick(&paths, &standup(), &zoned("2026-11-10T08:30:04"), &posts).unwrap());
 
     assert_eq!(ran.record.outcome, RunOutcome::Ok);
     assert_eq!(ran.record.fired_by, FiredBy::Launchd);
@@ -95,7 +95,7 @@ fn on_time_runs_slot() {
 fn second_tick_same_slot_is_noop() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     ran(tick(&paths, &hook, &zoned("2026-11-10T08:30:04"), &Silent).unwrap());
 
     for later in [
@@ -114,7 +114,7 @@ fn second_tick_same_slot_is_noop() {
 fn before_the_slot_nothing_is_owed_for_a_hook_that_ran_yesterday() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     ran(tick(&paths, &hook, &zoned("2026-11-09T08:30:04"), &Silent).unwrap());
 
     let early = tick(&paths, &hook, &zoned("2026-11-10T08:29:59"), &Silent).unwrap();
@@ -127,7 +127,7 @@ fn before_the_slot_nothing_is_owed_for_a_hook_that_ran_yesterday() {
 fn missed_inside_window_catches_up_once() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
 
     let late = ran(tick(&paths, &hook, &zoned("2026-11-10T09:05:00"), &Silent).unwrap());
 
@@ -152,7 +152,7 @@ fn missed_outside_window_records_skip() {
     let paths = paths_in(home.path());
     let posts = Posts::default();
 
-    let ticked = tick(&paths, &brief(), &zoned("2026-11-10T22:30:00"), &posts).unwrap();
+    let ticked = tick(&paths, &standup(), &zoned("2026-11-10T22:30:00"), &posts).unwrap();
 
     let Ticked::Skipped(record) = ticked else {
         panic!("a 14 h late slot is skipped, got {ticked:?}");
@@ -364,7 +364,7 @@ fn autumn_fold_slept_through_both_passes_runs_once_late_from_the_first() {
 fn a_run_killed_midway_is_reported_once_and_never_rerun() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     let posts = Posts::default();
     let log = RunLog::new(&paths);
     let key = SlotKey {
@@ -411,7 +411,7 @@ fn a_run_killed_midway_is_reported_once_and_never_rerun() {
 fn a_run_killed_after_its_step_does_not_save_the_note_twice() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     let posts = Posts::default();
     let first = ran(tick(&paths, &hook, &zoned("2026-11-10T08:30:02"), &posts).unwrap());
     assert_eq!(notes(&paths), 1);
@@ -437,7 +437,7 @@ fn a_run_killed_after_its_step_does_not_save_the_note_twice() {
 fn a_stuck_run_on_an_earlier_slot_is_closed_and_reported_once() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     let posts = Posts::default();
     let log = RunLog::new(&paths);
     let monday = SlotKey {
@@ -470,7 +470,7 @@ fn a_stuck_run_on_an_earlier_slot_is_closed_and_reported_once() {
 fn a_hook_with_no_records_records_the_slots_it_missed_since_it_was_armed() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     arm(&paths, &hook.id, zoned("2026-11-09T06:00:00").timestamp()).unwrap();
 
     let woke = tick(&paths, &hook, &zoned("2026-11-11T08:30:05"), &Silent).unwrap();
@@ -492,7 +492,7 @@ fn an_unarmed_hook_with_no_records_invents_no_skips() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
 
-    let woke = tick(&paths, &brief(), &zoned("2026-11-11T08:30:05"), &Silent).unwrap();
+    let woke = tick(&paths, &standup(), &zoned("2026-11-11T08:30:05"), &Silent).unwrap();
 
     assert_eq!(ran(woke).record.outcome, RunOutcome::Ok);
     assert_eq!(records(&paths).len(), 1);
@@ -502,7 +502,7 @@ fn an_unarmed_hook_with_no_records_invents_no_skips() {
 fn a_close_that_lost_the_race_to_a_finished_run_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     let posts = Posts::default();
     let log = RunLog::new(&paths);
     let key = SlotKey {
@@ -544,7 +544,7 @@ fn a_run_ends_on_the_clock_it_started_on() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
 
-    let ran = ran(tick(&paths, &brief(), &zoned("2030-03-04T08:30:02"), &Silent).unwrap());
+    let ran = ran(tick(&paths, &standup(), &zoned("2030-03-04T08:30:02"), &Silent).unwrap());
 
     let took = ran
         .record
@@ -565,7 +565,7 @@ fn kill_owner(paths: &Paths, record: RunRecord) -> u32 {
     json["outcome"] = serde_json::json!({ "running": { "pid": dead } });
     let file = paths
         .state
-        .join("runs/brief")
+        .join("runs/standup")
         .join(format!("{}.json", record.key()));
     std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
     dead
@@ -575,7 +575,7 @@ fn kill_owner(paths: &Paths, record: RunRecord) -> u32 {
 fn a_live_run_is_left_alone_and_a_recycled_pid_is_reported() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     let posts = Posts::default();
     let log = RunLog::new(&paths);
     let key = SlotKey {
@@ -605,11 +605,11 @@ fn a_live_run_is_left_alone_and_a_recycled_pid_is_reported() {
     assert_eq!(posts.count(), 1);
 }
 
-fn agent_brief(timeout: &str) -> Hook {
+fn agent_standup(timeout: &str) -> Hook {
     let yaml = format!(
-        "title: Morning brief\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - run_agent: {{agent: claude, prompt: brief.md, timeout: {timeout}}}\n"
+        "title: Morning standup\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - run_agent: {{agent: claude, prompt: standup.md, timeout: {timeout}}}\n"
     );
-    parse("brief".parse().unwrap(), &yaml).expect("hook parses")
+    parse("standup".parse().unwrap(), &yaml).expect("hook parses")
 }
 
 fn claim_for(paths: &Paths, hook: &Hook) {
@@ -630,7 +630,7 @@ fn claim_for(paths: &Paths, hook: &Hook) {
 fn a_live_pid_without_an_agent_step_is_stuck_after_an_hour() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     claim_for(&paths, &hook);
 
     let inside = tick(&paths, &hook, &zoned("2026-11-10T09:20:00"), &Silent).unwrap();
@@ -645,8 +645,8 @@ fn a_live_pid_without_an_agent_step_is_stuck_after_an_hour() {
 fn a_live_pid_is_stuck_after_twice_the_combined_agent_timeouts() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let mut hook = agent_brief("2h");
-    hook.steps.extend(agent_brief("1h").steps);
+    let mut hook = agent_standup("2h");
+    hook.steps.extend(agent_standup("1h").steps);
     claim_for(&paths, &hook);
 
     let within = tick(&paths, &hook, &zoned("2026-11-10T13:30:00"), &Silent).unwrap();
@@ -695,7 +695,7 @@ fn a_dead_run_whose_slot_was_already_announced_does_not_post_again() {
         &paths,
         &key,
         &posts,
-        "Morning brief failed",
+        "Morning standup failed",
         "an earlier attempt",
     );
     let Claim::Claimed(claimed) = log
@@ -730,7 +730,7 @@ impl Notifier for Terminal {
 }
 
 fn markers(paths: &Paths) -> usize {
-    std::fs::read_dir(paths.state.join("runs/brief")).map_or(0, |dir| {
+    std::fs::read_dir(paths.state.join("runs/standup")).map_or(0, |dir| {
         dir.flatten()
             .filter(|entry| {
                 entry
@@ -763,7 +763,7 @@ fn a_terminal_that_cannot_post_leaves_the_slots_notice_unspent() {
         "no marker without a poster that can post"
     );
     let posts = Posts::default();
-    notify_once(&paths, &key, &posts, "Morning brief failed", "why");
+    notify_once(&paths, &key, &posts, "Morning standup failed", "why");
     assert_eq!(posts.count(), 1);
 }
 
@@ -778,15 +778,15 @@ fn a_post_the_system_refuses_gives_its_notice_back() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
     let key = SlotKey {
-        hook: "brief".parse().unwrap(),
+        hook: "standup".parse().unwrap(),
         slot: Slot(zoned("2026-11-10T08:30").timestamp()),
     };
 
-    notify_once(&paths, &key, &Refuses, "Morning brief failed", "why");
+    notify_once(&paths, &key, &Refuses, "Morning standup failed", "why");
 
     assert_eq!(markers(&paths), 0);
     let posts = Posts::default();
-    notify_once(&paths, &key, &posts, "Morning brief failed", "why");
+    notify_once(&paths, &key, &posts, "Morning standup failed", "why");
     assert_eq!(posts.count(), 1);
 }
 
@@ -797,18 +797,18 @@ fn a_post_that_cannot_be_recorded_is_not_made() {
     let paths = paths_in(home.path());
     let posts = Posts::default();
     let key = SlotKey {
-        hook: "brief".parse().unwrap(),
+        hook: "standup".parse().unwrap(),
         slot: Slot(zoned("2026-11-10T08:30").timestamp()),
     };
-    let dir = paths.state.join("runs/brief");
+    let dir = paths.state.join("runs/standup");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    notify_once(&paths, &key, &posts, "Morning brief failed", "why");
+    notify_once(&paths, &key, &posts, "Morning standup failed", "why");
 
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(posts.count(), 0, "a post with no marker could repeat");
-    notify_once(&paths, &key, &posts, "Morning brief failed", "why");
+    notify_once(&paths, &key, &posts, "Morning standup failed", "why");
     assert_eq!(posts.count(), 1);
 }
 
@@ -855,9 +855,9 @@ fn a_hook_created_after_its_slot_does_not_owe_that_slot() {
 fn disabled_and_manual_hooks_owe_nothing() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let mut disabled = brief();
+    let mut disabled = standup();
     disabled.enabled = false;
-    let mut manual = brief();
+    let mut manual = standup();
     manual.trigger = Trigger::Manual;
 
     for hook in [disabled, manual] {
@@ -872,11 +872,11 @@ fn a_corrupt_slot_record_is_an_error_naming_the_file_and_runs_nothing() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
     let slot = Slot(zoned("2026-11-10T08:30").timestamp());
-    let dir = paths.state.join("runs/brief");
+    let dir = paths.state.join("runs/standup");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("{}.json", slot.key())), "{not json").unwrap();
 
-    let error = tick(&paths, &brief(), &zoned("2026-11-10T08:30:03"), &Silent).unwrap_err();
+    let error = tick(&paths, &standup(), &zoned("2026-11-10T08:30:03"), &Silent).unwrap_err();
 
     assert!(error.to_string().contains(&slot.key()), "{error}");
     assert_eq!(notes(&paths), 0);
@@ -886,7 +886,7 @@ fn a_corrupt_slot_record_is_an_error_naming_the_file_and_runs_nothing() {
 fn fire_forces_a_slot_the_schedule_does_not_have_and_only_once() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    let hook = brief();
+    let hook = standup();
     let slot = Slot(zoned("2026-11-10T13:37").timestamp());
 
     let first = fire(&paths, &hook, slot, &zoned("2026-11-10T13:37:02"), &Silent).unwrap();

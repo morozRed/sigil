@@ -17,8 +17,8 @@ const NOW: &str = "SIGIL_SLOTS_NOW";
 const START_AT_MS: &str = "SIGIL_SLOTS_START_AT_MS";
 
 fn hook() -> Hook {
-    let yaml = "title: Brief\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - save_note:\n      path: brief/{{date}}.md\n      template: \"slot {{time}}\"\n";
-    parse("brief".parse().unwrap(), yaml).unwrap()
+    let yaml = "title: Standup\ntrigger:\n  schedule:\n    at: \"08:30\"\nsteps:\n  - save_note:\n      path: standup/{{date}}.md\n      template: \"slot {{time}}\"\n";
+    parse("standup".parse().unwrap(), yaml).unwrap()
 }
 
 fn paths(home: &Path) -> Paths {
@@ -95,7 +95,7 @@ fn worker_claim_and_hang() {
     };
     let paths = paths(Path::new(&home));
     let key = SlotKey {
-        hook: "brief".parse().unwrap(),
+        hook: "standup".parse().unwrap(),
         slot: Slot(zoned("2026-11-10T08:30").timestamp()),
     };
     let claim = RunLog::new(&paths).claim(&key, FiredBy::Launchd, zoned(&now).timestamp());
@@ -106,14 +106,14 @@ fn worker_claim_and_hang() {
 
 fn ok_records(paths: &Paths) -> usize {
     let log = RunLog::new(paths);
-    let all = log.records(&"brief".parse().unwrap()).records;
+    let all = log.records(&"standup".parse().unwrap()).records;
     all.iter()
         .filter(|record| record.outcome == RunOutcome::Ok)
         .count()
 }
 
 fn notes(paths: &Paths) -> usize {
-    std::fs::read_dir(paths.notes.join("brief")).map_or(0, |dir| dir.count())
+    std::fs::read_dir(paths.notes.join("standup")).map_or(0, |dir| dir.count())
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_run_killed_while_it_holds_the_slot_is_reported_by_the_next_tick_and_never_r
     }
     let held = RunLog::new(&paths)
         .for_slot(&SlotKey {
-            hook: "brief".parse().unwrap(),
+            hook: "standup".parse().unwrap(),
             slot: Slot(zoned("2026-11-10T08:30").timestamp()),
         })
         .unwrap()

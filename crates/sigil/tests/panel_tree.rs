@@ -455,10 +455,10 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
         tab_numbers(&at("held-early")).is_empty(),
         "50 ms is too short"
     );
-    assert_eq!(tab_numbers(&at("held")), ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5"]);
+    assert_eq!(tab_numbers(&at("held")), ["⌘1", "⌘2", "⌘3", "⌘4"]);
     assert!(tab_numbers(&at("released")).is_empty());
 
-    let agents = at("cmd3");
+    let agents = at("cmd2");
     assert_eq!(selected(&agents), ["tab-agents"]);
     // The words say whether tracking is on, which the machine's agent settings decide.
     let empty = text_of(&agents, "empty").unwrap_or_default();
@@ -473,11 +473,11 @@ fn the_tabs_and_todays_notes_show_under_the_field() {
     );
 
     let cycle = |mark: &str| selected(&at(mark));
-    assert_eq!(cycle("tab1"), ["tab-brief"]);
-    assert_eq!(cycle("tab2"), ["tab-agents"]);
-    assert_eq!(cycle("tab3"), ["tab-hooks"]);
-    assert_eq!(cycle("tab4"), ["tab-settings"]);
-    assert_eq!(cycle("shift-tab"), ["tab-hooks"]);
+    assert_eq!(cycle("tab1"), ["tab-agents"]);
+    assert_eq!(cycle("tab2"), ["tab-hooks"]);
+    assert_eq!(cycle("tab3"), ["tab-settings"]);
+    assert_eq!(cycle("tab4"), ["tab-today"]);
+    assert_eq!(cycle("shift-tab"), ["tab-settings"]);
 
     let picked = at("picked");
     let highlighted: Vec<usize> = list_rows(&picked)
@@ -735,7 +735,7 @@ fn the_agents_tab_lists_the_live_sessions_in_state_order() {
         }),
         3,
     );
-    let shown = tree(&script, &home, "cmd3", &dir.join("cmd3.json"));
+    let shown = tree(&script, &home, "cmd2", &dir.join("cmd2.json"));
     assert_eq!(selected(&shown), ["tab-agents"]);
     assert_eq!(
         text_of(&shown, "label").as_deref(),

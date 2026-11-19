@@ -51,7 +51,7 @@ enum AgentsCommand {
         #[arg(long, value_name = "KEY=service/account")]
         secret: Vec<String>,
     },
-    /// Remove an agent profile. Refused while brief.agent or summary.agent names it.
+    /// Remove an agent profile. Refused while summary.agent names it.
     Remove { id: AgentId },
     /// Change what an agent may read.
     Policy {
@@ -59,8 +59,8 @@ enum AgentsCommand {
         #[arg(value_enum)]
         policy: Policy,
     },
-    /// List the models an agent offers and the efforts each takes, the values brief.model,
-    /// brief.effort, summary.model and summary.effort accept. Starts the agent without a prompt.
+    /// List the models an agent offers and the efforts each takes, the values summary.model and
+    /// summary.effort accept. Starts the agent without a prompt.
     Models {
         id: AgentId,
         /// Print what the last read cached instead of starting the agent.

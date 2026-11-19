@@ -84,7 +84,13 @@ fn dead_pid() -> u32 {
 fn next_slot_skips_weekend() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    scheduled(&paths, "brief", "Morning brief", Some(WEEKDAYS), "08:30");
+    scheduled(
+        &paths,
+        "standup",
+        "Morning standup",
+        Some(WEEKDAYS),
+        "08:30",
+    );
 
     let friday_evening = zoned("2026-11-13T19:00[America/Chicago]");
     let overview = HookOverview::load(&paths, &friday_evening);
@@ -103,7 +109,7 @@ fn next_slot_skips_weekend() {
 fn next_slot_today_has_no_day_and_tomorrow_says_so() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    scheduled(&paths, "brief", "Morning brief", None, "08:30");
+    scheduled(&paths, "standup", "Morning standup", None, "08:30");
 
     let early = zoned("2026-11-13T07:00[America/Chicago]");
     let late = zoned("2026-11-13T09:00[America/Chicago]");
@@ -134,7 +140,13 @@ fn a_weekly_hook_a_week_out_is_next_week_not_today() {
 fn next_runs_follow_the_zone_of_now() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    scheduled(&paths, "brief", "Morning brief", Some(WEEKDAYS), "08:30");
+    scheduled(
+        &paths,
+        "standup",
+        "Morning standup",
+        Some(WEEKDAYS),
+        "08:30",
+    );
     let friday: Timestamp = "2026-11-13T10:00:00Z".parse().unwrap();
 
     let tokyo = friday.to_zoned(TimeZone::get("Asia/Tokyo").unwrap());
@@ -162,7 +174,7 @@ fn scheduled_hooks_list_by_next_slot_then_manual_hooks_by_id() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
     scheduled(&paths, "a-changelog", "End-of-day changelog", None, "18:00");
-    scheduled(&paths, "z-brief", "Morning brief", None, "08:30");
+    scheduled(&paths, "z-standup", "Morning standup", None, "08:30");
     manual(&paths, "b-manual", "By hand");
     manual(&paths, "a-manual", "By hand too");
 
@@ -170,7 +182,7 @@ fn scheduled_hooks_list_by_next_slot_then_manual_hooks_by_id() {
 
     assert_eq!(
         ids(&overview),
-        ["z-brief", "a-changelog", "a-manual", "b-manual"]
+        ["z-standup", "a-changelog", "a-manual", "b-manual"]
     );
     assert!(overview.rows[0].scheduled() && !overview.rows[2].scheduled());
     assert_eq!(overview.rows[2].next, None);
@@ -180,7 +192,7 @@ fn scheduled_hooks_list_by_next_slot_then_manual_hooks_by_id() {
 fn disabled_hook_is_hidden() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    scheduled(&paths, "brief", "Morning brief", None, "08:30");
+    scheduled(&paths, "standup", "Morning standup", None, "08:30");
     write_hook(
         &paths,
         "off",
@@ -191,7 +203,7 @@ fn disabled_hook_is_hidden() {
 
     let overview = load(&paths, "2026-11-13T07:00[America/Chicago]");
 
-    assert_eq!(ids(&overview), ["brief"]);
+    assert_eq!(ids(&overview), ["standup"]);
     assert!(overview.errors.is_empty());
 }
 

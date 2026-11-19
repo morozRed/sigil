@@ -71,8 +71,9 @@ impl From<NoteId> for String {
 #[serde(rename_all = "snake_case")]
 pub enum NoteKind {
     Scrap,
-    Brief,
     AgentSession,
+    /// `brief` is the kind the removed morning brief wrote, so its old notes read as hook output.
+    #[serde(alias = "brief")]
     HookOutput,
 }
 

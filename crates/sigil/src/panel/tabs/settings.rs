@@ -101,10 +101,7 @@ impl Row {
 /// What an agent setting does, said above its choices.
 pub fn agent_purpose(setting: Setting) -> &'static str {
     match setting {
-        Setting::BriefAgent => "Writes the morning brief from your notes",
         Setting::SummaryAgent => "Sums up today's notes on the Today tab",
-        Setting::BriefModel => "Which model writes the morning brief",
-        Setting::BriefEffort => "How hard it thinks about the brief",
         Setting::SummaryModel => "Which model sums up the day",
         Setting::SummaryEffort => "How hard it thinks about the summary",
         _ => "",
@@ -295,7 +292,7 @@ pub fn rows(
     }
     rows.push(Row::label_saying(
         "Agents",
-        "ACP agents that write the Brief and the Summary",
+        "ACP agents that write the Summary",
     ));
     for agent in config.known_agents() {
         let (words, warn) = agent_words(status_of(agents, agent.id()));

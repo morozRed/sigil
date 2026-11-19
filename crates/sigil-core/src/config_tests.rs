@@ -44,6 +44,19 @@ fn a_misspelled_key_is_an_error_not_a_silent_default() {
 }
 
 #[test]
+fn the_retired_brief_section_is_ignored() {
+    let text = "brief:\n  agent: claude\n  open_on_summon: true\nhotkey: ctrl+space\n";
+    let config = Config::parse(text).expect("an old config still loads");
+    assert_eq!(config.hotkey, "ctrl+space");
+    assert_eq!(
+        Config::parse("brief: {agent: claude}\n"),
+        Ok(Config::default())
+    );
+    let error = Config::parse("brief: {}\nnotes-dir: x\n").expect_err("typo");
+    assert!(error.contains("notes-dir"), "{error}");
+}
+
+#[test]
 fn load_names_the_file_when_it_does_not_parse() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.yaml");

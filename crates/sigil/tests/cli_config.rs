@@ -52,10 +52,10 @@ fn list_on_a_fresh_home_shows_the_defaults() {
     assert!(out.lines().any(|l| l.starts_with("hotkey")), "{out}");
     let notes = out.lines().find(|l| l.starts_with("notes_dir")).unwrap();
     assert!(notes.ends_with('-'), "{notes}");
-    assert_eq!(out.lines().count(), 14);
+    assert_eq!(out.lines().count(), 10);
     let json = ok(home.path(), &["config", "list", "--json"]);
     assert!(json.contains("\"notes_dir\": null"), "{json}");
-    assert!(json.contains("\"brief.open_on_summon\": "), "{json}");
+    assert!(json.contains("\"updates.install\": "), "{json}");
     assert!(json.contains("\"summary.model\": null"), "{json}");
 }
 
@@ -72,7 +72,7 @@ fn set_then_get_round_trips_each_kind_and_keeps_comments() {
         ("summary.timeout_seconds", "90"),
         ("updates.interval_hours", "12"),
         ("summary.model", "haiku"),
-        ("brief.effort", "high"),
+        ("summary.effort", "high"),
     ] {
         let line = ok(home.path(), &["config", "set", key, value]);
         assert_eq!(
@@ -261,7 +261,7 @@ fn the_built_in_claude_is_listed_and_picked_without_an_agents_entry() {
     );
     let said = fails(
         home.path(),
-        &["config", "set", "brief.agent", "nope", "--yes"],
+        &["config", "set", "summary.agent", "nope", "--yes"],
         1,
     );
     assert!(said.contains("Known agents: claude"), "{said}");

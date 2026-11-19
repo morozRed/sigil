@@ -23,7 +23,7 @@ pub struct Search {
     /// Only notes with this tag, with or without the `#`. Repeat to require more tags.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<Tag>,
-    /// Only notes of this kind: scrap (a capture), brief, agent_session or hook_output. Repeat
+    /// Only notes of this kind: scrap (a capture), agent_session or hook_output. Repeat
     /// to allow more kinds.
     #[arg(long = "kind", value_name = "KIND", value_parser = note_kind)]
     kinds: Vec<NoteKind>,
@@ -123,10 +123,9 @@ impl Search {
 fn note_kind(name: &str) -> Result<NoteKind, String> {
     match name {
         "scrap" => Ok(NoteKind::Scrap),
-        "brief" => Ok(NoteKind::Brief),
         "agent_session" => Ok(NoteKind::AgentSession),
         "hook_output" => Ok(NoteKind::HookOutput),
-        _ => Err("expected scrap, brief, agent_session or hook_output".into()),
+        _ => Err("expected scrap, agent_session or hook_output".into()),
     }
 }
 
@@ -162,7 +161,6 @@ mod tests {
     fn kind_names_match_the_frontmatter() {
         for kind in [
             NoteKind::Scrap,
-            NoteKind::Brief,
             NoteKind::AgentSession,
             NoteKind::HookOutput,
         ] {

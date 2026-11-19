@@ -241,7 +241,7 @@ fn turning_an_agent_hook_off_needs_no_confirmation() {
 #[test]
 fn cmd_r_runs_the_hook_once_until_it_finishes() {
     let paths = home("run");
-    write(&paths, "a", "Morning brief", "", DAILY, STEPS);
+    write(&paths, "a", "Morning standup", "", DAILY, STEPS);
     let (mut p, _) = panel(&paths, "");
     let id = p.tabs.hooks.rows[0].key.clone();
     pick(&mut p, &id);
@@ -250,14 +250,14 @@ fn cmd_r_runs_the_hook_once_until_it_finishes() {
     assert_eq!(
         effects,
         vec![
-            Effect::Toast("Running Morning brief…".into()),
+            Effect::Toast("Running Morning standup…".into()),
             Effect::RunHook { id: "a".into() }
         ]
     );
     assert!(key(&mut p, cmd('r')).is_empty(), "no second copy");
     assert_eq!(
         note(&p).as_deref(),
-        Some("Morning brief is already running")
+        Some("Morning standup is already running")
     );
     assert!(p.field_note().unwrap().warn);
 
@@ -485,7 +485,7 @@ fn cancelling_a_hook_edit_leaves_the_capture_draft_untouched() {
 #[test]
 fn new_hook_asks_for_a_title_and_creates_it() {
     let paths = home("new");
-    write(&paths, "brief", "Brief", "", DAILY, STEPS);
+    write(&paths, "standup", "Standup", "", DAILY, STEPS);
     let (mut p, now) = panel(&paths, "");
     pick(&mut p, super::super::tabs::hook_rows::NEW_ID);
 
@@ -532,7 +532,7 @@ fn new_hook_asks_for_a_title_and_creates_it() {
 #[test]
 fn a_created_hook_is_picked_and_expanded_when_the_list_lands() {
     let paths = home("created");
-    write(&paths, "brief", "Brief", "", DAILY, STEPS);
+    write(&paths, "standup", "Standup", "", DAILY, STEPS);
     let (mut p, now) = panel(&paths, "");
     let made = write(
         &paths,
@@ -560,32 +560,6 @@ fn a_created_hook_is_picked_and_expanded_when_the_list_lands() {
     let picked = p.tabs.hooks.picked_item().expect("a pick");
     assert_eq!(p.tabs.hooks.rows[picked.hook.unwrap()].path, made);
     assert!(p.tabs.hooks.expanded.is_some());
-    let _ = fs::remove_dir_all(&paths.home);
-}
-
-#[test]
-fn setting_up_the_brief_needs_an_agent_and_a_second_press() {
-    let paths = home("brief");
-    let (mut p, _) = panel(&paths, "");
-    pick(&mut p, super::super::tabs::hook_rows::BRIEF_ID);
-
-    assert!(key(&mut p, press(Key::Enter)).is_empty());
-    assert_eq!(p.mode, Mode::Capture, "nothing to confirm without an agent");
-    let shown = p.field_note().unwrap();
-    assert_eq!(
-        (shown.words.as_str(), shown.warn),
-        ("Set Brief agent in Settings first", true)
-    );
-
-    let (mut p, _) = panel(&paths, "brief:\n  agent: codex\n");
-    pick(&mut p, super::super::tabs::hook_rows::BRIEF_ID);
-    assert!(key(&mut p, press(Key::Enter)).is_empty());
-    assert_eq!(
-        note(&p).as_deref(),
-        Some("Sends your notes to codex's provider · space or ↵ confirm · esc cancel")
-    );
-    assert_eq!(key(&mut p, space()), vec![Effect::SetupBrief]);
-    assert_eq!(p.mode, Mode::Capture);
     let _ = fs::remove_dir_all(&paths.home);
 }
 
@@ -633,7 +607,9 @@ fn switching_tabs_or_dismissing_cancels_a_hook_edit() {
     p.select_tab(Tab::Hooks);
     reload(&mut p, &paths);
     p.mode = Mode::HookConfirm {
-        turn: HookTurn::Brief,
+        turn: HookTurn::Enable {
+            path: p.tabs.hooks.rows[0].path.clone(),
+        },
         agent: "claude".into(),
     };
     p.on_dismiss();

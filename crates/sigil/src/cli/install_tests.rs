@@ -192,8 +192,8 @@ fn uninstall_takes_the_app_and_its_hook_jobs_and_leaves_lane_bundles_and_others(
     let launchd = Fake::default();
     let mine = [
         BUNDLE_ID.to_owned(),
-        format!("{BUNDLE_ID}.hook.morning-brief"),
-        format!("{BUNDLE_ID}.hook.0f1e2d3c.morning-brief"),
+        format!("{BUNDLE_ID}.hook.morning-standup"),
+        format!("{BUNDLE_ID}.hook.0f1e2d3c.morning-standup"),
     ];
     let theirs = [format!("{BUNDLE_ID}.swarm1"), "com.example.other".to_owned()];
     for label in mine.iter().chain(&theirs) {

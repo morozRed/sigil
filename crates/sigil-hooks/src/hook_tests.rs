@@ -109,14 +109,16 @@ fn missed_window_defaults_to_twelve_hours() {
 
 #[test]
 fn yml_file_is_an_error_naming_the_file() {
-    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE), ("brief.yml", FIXTURE)]);
+    let dir = hooks_dir(&[("daily-note.yaml", FIXTURE), ("standup.yml", FIXTURE)]);
     let loaded = Hooks::load(dir.path());
     let ids: Vec<&str> = loaded.hooks.iter().map(|hook| hook.id.as_str()).collect();
     assert_eq!(ids, ["daily-note"]);
-    let error = loaded.error_for("brief").expect("brief.yml is reported");
+    let error = loaded
+        .error_for("standup")
+        .expect("standup.yml is reported");
     let error = error.to_string();
-    assert!(error.contains("brief.yml"), "names the file: {error}");
-    assert!(error.contains("rename it to brief.yaml"), "{error}");
+    assert!(error.contains("standup.yml"), "names the file: {error}");
+    assert!(error.contains("rename it to standup.yaml"), "{error}");
 }
 
 #[test]
@@ -133,10 +135,10 @@ fn extension_matches_in_any_case() {
 
 #[test]
 fn a_broken_canonical_file_wins_over_mixed_case_duplicates() {
-    let canonical = hooks_dir(&[("brief.yaml", "title: [broken")]);
-    let mixed = hooks_dir(&[("brief.YAML", FIXTURE)]);
-    let lower_path = canonical.path().join("brief.yaml");
-    let upper_path = mixed.path().join("brief.YAML");
+    let canonical = hooks_dir(&[("standup.yaml", "title: [broken")]);
+    let mixed = hooks_dir(&[("standup.YAML", FIXTURE)]);
+    let lower_path = canonical.path().join("standup.yaml");
+    let upper_path = mixed.path().join("standup.YAML");
     let (files, errors) = load_files_from([upper_path.clone(), lower_path.clone()]);
 
     assert!(files.is_empty());
@@ -145,7 +147,7 @@ fn a_broken_canonical_file_wins_over_mixed_case_duplicates() {
         hooks: Vec::new(),
         errors,
     };
-    let primary = loaded.error_for("brief").unwrap();
+    let primary = loaded.error_for("standup").unwrap();
     assert_eq!(primary.path, lower_path);
     let duplicate = loaded
         .errors
@@ -153,7 +155,7 @@ fn a_broken_canonical_file_wins_over_mixed_case_duplicates() {
         .find(|error| error.is_duplicate())
         .unwrap();
     assert_eq!(duplicate.path, upper_path);
-    assert!(duplicate.reason.contains("brief.yaml"));
+    assert!(duplicate.reason.contains("standup.yaml"));
     assert!(
         duplicate
             .reason
@@ -163,10 +165,10 @@ fn a_broken_canonical_file_wins_over_mixed_case_duplicates() {
 
 #[test]
 fn mixed_case_duplicates_use_lexical_filename_order() {
-    let first = hooks_dir(&[("brief.YAML", FIXTURE)]);
-    let second = hooks_dir(&[("brief.Yaml", "title: [broken")]);
-    let first_path = first.path().join("brief.YAML");
-    let second_path = second.path().join("brief.Yaml");
+    let first = hooks_dir(&[("standup.YAML", FIXTURE)]);
+    let second = hooks_dir(&[("standup.Yaml", "title: [broken")]);
+    let first_path = first.path().join("standup.YAML");
+    let second_path = second.path().join("standup.Yaml");
     let (files, errors) = load_files_from([second_path.clone(), first_path.clone()]);
 
     assert_eq!(files.len(), 1);

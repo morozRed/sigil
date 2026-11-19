@@ -120,11 +120,6 @@ impl Row {
             ..Row::default()
         }
     }
-
-    /// The file is `brief.yaml`, loaded or not, so the brief needs no setting up.
-    pub fn is_brief(&self) -> bool {
-        self.path.file_stem().is_some_and(|stem| stem == "brief")
-    }
 }
 
 fn key_of(path: &std::path::Path) -> String {
@@ -272,9 +267,6 @@ fn list(state: &TabsState, items: &[Item]) -> El {
                     .find(|(f, _)| f == field)
                     .map_or("", |(_, value)| value.as_str());
                 small_line(&item.id, field.title(), value, picked, true)
-            }
-            (RowKind::SetupBrief, _) => {
-                small_line(&item.id, "Set up morning brief", "", picked, false)
             }
             _ => small_line(&item.id, "New hook…", "", picked, false),
         };

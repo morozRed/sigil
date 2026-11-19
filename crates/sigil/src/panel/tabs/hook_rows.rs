@@ -10,7 +10,6 @@ use sigil_hooks::edit::Field;
 use super::hooks::{ACTION_HEIGHT, FIELD_HEIGHT, HookList, ROW_HEIGHT};
 
 pub const NEW_ID: &str = "hook-new";
-pub const BRIEF_ID: &str = "hook-setup-brief";
 
 /// Between a hook's key and the name of one of its fields in the field row's id.
 const FIELD_JOIN: char = '\u{b7}';
@@ -21,8 +20,6 @@ pub enum RowKind {
     Hook,
     /// One editable field of the expanded hook.
     Field(Field),
-    /// Installs the built-in morning brief, shown while there is no `brief.yaml`.
-    SetupBrief,
     /// Starts a new hook from its title.
     NewHook,
 }
@@ -40,7 +37,7 @@ impl Item {
         match self.kind {
             RowKind::Hook => ROW_HEIGHT,
             RowKind::Field(_) => FIELD_HEIGHT,
-            RowKind::SetupBrief | RowKind::NewHook => ACTION_HEIGHT,
+            RowKind::NewHook => ACTION_HEIGHT,
         }
     }
 }
@@ -71,13 +68,6 @@ impl HookList {
                     hook: Some(at),
                 }));
             }
-        }
-        if !self.rows.iter().any(|row| row.is_brief()) {
-            items.push(Item {
-                id: BRIEF_ID.to_owned(),
-                kind: RowKind::SetupBrief,
-                hook: None,
-            });
         }
         items.push(Item {
             id: NEW_ID.to_owned(),

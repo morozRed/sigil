@@ -179,14 +179,14 @@ fn while_the_options_are_read_default_is_still_a_way_through() {
 
 #[test]
 fn esc_mid_pass_saves_nothing_and_off_clears_the_model_and_effort() {
-    let (mut p, _) = settings("brief:\n  agent: claude\n  model: sonnet\n");
-    open(&mut p, "setting-brief.agent");
+    let (mut p, _) = settings("summary:\n  agent: claude\n  model: sonnet\n");
+    open(&mut p, "setting-summary.agent");
     key(&mut p, Key::Enter);
     assert!(p.on_escape().is_empty());
     assert_eq!(p.mode, Mode::Capture);
     assert!(p.agent_pick.is_none());
 
-    open(&mut p, "setting-brief.agent");
+    open(&mut p, "setting-summary.agent");
     let off = lefts(&p).iter().position(|left| left == "None").unwrap() - 1;
     for _ in 0..off {
         key(&mut p, Key::Down);
@@ -194,9 +194,9 @@ fn esc_mid_pass_saves_nothing_and_off_clears_the_model_and_effort() {
     assert_eq!(
         key(&mut p, Key::Enter),
         save_all(&[
-            (Setting::BriefAgent, None),
-            (Setting::BriefModel, None),
-            (Setting::BriefEffort, None),
+            (Setting::SummaryAgent, None),
+            (Setting::SummaryModel, None),
+            (Setting::SummaryEffort, None),
         ])
     );
 }

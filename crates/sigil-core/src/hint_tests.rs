@@ -71,7 +71,7 @@ fn a_todo_phrase_inside_a_longer_word_is_not_todo() {
 #[test]
 fn ending_with_a_question_mark_is_a_question() {
     assert_eq!(
-        intent("does the brief run on weekends?"),
+        intent("does the hook run on weekends?"),
         Some(Intent::Question)
     );
     assert_eq!(
@@ -90,7 +90,7 @@ fn the_design_tag_rows_tag_their_words() {
         ("bench the parser", "perf"),
         ("virtual_rows scroll", "perf"),
         ("perf notes", "perf"),
-        ("brief ran late", "hooks"),
+        ("hook ran late", "hooks"),
         ("hook failed", "hooks"),
     ] {
         assert_eq!(hint(line).tag, tag(expected), "{line}");
@@ -114,7 +114,7 @@ fn first_intent_rule_wins() {
 
 #[test]
 fn first_tag_rule_wins() {
-    assert_eq!(hint("auth perf brief").tag, tag("router"));
+    assert_eq!(hint("auth perf hook").tag, tag("router"));
     assert_eq!(hint("hook perf").tag, tag("perf"));
 }
 
@@ -157,7 +157,7 @@ fn matches_summon_html_examples() {
             tag("perf"),
         ),
         (
-            "does the brief run on weekends?",
+            "does the hook run on weekends?",
             Some(Intent::Question),
             tag("hooks"),
         ),

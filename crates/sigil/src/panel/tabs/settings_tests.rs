@@ -85,13 +85,13 @@ fn values_read_with_their_units() {
     };
     assert_eq!(value("Summon hotkey"), "cmd+shift+space");
     assert_eq!(value("Notes folder"), "Not set");
-    assert_eq!(value("Brief agent"), "Not set");
-    assert_eq!(value("Open on Brief"), "On");
+    assert_eq!(value("Summary agent"), "Not set");
+    assert_eq!(value("Install updates"), "On");
     assert_eq!(value("Summary refresh"), "10 min");
     assert_eq!(value("Summary timeout"), "60 s");
     assert_eq!(value("Update interval"), "24 h");
-    let off = config("brief:\n  open_on_summon: false\n");
-    assert_eq!(format_value(Setting::BriefOpenOnSummon, &off), "Off");
+    let off = config("updates:\n  install: false\n");
+    assert_eq!(format_value(Setting::UpdatesInstall, &off), "Off");
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn up_and_down_skip_the_labels_and_wrap() {
     let rows = rows(&Config::default(), None, &[], None, &Vec::new());
     let mut tab = SettingsTab::default();
     assert_eq!(tab.pick(&rows, false).as_deref(), Some("setting-hotkey"));
-    for _ in 1..10 {
+    for _ in 1..8 {
         tab.pick(&rows, false);
     }
     assert_eq!(tab.picked.as_deref(), Some("setting-updates.install"));
@@ -290,7 +290,7 @@ fn up_from_nothing_picks_the_last_row() {
 #[test]
 fn the_pick_follows_its_row_when_the_rows_change() {
     let before = rows(&Config::default(), None, &[], None, &Vec::new());
-    let tab = tab_picking("setting-brief.open_on_summon");
+    let tab = tab_picking("setting-updates.install");
     let with_notice = rows(&Config::default(), Some("oops"), &[], None, &Vec::new());
     assert!(with_notice.len() > before.len());
     assert_eq!(
@@ -298,7 +298,7 @@ fn the_pick_follows_its_row_when_the_rows_change() {
         Some(
             with_notice
                 .iter()
-                .position(|r| r.id == "setting-brief.open_on_summon")
+                .position(|r| r.id == "setting-updates.install")
                 .unwrap()
         ),
         "a row keeps its pick by id when another row appears above it"

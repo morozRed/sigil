@@ -21,7 +21,7 @@ fn hook(home: &Path, id: &str, title: &str, trigger: &str) {
     fs::write(folder.join(format!("{id}.yaml")), yaml).expect("hook");
 }
 
-const BRIEF: &str =
+const STANDUP: &str =
     "trigger:\n  schedule:\n    weekdays: [mon, tue, wed, thu, fri]\n    at: \"08:30\"\n";
 const CHANGELOG: &str = "trigger:\n  schedule:\n    at: \"18:00\"\n";
 
@@ -92,9 +92,9 @@ const FRIDAY_EVENING: &str = "2026-11-13T19:00:00-06:00";
 fn the_hooks_tab_lists_next_runs_and_last_results() {
     let dir = scratch("panel-hooks-design");
     let home = dir.join("home");
-    hook(&home, "brief", "Morning brief", BRIEF);
+    hook(&home, "standup", "Standup", STANDUP);
     hook(&home, "changelog", "End-of-day changelog", CHANGELOG);
-    ran(&home, "brief", "2026-11-13T14:30:00Z", RunOutcome::Ok);
+    ran(&home, "standup", "2026-11-13T14:30:00Z", RunOutcome::Ok);
 
     let tree = tree(
         &home,
@@ -112,12 +112,12 @@ fn the_hooks_tab_lists_next_runs_and_last_results() {
             "tomorrow",
             "not run yet",
             "08:30",
-            "Morning brief",
+            "Standup",
             "Monday",
             "ran 41 s, today 08:30",
         ]
         .map(str::to_owned),
-        "the changelog is next at 18:00 tomorrow, and the weekday brief skips the weekend"
+        "the changelog is next at 18:00 tomorrow, and the weekday standup skips the weekend"
     );
     assert_eq!(
         elements(&tree)
@@ -137,10 +137,10 @@ fn the_hooks_tab_lists_next_runs_and_last_results() {
 fn a_failed_run_and_a_bad_file_show_in_orange() {
     let dir = scratch("panel-hooks-failed");
     let home = dir.join("home");
-    hook(&home, "brief", "Morning brief", BRIEF);
+    hook(&home, "standup", "Standup", STANDUP);
     ran(
         &home,
-        "brief",
+        "standup",
         "2026-11-13T14:30:00Z",
         RunOutcome::Failed("unknown variable {{nope}}".into()),
     );
@@ -180,7 +180,7 @@ fn a_failed_run_and_a_bad_file_show_in_orange() {
 fn next_runs_follow_the_local_time_zone() {
     let dir = scratch("panel-hooks-zone");
     let home = dir.join("home");
-    hook(&home, "brief", "Morning brief", BRIEF);
+    hook(&home, "standup", "Standup", STANDUP);
     let instant = "2026-11-13T10:00:00Z";
     let next = |zone: &str| {
         let out = dir.join(format!("{}.json", zone.replace('/', "-")));
@@ -189,12 +189,12 @@ fn next_runs_follow_the_local_time_zone() {
 
     assert_eq!(
         next("Asia/Tokyo"),
-        ["08:30", "Morning brief", "Monday", "not run yet"].map(str::to_owned),
+        ["08:30", "Standup", "Monday", "not run yet"].map(str::to_owned),
         "Friday 19:00 in Tokyo"
     );
     assert_eq!(
         next("America/Chicago"),
-        ["08:30", "Morning brief", "not run yet"].map(str::to_owned),
+        ["08:30", "Standup", "not run yet"].map(str::to_owned),
         "Friday 04:00 in Chicago, so this morning"
     );
 }
@@ -203,7 +203,7 @@ fn next_runs_follow_the_local_time_zone() {
 fn two_downs_pick_the_second_hook() {
     let dir = scratch("panel-hooks-pick");
     let home = dir.join("home");
-    hook(&home, "brief", "Morning brief", BRIEF);
+    hook(&home, "standup", "Standup", STANDUP);
     hook(&home, "changelog", "End-of-day changelog", CHANGELOG);
 
     let tree = tree(

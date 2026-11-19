@@ -125,7 +125,6 @@ impl Host {
                     self.apply_hook_edit(path, field, value)
                 }
                 Effect::CreateHook { title } => self.create_hook(title),
-                Effect::SetupBrief => self.setup_brief(tx),
                 Effect::Toast(words) => {
                     let wake = self.panel.show_toast(self.now(tx), words);
                     self.run(wake, tx);
@@ -249,10 +248,6 @@ impl Setup {
         host.panel.tabs.attach(paths.clone());
         host.panel
             .tabs
-            .enable_brief_on_summon(self.config.brief.open_on_summon);
-        host.panel.tabs.brief.request();
-        host.panel
-            .tabs
             .settings
             .attach(paths.clone(), self.config.clone());
         host.panel.tabs.today_summary.attach(paths, self.config);
@@ -354,15 +349,6 @@ fn on_url(s: &mut Host, raw: &str, tx: &mut Tx) {
     match url::parse(raw) {
         Ok(Url::Summon) if !s.panel.shown => on_hotkey(s, tx),
         Ok(Url::Summon) => s.run(vec![Effect::Focus], tx),
-        Ok(Url::Brief) => {
-            if !s.panel.shown {
-                on_hotkey(s, tx);
-            } else {
-                s.run([Effect::Focus], tx);
-            }
-            s.panel.tabs.show_brief();
-            s.panel.tabs.brief.request();
-        }
         Ok(Url::Open(id)) => app::open_note(id),
         Ok(Url::Quit) => {
             let effects = s.panel.on_quit();

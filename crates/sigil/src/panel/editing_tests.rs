@@ -105,16 +105,16 @@ fn type_value(p: &mut Panel, now: Instant, text: &str) -> Vec<Effect> {
 const CODEX: &str = "agents:\n  - id: codex\n    command: /bin/codex-acp\n";
 
 #[test]
-fn cmd_5_and_cmd_comma_select_the_settings_tab() {
+fn cmd_4_and_cmd_comma_select_the_settings_tab() {
     let (mut p, _) = settings("");
     p.select_tab(Tab::Today);
-    p.on_field_key(&cmd_key(Key::Command('5')));
+    p.on_field_key(&cmd_key(Key::Command('4')));
     assert_eq!(p.tabs.tab, Tab::Settings);
     p.select_tab(Tab::Agents);
     p.on_field_key(&cmd_key(Key::Command(',')));
     assert_eq!(p.tabs.tab, Tab::Settings, "⌘, selects it from any tab");
     assert_eq!(Tab::Settings.name(), "Settings");
-    assert_eq!(Tab::Settings.digit(), '5');
+    assert_eq!(Tab::Settings.digit(), '4');
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn with_a_line_typed_up_down_and_enter_stay_with_the_field() {
     let (mut p, now) = settings("");
     p.edit.insert("a line");
     p.on_text_changed(now);
-    pick(&mut p, "setting-brief.open_on_summon");
+    pick(&mut p, "setting-updates.install");
     assert_eq!(p.on_field_key(&press(Key::Down)), None);
     assert_eq!(p.on_field_key(&press(Key::Enter)), None);
     assert_eq!(p.mode, Mode::Capture);
@@ -160,7 +160,7 @@ fn with_a_line_typed_up_down_and_enter_stay_with_the_field() {
 #[test]
 fn a_typed_capture_line_on_the_settings_tab_still_commits_on_enter() {
     let (mut p, now) = settings("");
-    pick(&mut p, "setting-brief.open_on_summon");
+    pick(&mut p, "setting-updates.install");
     p.edit.insert("buy milk");
     p.on_text_changed(now);
     assert_eq!(
@@ -179,16 +179,13 @@ fn a_typed_capture_line_on_the_settings_tab_still_commits_on_enter() {
 #[test]
 fn enter_on_a_bool_applies_the_flipped_value_at_once() {
     let (mut p, _) = settings("");
-    let effects = open(&mut p, "setting-brief.open_on_summon");
-    assert_eq!(
-        effects,
-        vec![set(Setting::BriefOpenOnSummon, Some("false"))]
-    );
+    let effects = open(&mut p, "setting-updates.install");
+    assert_eq!(effects, vec![set(Setting::UpdatesInstall, Some("false"))]);
     assert_eq!(p.mode, Mode::Capture, "a bool has nothing to type");
-    let (mut off, _) = settings("brief:\n  open_on_summon: false\n");
+    let (mut off, _) = settings("updates:\n  install: false\n");
     assert_eq!(
-        open(&mut off, "setting-brief.open_on_summon"),
-        vec![set(Setting::BriefOpenOnSummon, Some("true"))]
+        open(&mut off, "setting-updates.install"),
+        vec![set(Setting::UpdatesInstall, Some("true"))]
     );
 }
 
@@ -337,14 +334,14 @@ fn a_long_reason_is_truncated() {
 }
 
 #[test]
-fn naming_an_agent_for_the_brief_asks_twice() {
+fn naming_an_agent_for_the_summary_asks_twice() {
     let (mut p, now) = settings(CODEX);
-    open(&mut p, "setting-brief.agent");
+    open(&mut p, "setting-summary.agent");
     assert!(matches!(p.mode, Mode::Choosing { at: 0, .. }));
     let rows = p.settings_rows();
     assert_eq!(
         rows.iter().map(|row| row.left.as_str()).collect::<Vec<_>>(),
-        ["Brief agent", "Claude Code", "codex", "Custom agent…"],
+        ["Summary agent", "Claude Code", "codex", "Custom agent…"],
         "the built-in, the configured agents, then a custom one, under what the setting does"
     );
     p.on_field_key(&press(Key::Down));
@@ -356,13 +353,16 @@ fn naming_an_agent_for_the_brief_asks_twice() {
         Some("Sends your notes to codex's provider · ↵ confirm · esc cancel".to_owned())
     );
     let second = p.on_input_submit(now);
-    assert_eq!(second, vec![save_agent(Setting::BriefAgent, Some("codex"))]);
+    assert_eq!(
+        second,
+        vec![save_agent(Setting::SummaryAgent, Some("codex"))]
+    );
 }
 
 #[test]
 fn the_built_in_agent_is_picked_by_its_label_and_confirmed_by_its_provider() {
     let (mut p, now) = settings("");
-    open(&mut p, "setting-brief.agent");
+    open(&mut p, "setting-summary.agent");
     let rows = p.settings_rows();
     assert_eq!(rows[1].left, "Claude Code");
     assert_eq!(
@@ -377,7 +377,7 @@ fn the_built_in_agent_is_picked_by_its_label_and_confirmed_by_its_provider() {
     );
     assert_eq!(
         p.on_input_submit(now),
-        vec![save_agent(Setting::BriefAgent, Some("claude"))]
+        vec![save_agent(Setting::SummaryAgent, Some("claude"))]
     );
 }
 
@@ -399,7 +399,7 @@ fn a_choice_shows_the_status_the_worker_read_and_a_failure_in_orange() {
             },
         ),
     ];
-    open(&mut p, "setting-brief.agent");
+    open(&mut p, "setting-summary.agent");
     let rows = p.settings_rows();
     assert_eq!(rows[1].right, "uses your Claude Code login · ready");
     assert_eq!(
@@ -451,12 +451,12 @@ fn custom_agent_follows_the_agents_and_opens_a_command_field() {
 #[test]
 fn a_click_on_a_choice_picks_it() {
     let (mut p, _) = settings(CODEX);
-    open(&mut p, "setting-brief.agent");
+    open(&mut p, "setting-summary.agent");
     assert!(p.press_settings_row("choice-0").is_empty());
     assert!(matches!(
         p.mode,
         Mode::Choosing {
-            setting: Setting::BriefModel,
+            setting: Setting::SummaryModel,
             ..
         }
     ));
@@ -464,18 +464,18 @@ fn a_click_on_a_choice_picks_it() {
 
 #[test]
 fn unsetting_an_agent_needs_no_confirmation() {
-    let (mut p, _) = settings(&format!("{CODEX}brief:\n  agent: codex\n"));
-    open(&mut p, "setting-brief.agent");
-    assert_eq!(p.choices(Setting::BriefAgent).last(), Some(&Choice::Off));
+    let (mut p, _) = settings(&format!("{CODEX}summary:\n  agent: codex\n"));
+    open(&mut p, "setting-summary.agent");
+    assert_eq!(p.choices(Setting::SummaryAgent).last(), Some(&Choice::Off));
     p.on_field_key(&press(Key::Down));
     p.on_field_key(&press(Key::Down));
-    assert_eq!(enter(&mut p), vec![save_agent(Setting::BriefAgent, None)]);
+    assert_eq!(enter(&mut p), vec![save_agent(Setting::SummaryAgent, None)]);
 }
 
 #[test]
 fn escape_cancels_the_question_and_keeps_the_panel() {
     let (mut p, now) = settings(CODEX);
-    open(&mut p, "setting-brief.agent");
+    open(&mut p, "setting-summary.agent");
     enter(&mut p);
     let _ = now;
     assert!(p.on_escape().is_empty());
@@ -676,9 +676,9 @@ fn cmd_backspace_leaves_a_typed_line_to_the_field() {
 #[test]
 fn a_refused_removal_shows_its_reason_in_orange() {
     let (mut p, _) = settings(CODEX);
-    p.on_setting_refused("brief.agent still uses agent codex; change it first");
+    p.on_setting_refused("summary.agent still uses agent codex; change it first");
     let note = p.field_note().unwrap();
-    assert!(note.warn && note.words.starts_with("brief.agent still uses"));
+    assert!(note.warn && note.words.starts_with("summary.agent still uses"));
     p.on_field_key(&press(Key::Down));
     assert_eq!(p.field_note(), None, "the next key clears it");
 }
@@ -808,7 +808,7 @@ fn enter_on_a_tag_row_or_with_nothing_picked_does_nothing() {
 #[test]
 fn settings_keys_do_nothing_on_other_tabs() {
     let (mut p, _) = settings("");
-    pick(&mut p, "setting-brief.open_on_summon");
+    pick(&mut p, "setting-updates.install");
     p.select_tab(Tab::Today);
     assert_eq!(p.on_field_key(&press(Key::Enter)), None);
 }

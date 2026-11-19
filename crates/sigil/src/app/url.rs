@@ -10,7 +10,6 @@ use super::SCHEME;
 #[derive(Debug, PartialEq)]
 pub enum Url {
     Summon,
-    Brief,
     Open(NoteId),
     Quit,
 }
@@ -73,7 +72,6 @@ pub fn parse(raw: &str) -> Result<Url, Rejected> {
     let (host, query) = rest.split_once('?').unwrap_or((rest, ""));
     let host = host.strip_suffix('/').unwrap_or(host);
     match host.to_ascii_lowercase().as_str() {
-        "brief" => no_query("brief", query).map(|()| Url::Brief),
         "summon" => no_query("summon", query).map(|()| Url::Summon),
         "quit" => no_query("quit", query).map(|()| Url::Quit),
         "open" => note(query).map(Url::Open),

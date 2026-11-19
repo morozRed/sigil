@@ -19,7 +19,7 @@ BEGIN {
   enc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
   n = split("the a to of and in for on with fix add check review ship merge test build " \
     "router auth cache layout render frame scroll latency panel hotkey plate field note " \
-    "search index query reconcile walk stat fsync draft commit store hook brief agent " \
+    "search index query reconcile walk stat fsync draft commit store hook plan agent " \
     "session prompt summary today tab badge hint tag schema config launchd notify bundle " \
     "release cask sparkle rune metal window focus keyboard shortcut text input caret " \
     "spring motion opacity corner shadow graphite token width height padding margin " \

@@ -74,8 +74,6 @@ pub enum Effect {
     CreateHook {
         title: String,
     },
-    /// Starts `sigil hooks enable brief` as a child.
-    SetupBrief,
     /// Says something short at the field row's right end, which needs the clock the host has.
     Toast(String),
     Wake(Duration),
@@ -317,7 +315,7 @@ impl Panel {
     /// and says whether the view changed. While the Agents tab shows it also asks for the next
     /// reread.
     pub fn on_tabs_due(&mut self, now: Instant) -> (bool, Vec<Effect>) {
-        let landed = self.tabs.take_landed() | self.tabs.take_brief(self.shown);
+        let landed = self.tabs.take_landed();
         self.tabs.request_summon_summary(self.shown);
         let (revealed, wait) = self.tabs.on_due(now);
         let watching = self.shown && self.tabs.tab == Tab::Agents;

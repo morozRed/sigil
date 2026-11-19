@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use sigil_core::{AgentId, Config, HookId, Paths};
+use sigil_core::{AgentId, HookId, Paths};
 use sigil_hooks::catchup::{self, Silent, Ticked};
 use sigil_hooks::launchd::{self, Agents, Launchctl};
 use sigil_hooks::{Hooks as Loaded, RunLog, RunOutcome, Slot, Trigger, hook, runner};
@@ -58,10 +58,10 @@ enum HooksCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Turn a hook on. For the built-in morning brief this also installs its prompt.
+    /// Turn a hook on.
     Enable {
         id: String,
-        /// Profile to receive your notes. The brief defaults to brief.agent in config.yaml.
+        /// Profile to receive your notes.
         #[arg(long)]
         agent: Option<AgentId>,
     },
@@ -112,7 +112,7 @@ impl Hooks {
                 agent,
                 dry_run,
             } => fire(&paths, &id, &slot, agent, dry_run),
-            HooksCommand::Enable { id, agent } => enable(&paths, &id, agent),
+            HooksCommand::Enable { id, agent } => hooks_edit::enable(&paths, &id, agent),
             HooksCommand::Disable { id } => hooks_edit::disable(&paths, &id),
             HooksCommand::New { title, template } => hooks_edit::new(&paths, &title, template),
             HooksCommand::Show { id } => hooks_edit::show(&paths, &id),
@@ -286,75 +286,6 @@ fn fire(paths: &Paths, id: &str, slot: &str, agent: Option<AgentId>, dry_run: bo
         &Silent,
         &HookRuntime(paths),
     ))
-}
-
-fn enable(paths: &Paths, id: &str, agent: Option<AgentId>) -> ExitCode {
-    use sigil_core::writer::{Mode, write_atomic};
-
-    let known = hook::file_for_id(
-        &paths.hooks(),
-        &match id.parse::<HookId>() {
-            Ok(id) => id,
-            Err(error) => {
-                eprintln!("sigil hooks: {error}");
-                return ExitCode::from(2);
-            }
-        },
-    );
-    // The brief is installed from the built-in files only when its hook file is missing; once
-    // it exists, enabling it is an edit like any other hook's.
-    let exists = known.is_ok_and(|path| std::fs::symlink_metadata(path).is_ok());
-    if id != "brief" || exists {
-        return hooks_edit::enable(paths, id, agent);
-    }
-    let config = match Config::load(&paths.config_file()) {
-        Ok(config) => config,
-        Err(error) => return fail(error),
-    };
-    let agent = match agent.or_else(|| config.brief.agent.clone()) {
-        Some(agent) => agent,
-        None => return fail("name an agent with --agent or set brief.agent in config.yaml"),
-    };
-    if let Err(error) = sigil_acp::find(&config, Some(&agent)) {
-        return fail(error);
-    }
-    let prompt = paths.prompts().join("brief.md");
-    let yaml = include_str!("../../../../defaults/hooks/brief.yaml")
-        .replace("enabled: false", "enabled: true")
-        .replace("agent: claude", &format!("agent: {agent}"));
-    let hook = paths.hooks().join("brief.yaml");
-    let existing = match std::fs::symlink_metadata(&hook) {
-        Ok(meta) if !meta.is_file() => return fail("hooks/brief.yaml is not a regular file"),
-        Ok(_) => match hook::load(&hook) {
-            Ok(existing) if existing.enabled && existing.steps.iter().any(|step| {
-                matches!(step, sigil_hooks::Action::RunAgent { agent: current, .. } if *current == agent)
-            }) => true,
-            Ok(_) => return fail("hooks/brief.yaml already exists; edit it to change its settings"),
-            Err(error) => return fail(error),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return fail(error),
-    };
-    if let Err(error) = write_atomic(
-        &prompt,
-        include_bytes!("../../../../defaults/prompts/brief.md"),
-        Mode::CreateNew,
-    ) && !matches!(&error, sigil_core::Error::Io { source, .. } if source.kind() == std::io::ErrorKind::AlreadyExists)
-    {
-        return fail(error);
-    }
-    if !existing && let Err(error) = write_atomic(&hook, yaml.as_bytes(), Mode::CreateNew) {
-        return fail(error);
-    }
-    println!(
-        "{}",
-        hooks_edit::provider_warning("Morning brief", "recent note and session text", &agent)
-    );
-    if Bundle::current().is_ok() {
-        return sync(paths, None, None, false);
-    }
-    println!("Enabled brief. Run sigil hooks sync from the app bundle to load the schedule.");
-    ExitCode::SUCCESS
 }
 
 /// The one hook's file, read alone so a tick costs the same with 50 hooks, and the clock.

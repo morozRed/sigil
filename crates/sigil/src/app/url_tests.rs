@@ -45,15 +45,8 @@ fn rejects_unknown_host() {
 }
 
 #[test]
-fn brief_links_take_no_query() {
-    assert_eq!(parse("sigil://brief"), Ok(Url::Brief));
-    assert_eq!(
-        parse("sigil://brief?note=unexpected"),
-        Err(Rejected::Query {
-            host: "brief",
-            query: "note=unexpected".into(),
-        })
-    );
+fn the_retired_brief_link_is_an_unknown_action() {
+    assert_eq!(parse("sigil://brief"), Err(Rejected::Host("brief".into())));
 }
 
 #[test]

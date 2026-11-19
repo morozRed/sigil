@@ -62,9 +62,9 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
     );
     commit(
         &paths,
-        NoteKind::Brief,
+        NoteKind::HookOutput,
         "2026-11-13T08:30:00Z",
-        "A brief is not a record.",
+        "A hook's output is not a record.",
     );
     let prompt = prompt(&paths, &now);
 
@@ -84,7 +84,7 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
         "{prompt}"
     );
     assert!(!prompt.contains("Too old"), "{prompt}");
-    assert!(!prompt.contains("A brief"), "{prompt}");
+    assert!(!prompt.contains("A hook"), "{prompt}");
 }
 
 #[test]

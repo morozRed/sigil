@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// A login shell that hangs (an rc file that waits on a terminal) must not hang a brief run or a
+/// A login shell that hangs (an rc file that waits on a terminal) must not hang a hook run or a
 /// panel worker.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// A miss re-probes at most this often.

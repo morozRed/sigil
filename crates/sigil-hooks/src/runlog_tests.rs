@@ -12,7 +12,7 @@ fn log_in(dir: &Path) -> RunLog {
 
 fn key() -> SlotKey {
     SlotKey {
-        hook: "brief".parse().unwrap(),
+        hook: "standup".parse().unwrap(),
         slot: Slot("2026-11-09T13:30:00Z".parse().unwrap()),
     }
 }
@@ -63,7 +63,7 @@ fn same_slot_twice_is_skipped_duplicate() {
         Claim::SkippedDuplicate(first.clone()),
     );
     assert_eq!(
-        record_files(home.path(), "brief"),
+        record_files(home.path(), "standup"),
         ["20261109T133000Z.json"]
     );
     assert_eq!(log.records(&key().hook).records, [first]);
@@ -147,7 +147,7 @@ fn old_run_history_is_indexed_once_and_completed_slots_drop_out() {
     let home = tempfile::tempdir().unwrap();
     let log = log_in(home.path());
     let old = key();
-    let dir = home.path().join("state/runs/brief");
+    let dir = home.path().join("state/runs/standup");
     std::fs::create_dir_all(&dir).unwrap();
     let legacy = RunRecord::running(old.hook.clone(), Some(old.slot), FiredBy::Launchd, now());
     std::fs::write(dir.join(format!("{}.json", legacy.key())), legacy.json()).unwrap();
@@ -256,7 +256,7 @@ fn duplicate_record_keeps_the_winner() {
 
     assert_eq!(log.for_slot(&key()).unwrap(), Some(winner.clone()));
     assert_eq!(
-        record_files(home.path(), "brief"),
+        record_files(home.path(), "standup"),
         [
             format!("20261109T133000Z-{}.json", duplicate.run),
             "20261109T133000Z.json".to_owned(),
@@ -306,7 +306,7 @@ fn latest_is_newest_by_started() {
         "the run that started last, not the one written last"
     );
 
-    std::fs::remove_file(latest_file(home.path(), "brief")).unwrap();
+    std::fs::remove_file(latest_file(home.path(), "standup")).unwrap();
     assert_eq!(
         log.latest(&hook),
         Some(manual),
@@ -320,7 +320,7 @@ fn a_fifo_pointer_is_replaced_and_a_fifo_record_is_reported() {
     let log = log_in(home.path());
     let hook = key().hook;
     let previous = log.start_manual(&hook, now()).unwrap();
-    let pointer = latest_file(home.path(), "brief");
+    let pointer = latest_file(home.path(), "standup");
     let record = pointer.with_file_name("unreadable.json");
     std::fs::remove_file(&pointer).unwrap();
     for path in [&pointer, &record] {
@@ -381,7 +381,7 @@ fn kill_mid_write_leaves_latest_newest() {
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
-        while record_files(home.path(), "brief").len() < 2 + i % 3 {
+        while record_files(home.path(), "standup").len() < 2 + i % 3 {
             if Instant::now() > deadline || child.try_wait().unwrap().is_some() {
                 let _ = child.kill();
                 panic!("the child wrote no second record");
@@ -412,7 +412,7 @@ fn older_run_finishes_after_damage(pointer: &str) {
     newer.outcome = RunOutcome::Ok;
     log.finish(&newer).unwrap();
 
-    std::fs::write(latest_file(home.path(), "brief"), pointer).unwrap();
+    std::fs::write(latest_file(home.path(), "standup"), pointer).unwrap();
     assert_eq!(
         log.latest(&hook).as_ref(),
         Some(&newer),
@@ -451,7 +451,7 @@ fn pointer_to_a_slot_its_run_has_not_reached_is_not_trusted() {
 
     let reclaimer = RunId::generate();
     let pointer = format!("{} {reclaimer}", slot_run.key());
-    std::fs::write(latest_file(home.path(), "brief"), pointer).unwrap();
+    std::fs::write(latest_file(home.path(), "standup"), pointer).unwrap();
     assert_eq!(
         log.latest(&hook),
         Some(manual),
@@ -494,7 +494,7 @@ fn latest_and_for_slot_at_ten_thousand_records() {
     let home = tempfile::tempdir().unwrap();
     let log = log_in(home.path());
     let hook = key().hook;
-    let dir = home.path().join("state/runs/brief");
+    let dir = home.path().join("state/runs/standup");
     std::fs::create_dir_all(&dir).unwrap();
     let base: Timestamp = "2025-01-01T08:30:00Z".parse().unwrap();
     let mut slots = Vec::new();
@@ -511,7 +511,7 @@ fn latest_and_for_slot_at_ten_thousand_records() {
     let mut last = log.start_manual(&hook, now()).unwrap();
     last.outcome = RunOutcome::Ok;
     log.finish(&last).unwrap();
-    assert_eq!(record_files(home.path(), "brief").len(), 10_000);
+    assert_eq!(record_files(home.path(), "standup").len(), 10_000);
 
     let time = |f: &dyn Fn()| {
         let mut ms: Vec<f64> = (0..1_000)

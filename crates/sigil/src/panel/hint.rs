@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(shown("codex asked which retry policy to keep"), "↵ save");
         assert_eq!(shown(LINE), "↵ save as todo #perf");
         assert_eq!(
-            shown("does the brief run on weekends?"),
+            shown("does the hook run on weekends?"),
             "↵ save as question #hooks"
         );
         assert_eq!(

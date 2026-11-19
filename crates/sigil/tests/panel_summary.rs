@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use sigil_core::{Config, Note, NoteKind, Paths, Source, Store, frontmatter};
+use sigil_core::{Config, Note, Paths, Source, Store};
 
 const NOW: &str = "2026-11-13T09:00:00Z";
 
@@ -85,16 +85,6 @@ fn today_is_opt_in_and_reuses_the_real_fake_agent_summary() {
         format!("{yaml}summary:\n  agent: fake\n"),
     )
     .unwrap();
-    let list = panel(
-        home.path(),
-        json!({"t":0.3,"open_url":"sigil://brief"}),
-        &[
-            json!({"t":0.7,"type":"tap","key":"view-list"}),
-            json!({"t":1.0,"type":"key","name":"1","cmd":true}),
-        ],
-    );
-    assert_eq!(text(&list, "label").as_deref(), Some("Today so far"));
-    assert!(!record.exists(), "choosing List skips the configured agent");
     let on = panel(home.path(), summon(), &[]);
     assert_eq!(text(&on, "summary-line-0").as_deref(), Some("pong"));
     let transcript = fs::read(&record).unwrap();
@@ -105,55 +95,5 @@ fn today_is_opt_in_and_reuses_the_real_fake_agent_summary() {
         fs::read(record).unwrap(),
         transcript,
         "cached summon must not start another turn"
-    );
-}
-
-#[test]
-fn the_brief_summary_toggles_back_to_its_list_and_the_choice_survives_hide() {
-    let home = tempfile::tempdir().unwrap();
-    let paths = Paths::new(home.path().into(), &Config::default());
-    paths.ensure().unwrap();
-    let mut brief = Note::new(
-        "## Shipped\nFixed it.\n\n## Waiting\nReview.\n\n## Next\nCheck again.\n",
-        Source::Hook("brief".parse().unwrap()),
-    );
-    brief.kind = NoteKind::Brief;
-    brief.extra.insert(
-        "summary".into(),
-        serde_yaml_ng::to_value([
-            "The router race is **fixed.**",
-            "One review is waiting on you.",
-        ])
-        .unwrap(),
-    );
-    fs::create_dir(paths.notes.join("briefs")).unwrap();
-    fs::write(
-        paths.notes.join("briefs/2026-11-13.md"),
-        frontmatter::render(&brief),
-    )
-    .unwrap();
-    let summary = panel(home.path(), summon(), &[]);
-    assert_eq!(
-        text(&summary, "summary-line-0").as_deref(),
-        Some("The router race is fixed.")
-    );
-    let list = panel(
-        home.path(),
-        summon(),
-        &[
-            json!({"t":0.7,"open_url":"sigil://brief"}),
-            json!({"t":1.0,"type":"tap","key":"view-list"}),
-            json!({"t":1.4,"type":"key","name":"Escape"}),
-            json!({"t":1.8,"open_url":"sigil://brief"}),
-        ],
-    );
-    assert!(text(&list, "summary-line-0").is_none());
-    assert_eq!(text(&list, "label").as_deref(), Some("Morning brief"));
-    assert!(
-        list["elements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|node| node["text"] == "Fixed it.")
     );
 }

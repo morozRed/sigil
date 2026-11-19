@@ -9,7 +9,7 @@ fn yesterday_spans_local_midnight() {
 }
 
 #[test]
-fn monday_brief_covers_friday_to_sunday_across_dst() {
+fn monday_standup_covers_friday_to_sunday_across_dst() {
     let now: Zoned = "2026-11-02T08:30[America/New_York]".parse().unwrap();
     let (start, end) = window(&now).unwrap();
     assert_eq!(start.to_string(), "2026-10-30T04:00:00Z");

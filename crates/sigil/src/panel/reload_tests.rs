@@ -22,12 +22,9 @@ fn a_tag_rule_change_plans_the_hint() {
 }
 
 #[test]
-fn the_brief_flag_plans_only_itself() {
+fn the_retired_brief_section_plans_nothing() {
     let new = config("brief:\n  open_on_summon: false\n");
-    assert_eq!(
-        plan(&Config::default(), &new),
-        [ConfigAction::BriefOnSummon]
-    );
+    assert_eq!(plan(&Config::default(), &new), []);
 }
 
 #[test]
@@ -68,14 +65,12 @@ fn a_new_notes_dir_waits_for_a_restart() {
 
 #[test]
 fn several_changes_plan_in_a_fixed_order() {
-    let new = config(
-        "hotkey: ctrl+alt+k\nnotes_dir: /n\nsummary:\n  agent: claude\nbrief:\n  open_on_summon: false\nhint:\n  tags: []\n",
-    );
+    let new =
+        config("hotkey: ctrl+alt+k\nnotes_dir: /n\nsummary:\n  agent: claude\nhint:\n  tags: []\n");
     assert_eq!(
         plan(&Config::default(), &new),
         [
             ConfigAction::Hint,
-            ConfigAction::BriefOnSummon,
             ConfigAction::Summary,
             ConfigAction::Hotkey("ctrl+alt+k".into()),
             ConfigAction::RestartNeeded("notes_dir"),
@@ -223,18 +218,10 @@ fn applying_a_config_changes_the_hint_rules_and_reruns_the_hint_on_the_field() {
 }
 
 #[test]
-fn applying_the_brief_flag_reaches_the_tabs() {
-    let (mut panel, _) = panel();
-    panel.tabs.enable_brief_on_summon(true);
-    panel.apply_config(config("brief:\n  open_on_summon: false\n"));
-    assert!(!panel.tabs.brief_on_summon());
-}
-
-#[test]
 fn the_host_is_left_the_actions_that_need_a_handle() {
     let (mut panel, _) = panel();
     let left = panel.apply_config(config(
-        "hotkey: ctrl+alt+k\nnotes_dir: /n\nsummary:\n  refresh_minutes: 3\nbrief:\n  open_on_summon: false\n",
+        "hotkey: ctrl+alt+k\nnotes_dir: /n\nsummary:\n  refresh_minutes: 3\n",
     ));
     assert_eq!(
         left,

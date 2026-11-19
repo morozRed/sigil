@@ -3,7 +3,7 @@
 //!
 //! It combines a cheap probe (is the command found, on the profile's PATH or the login PATH) with
 //! the last real outcome. The client records an outcome at the end of every `check` and every
-//! `ask` (summary, brief, `sigil ask`). `record` below is the only writer of
+//! `ask` (summary, hooks, `sigil ask`). `record` below is the only writer of
 //! `state/acp/<id>.json`, and nothing outside this crate can call it.
 //!
 //! An outcome stores a fingerprint of the profile it ran (id, command name and args), so after
