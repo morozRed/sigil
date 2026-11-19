@@ -114,15 +114,35 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
-    tree_with(script, home, mark, out, &[])
+    tree_with(script, home, mark, out, &[], &[])
 }
 
 /// The tree at `mark` with the opening skipped, so the window already has its settled height.
 fn settled_tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
-    tree_with(script, home, mark, out, &[("SIGIL_REDUCE_MOTION", "1")])
+    tree_with(
+        script,
+        home,
+        mark,
+        out,
+        &[("SIGIL_REDUCE_MOTION", "1")],
+        &[],
+    )
 }
 
-fn tree_with(script: &Path, home: &Path, mark: &str, out: &Path, env: &[(&str, &str)]) -> Value {
+/// The tree at `mark` with the script held to the wall clock, so an answer from a background
+/// read lands before the mark however busy the machine is.
+fn live_tree(script: &Path, home: &Path, mark: &str, out: &Path) -> Value {
+    tree_with(script, home, mark, out, &[], &["--realtime"])
+}
+
+fn tree_with(
+    script: &Path,
+    home: &Path,
+    mark: &str,
+    out: &Path,
+    env: &[(&str, &str)],
+    flags: &[&str],
+) -> Value {
     let status = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home)
@@ -130,6 +150,7 @@ fn tree_with(script: &Path, home: &Path, mark: &str, out: &Path, env: &[(&str, &
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
         .arg(script)
+        .args(flags)
         .arg("--tree")
         .arg(out)
         .args(["--at", &format!("mark:{mark}")])
@@ -561,7 +582,7 @@ fn left_and_right_step_the_notes_list_through_days_with_notes() {
     } else {
         earlier.strftime("%a %-d %b %Y").to_string()
     };
-    let at = |mark: &str| tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
+    let at = |mark: &str| live_tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
     let shows = |mark: &str| {
         let tree = at(mark);
         (
