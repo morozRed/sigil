@@ -17,7 +17,7 @@ use super::today::read;
 
 /// Days before today that the background covers.
 pub const BACKGROUND_DAYS: i64 = 7;
-/// A real week of 29 captures and 58 session notes came to an 8 KB prompt, so this holds a week
+/// A busy week of captures and session notes comes to about 8 KB, so this holds a week
 /// several times busier.
 const MAX_CONTEXT: usize = 64_000;
 const MAX_NOTE: usize = 6_000;

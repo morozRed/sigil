@@ -342,7 +342,7 @@ fn a_cut_through_bold_drops_the_unpaired_markers() {
 
 #[test]
 fn a_sentence_a_little_over_the_asked_length_is_kept_whole() {
-    let line = "Still open: you need to send the extension to Michael at Siemens, and you planned \
+    let line = "Still open: you need to send the extension to Priya at Northwind, and you planned \
                 to watch the release of the new reporting improvements.";
     assert!(line.chars().count() > 120);
     assert_eq!(parse_lines(line.to_owned()).unwrap(), [line]);
@@ -387,7 +387,7 @@ fn backticks_in_a_reply_are_dropped() {
 #[test]
 fn a_cache_from_an_older_format_is_asked_for_again_inside_the_interval() {
     let (_home, paths, config, now) = setup();
-    note(&paths, &now, "Send the extension to Michael.");
+    note(&paths, &now, "Send the extension to Priya.");
     let path = paths
         .state
         .join("summary")
@@ -404,7 +404,7 @@ fn a_cache_from_an_older_format_is_asked_for_again_inside_the_interval() {
     let asked = RefCell::new(false);
     refresh(&paths, &config, &now, &publish, |_, _| {
         *asked.borrow_mut() = true;
-        Ok("Send the extension to Michael.".into())
+        Ok("Send the extension to Priya.".into())
     })
     .unwrap();
     assert!(

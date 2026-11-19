@@ -40,7 +40,7 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
         &paths,
         NoteKind::Scrap,
         "2026-11-13T08:15:00Z",
-        "Move omas.cloud to Corretto.",
+        "Move the blog to Corretto.",
     );
     commit(
         &paths,
@@ -52,7 +52,7 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
         &paths,
         NoteKind::Scrap,
         "2026-11-12T17:00:00Z",
-        "Promised Michael the extension.",
+        "Promised Priya the extension.",
     );
     commit(
         &paths,
@@ -71,13 +71,13 @@ fn today_holds_captures_and_sessions_and_the_week_before_is_background() {
     let today = prompt.find("# Today").unwrap();
     let before = prompt.find("# Last notes before today").unwrap();
     let capture = prompt
-        .find("- 08:15 captured: Move omas.cloud to Corretto.")
+        .find("- 08:15 captured: Move the blog to Corretto.")
         .unwrap();
     let session = prompt
         .find("- 08:40 agent session: Java 17 RCE · claude-code in metrics (main). Last said: The amd64 build **passed** with the fix. **Next:** commit to main.")
         .unwrap();
     let yesterday = prompt
-        .find("- Thu 12 Nov 17:00 captured: Promised Michael the extension.")
+        .find("- Thu 12 Nov 17:00 captured: Promised Priya the extension.")
         .unwrap();
     assert!(
         today < capture && capture < session && session < before && before < yesterday,
@@ -130,13 +130,13 @@ fn an_empty_week_is_empty_and_a_note_yesterday_moves_the_digest() {
 fn a_long_capture_reaches_the_agent_whole_in_every_section() {
     let (_home, paths, now) = home();
     let long = format!(
-        "For tomorrow: send the extension to Michael, {}check CI, and last, watch the reporting release.",
-        "review the relay patch, ".repeat(7)
+        "Plan: water the plants, {}fix the gate, and last, read the long report.",
+        "sort the shelf of old maps, ".repeat(7)
     );
-    assert_eq!(long.len(), 261);
+    assert!(long.len() > 200, "{}", long.len());
     for created in [
         "2026-11-13T08:00:00Z",
-        "2026-11-12T22:27:00Z",
+        "2026-11-12T21:40:00Z",
         "2026-11-09T10:00:00Z",
     ] {
         commit(&paths, NoteKind::Scrap, created, &long);
