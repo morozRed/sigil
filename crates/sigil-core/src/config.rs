@@ -35,16 +35,8 @@ hint:
       tag: router
     - any_of: [bench, virtual_rows, perf]
       tag: perf
-    - any_of: [brief, hook]
+    - any_of: [hook]
       tag: hooks
-
-# The morning brief stays off until `sigil hooks enable brief`, which uses this agent when
-# given no --agent. The first summon after a new brief opens on the Brief tab.
-brief:
-  agent: null
-  open_on_summon: true
-  model: null
-  effort: null
 
 # The Today summary sends today's notes to this agent's provider, so it stays off until named.
 # model and effort are values the agent lists (`sigil agents models <agent>`), such as sonnet
@@ -63,6 +55,10 @@ updates:
   install: true
 "#;
 
+/// Sections of settings Sigil no longer has. A config.yaml that still holds one loads, and the
+/// section is ignored. `brief` is the removed morning brief.
+pub(crate) const RETIRED: &[&str] = &["brief"];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -70,7 +66,6 @@ pub struct Config {
     pub notes_dir: Option<PathBuf>,
     pub agents: Vec<AgentProfile>,
     pub hint: HintConfig,
-    pub brief: BriefConfig,
     pub summary: SummaryConfig,
     pub updates: UpdateConfig,
 }
@@ -89,10 +84,9 @@ impl Default for Config {
                 tags: vec![
                     rule(&["router", "auth"], "router"),
                     rule(&["bench", "virtual_rows", "perf"], "perf"),
-                    rule(&["brief", "hook"], "hooks"),
+                    rule(&["hook"], "hooks"),
                 ],
             },
-            brief: BriefConfig::default(),
             summary: SummaryConfig::default(),
             updates: UpdateConfig::default(),
         }
@@ -117,6 +111,16 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
         if text.trim().is_empty() {
             return Ok(Config::default());
+        }
+        let mut value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+        let retired = value.as_mapping_mut().is_some_and(|map| {
+            let before = map.len();
+            map.retain(|key, _| !key.as_str().is_some_and(|key| RETIRED.contains(&key)));
+            map.len() < before
+        });
+        if retired {
+            return serde_yaml_ng::from_value(value).map_err(|e| e.to_string());
         }
         serde_yaml_ng::from_str(text).map_err(|e| e.to_string())
     }
@@ -170,41 +174,12 @@ pub struct TagRule {
     pub tag: Tag,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct BriefConfig {
-    pub agent: Option<AgentId>,
-    pub open_on_summon: bool,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-}
-
-impl Default for BriefConfig {
-    fn default() -> BriefConfig {
-        BriefConfig {
-            agent: None,
-            open_on_summon: true,
-            model: None,
-            effort: None,
-        }
-    }
-}
-
 /// The model and effort a feature asks its agent for, as the values the agent's own session
 /// options list (`sigil_acp::options`). Unset, the agent picks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tuning {
     pub model: Option<String>,
     pub effort: Option<String>,
-}
-
-impl BriefConfig {
-    pub fn tuning(&self) -> Tuning {
-        Tuning {
-            model: self.model.clone(),
-            effort: self.effort.clone(),
-        }
-    }
 }
 
 impl SummaryConfig {

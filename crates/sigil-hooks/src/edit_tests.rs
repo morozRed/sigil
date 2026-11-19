@@ -1,6 +1,6 @@
 use super::*;
 
-const BRIEF: &str = include_str!("../../../defaults/hooks/brief.yaml");
+const STANDUP: &str = "title: Morning standup\nenabled: false\ntrigger:\n  schedule:\n    weekdays: [mon, tue, wed, thu, fri]\n    at: \"08:30\"\nsteps:\n  - run_agent:\n      agent: claude\n      prompt: standup.md\n  - save_note:\n      path: standup/{{date}}.md\n      template: \"{{agent.reply}}\"\n";
 const DAILY: &str = include_str!("../tests/fixtures/daily-note.yaml");
 
 /// Comments on most lines, no `enabled` key, two steps with a comment between them.
@@ -64,14 +64,14 @@ const SAT: Weekday = Weekday::Saturday;
 const SUN: Weekday = Weekday::Sunday;
 
 #[test]
-fn enabling_brief_changes_only_the_enabled_line() {
-    let new = set_enabled(BRIEF, true).unwrap();
+fn enabling_standup_changes_only_the_enabled_line() {
+    let new = set_enabled(STANDUP, true).unwrap();
     assert_eq!(
-        diff(BRIEF, &new),
+        diff(STANDUP, &new),
         (vec!["enabled: false".into()], vec!["enabled: true".into()])
     );
     assert!(hook(&new).enabled);
-    assert_eq!(set_enabled(BRIEF, false).unwrap(), BRIEF);
+    assert_eq!(set_enabled(STANDUP, false).unwrap(), STANDUP);
 }
 
 #[test]
@@ -133,18 +133,18 @@ fn a_new_title_replaces_the_value_and_keeps_the_comment() {
         )
     );
     assert_eq!(hook(&new).title, "Daily: standup #1");
-    let new = set_title(BRIEF, "  Evening brief ").unwrap();
-    assert_eq!(hook(&new).title, "Evening brief");
-    assert_eq!(set_title(BRIEF, "Morning brief").unwrap(), BRIEF);
-    assert!(set_title(BRIEF, "  ").is_err());
-    assert!(set_title(BRIEF, "two\nlines").is_err());
+    let new = set_title(STANDUP, "  Evening standup ").unwrap();
+    assert_eq!(hook(&new).title, "Evening standup");
+    assert_eq!(set_title(STANDUP, "Morning standup").unwrap(), STANDUP);
+    assert!(set_title(STANDUP, "  ").is_err());
+    assert!(set_title(STANDUP, "two\nlines").is_err());
 }
 
 #[test]
 fn the_time_of_day_changes_in_place() {
-    let new = set_schedule_at(BRIEF, "07:05").unwrap();
+    let new = set_schedule_at(STANDUP, "07:05").unwrap();
     assert_eq!(
-        diff(BRIEF, &new),
+        diff(STANDUP, &new),
         (
             vec!["    at: \"08:30\"".into()],
             vec!["    at: \"07:05\"".into()]
@@ -169,9 +169,9 @@ fn the_time_of_day_changes_in_place() {
 
 #[test]
 fn weekdays_are_written_as_a_flow_list_in_week_order() {
-    let new = set_schedule_weekdays(BRIEF, &[SAT, MON, MON, FRI]).unwrap();
+    let new = set_schedule_weekdays(STANDUP, &[SAT, MON, MON, FRI]).unwrap();
     assert_eq!(
-        diff(BRIEF, &new),
+        diff(STANDUP, &new),
         (
             vec!["    weekdays: [mon, tue, wed, thu, fri]".into()],
             vec!["    weekdays: [mon, fri, sat]".into()]
@@ -264,9 +264,9 @@ fn switching_to_manual_and_back() {
 
 #[test]
 fn switching_to_manual_on_a_plain_scalar_trigger_line() {
-    let new = set_trigger_manual(BRIEF).unwrap();
+    let new = set_trigger_manual(STANDUP).unwrap();
     assert_eq!(
-        diff(BRIEF, &new),
+        diff(STANDUP, &new),
         (
             vec![
                 "trigger:".into(),
@@ -290,9 +290,9 @@ fn scheduling_an_already_scheduled_hook_keeps_its_comments() {
 
 #[test]
 fn the_agent_changes_on_its_own_line() {
-    let new = set_agent(BRIEF, &agent("codex")).unwrap();
+    let new = set_agent(STANDUP, &agent("codex")).unwrap();
     assert_eq!(
-        diff(BRIEF, &new),
+        diff(STANDUP, &new),
         (
             vec!["      agent: claude".into()],
             vec!["      agent: codex".into()]
@@ -308,7 +308,7 @@ fn the_agent_changes_on_its_own_line() {
     );
     assert_eq!(comments(&new), comments(NOTED));
     assert_eq!(set_agent(NOTED, &agent("claude")).unwrap(), NOTED);
-    let quoted = set_agent(BRIEF, &agent("no")).unwrap();
+    let quoted = set_agent(STANDUP, &agent("no")).unwrap();
     assert!(quoted.contains("agent: \"no\""));
     assert!(
         matches!(&hook(&quoted).steps[0], Action::RunAgent { agent, .. } if agent.as_str() == "no")
@@ -379,8 +379,8 @@ fn a_run_agent_line_inside_a_block_scalar_is_not_a_step() {
 
 #[test]
 fn missed_is_written_the_way_the_loader_reads_it() {
-    let new = set_missed(BRIEF, MissedPolicy::Skip).unwrap();
-    assert_eq!(diff(BRIEF, &new), (vec![], vec!["missed: skip".into()]));
+    let new = set_missed(STANDUP, MissedPolicy::Skip).unwrap();
+    assert_eq!(diff(STANDUP, &new), (vec![], vec!["missed: skip".into()]));
     assert_eq!(hook(&new).missed, MissedPolicy::Skip);
 
     let back = set_missed(
@@ -403,7 +403,10 @@ fn missed_is_written_the_way_the_loader_reads_it() {
     .unwrap();
     assert!(new.ends_with("missed:\n  catch_up_within: 1h\n"), "{new}");
     // The default is already in force.
-    assert_eq!(set_missed(BRIEF, MissedPolicy::default()).unwrap(), BRIEF);
+    assert_eq!(
+        set_missed(STANDUP, MissedPolicy::default()).unwrap(),
+        STANDUP
+    );
 }
 
 #[test]
@@ -428,10 +431,10 @@ fn missed_keeps_comments_around_it() {
 #[test]
 fn every_template_parses_and_starts_disabled() {
     for kind in [Template::Manual, Template::Scheduled, Template::Agent] {
-        let text = new_hook("Morning: brief #1", kind);
+        let text = new_hook("Morning: standup #1", kind);
         let hook = hook(&text);
         assert!(!hook.enabled, "{kind:?}");
-        assert_eq!(hook.title, "Morning: brief #1");
+        assert_eq!(hook.title, "Morning: standup #1");
         assert!(text.starts_with('#'), "commented");
         assert_eq!(
             matches!(hook.trigger, Trigger::Schedule(_)),
@@ -476,7 +479,7 @@ fn awkward_titles_still_make_valid_hooks() {
 #[test]
 fn slugs_are_valid_file_ids() {
     let id = |t: &str| slug(t).map(|id| id.to_string());
-    assert_eq!(id("Morning brief").as_deref(), Ok("morning-brief"));
+    assert_eq!(id("Morning standup").as_deref(), Ok("morning-standup"));
     assert_eq!(id("  Daily  --  note!! ").as_deref(), Ok("daily-note"));
     assert_eq!(id("Q4 / Review (draft)").as_deref(), Ok("q4-review-draft"));
     assert_eq!(id("Café au lait").as_deref(), Ok("caf-au-lait"));
@@ -493,14 +496,14 @@ fn slugs_are_valid_file_ids() {
 fn create_writes_a_new_hook_and_refuses_to_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("hooks");
-    let path = create(&hooks, "Morning brief", Template::Agent).unwrap();
-    assert_eq!(path, hooks.join("morning-brief.yaml"));
+    let path = create(&hooks, "Morning standup", Template::Agent).unwrap();
+    assert_eq!(path, hooks.join("morning-standup.yaml"));
     let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text, new_hook("Morning brief", Template::Agent));
+    assert_eq!(text, new_hook("Morning standup", Template::Agent));
     assert_eq!(crate::Hooks::load(&hooks).hooks.len(), 1);
 
     std::fs::write(&path, "mine").unwrap();
-    let error = create(&hooks, "Morning Brief!", Template::Manual).unwrap_err();
+    let error = create(&hooks, "Morning Standup!", Template::Manual).unwrap_err();
     assert!(
         matches!(error, EditError::Exists(ref p) if *p == path),
         "{error}"
@@ -640,10 +643,10 @@ fn field_names_parse_and_have_labels() {
 fn fields_lists_what_applies_to_the_hook() {
     let names = |h: &Hook| -> Vec<(Field, String)> { fields(h) };
     assert_eq!(
-        names(&hook(BRIEF)),
+        names(&hook(STANDUP)),
         [
             (Field::Enabled, "false".to_owned()),
-            (Field::Title, "Morning brief".to_owned()),
+            (Field::Title, "Morning standup".to_owned()),
             (Field::At, "08:30".to_owned()),
             (Field::Weekdays, "weekdays".to_owned()),
             (Field::Agent, "claude".to_owned()),
@@ -653,7 +656,7 @@ fn fields_lists_what_applies_to_the_hook() {
     let manual = hook(&new_hook("m", Template::Manual));
     let listed: Vec<Field> = fields(&manual).into_iter().map(|(f, _)| f).collect();
     assert_eq!(listed, [Field::Enabled, Field::Title]);
-    let skip = hook(&set_missed(BRIEF, MissedPolicy::Skip).unwrap());
+    let skip = hook(&set_missed(STANDUP, MissedPolicy::Skip).unwrap());
     assert_eq!(fields(&skip).last().unwrap().1, "skip");
     let two = "title: T\ntrigger: manual\nsteps:\n  - run_agent:\n      agent: a\n      prompt: a.md\n  - run_agent:\n      agent: b\n      prompt: b.md\n";
     assert!(!fields(&hook(two)).iter().any(|(f, _)| *f == Field::Agent));
@@ -663,19 +666,22 @@ fn fields_lists_what_applies_to_the_hook() {
 fn set_field_parses_each_kind_of_value() {
     let on = |t: &str, f, v: &str| set_field(t, f, v).map(|t| hook(&t));
     for word in ["true", "ON", "Yes"] {
-        assert!(on(BRIEF, Field::Enabled, word).unwrap().enabled, "{word}");
+        assert!(on(STANDUP, Field::Enabled, word).unwrap().enabled, "{word}");
     }
     for word in ["false", "off", "NO"] {
         assert!(!on(NOTED, Field::Enabled, word).unwrap().enabled, "{word}");
     }
-    assert!(set_field(BRIEF, Field::Enabled, "maybe").is_err());
+    assert!(set_field(STANDUP, Field::Enabled, "maybe").is_err());
 
-    assert_eq!(on(BRIEF, Field::Title, " New ").unwrap().title, "New");
-    assert_eq!(fields(&on(BRIEF, Field::At, "6:45").unwrap())[2].1, "06:45");
-    assert!(set_field(BRIEF, Field::At, "6pm").is_err());
+    assert_eq!(on(STANDUP, Field::Title, " New ").unwrap().title, "New");
+    assert_eq!(
+        fields(&on(STANDUP, Field::At, "6:45").unwrap())[2].1,
+        "06:45"
+    );
+    assert!(set_field(STANDUP, Field::At, "6pm").is_err());
 
     let days = |v: &str| -> Result<String, String> {
-        on(BRIEF, Field::Weekdays, v).map(|h| fields(&h)[3].1.clone())
+        on(STANDUP, Field::Weekdays, v).map(|h| fields(&h)[3].1.clone())
     };
     assert_eq!(days("mon,tue,wed").as_deref(), Ok("mon,tue,wed"));
     assert_eq!(days("Mon, Friday sat").as_deref(), Ok("mon,fri,sat"));
@@ -687,14 +693,14 @@ fn set_field_parses_each_kind_of_value() {
         assert!(days(bad).is_err(), "{bad:?}");
     }
 
-    let agent = |v: &str| on(BRIEF, Field::Agent, v);
+    let agent = |v: &str| on(STANDUP, Field::Agent, v);
     assert!(
         matches!(&agent("codex").unwrap().steps[0], Action::RunAgent { agent, .. } if agent.as_str() == "codex")
     );
     assert!(agent("two words").is_err());
     assert!(agent("").is_err());
 
-    let missed = |v: &str| on(BRIEF, Field::Missed, v).map(|h| h.missed);
+    let missed = |v: &str| on(STANDUP, Field::Missed, v).map(|h| h.missed);
     assert_eq!(missed("skip"), Ok(MissedPolicy::Skip));
     assert_eq!(missed("SKIP"), Ok(MissedPolicy::Skip));
     assert_eq!(

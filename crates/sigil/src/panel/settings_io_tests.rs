@@ -4,7 +4,7 @@ use sigil_agents::tracking::Status;
 
 use super::*;
 
-const FILE: &str = "# my notes\nhotkey: cmd+shift+space # summon\nbrief:\n  agent: null\n  open_on_summon: true # keep\n";
+const FILE: &str = "# my notes\nhotkey: cmd+shift+space # summon\nupdates:\n  check: true\n  install: true # keep\n";
 
 fn home() -> tempfile::TempDir {
     tempfile::tempdir().expect("a folder")
@@ -16,16 +16,13 @@ fn an_edit_changes_one_value_and_keeps_the_comments() {
     let file = dir.path().join("config.yaml");
     fs::write(&file, FILE).unwrap();
     let edit = ConfigEdit::Set {
-        setting: Setting::BriefOpenOnSummon,
+        setting: Setting::UpdatesInstall,
         value: Some("false".into()),
     };
     let (config, stamp) = edit.run(&file).expect("written");
-    assert!(!config.brief.open_on_summon);
+    assert!(!config.updates.install);
     let text = fs::read_to_string(&file).unwrap();
-    assert_eq!(
-        text,
-        FILE.replace("open_on_summon: true", "open_on_summon: false")
-    );
+    assert_eq!(text, FILE.replace("install: true", "install: false"));
     assert_eq!(
         stamp,
         reload::stamp(&file),
@@ -40,7 +37,7 @@ fn a_refused_edit_gives_the_reason_alone_and_writes_nothing() {
     let file = dir.path().join("config.yaml");
     fs::write(&file, FILE).unwrap();
     let edit = ConfigEdit::Set {
-        setting: Setting::BriefAgent,
+        setting: Setting::SummaryAgent,
         value: Some("nobody".into()),
     };
     let reason = edit.run(&file).unwrap_err();
@@ -58,7 +55,7 @@ fn a_file_that_does_not_parse_is_never_overwritten() {
     let file = dir.path().join("config.yaml");
     fs::write(&file, "hotkey: [oops\n").unwrap();
     let edit = ConfigEdit::Set {
-        setting: Setting::BriefOpenOnSummon,
+        setting: Setting::UpdatesInstall,
         value: Some("false".into()),
     };
     let reason = edit.run(&file).unwrap_err();

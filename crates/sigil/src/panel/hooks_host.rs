@@ -1,7 +1,7 @@
 //! Running the Hooks tab's effects. A file edit goes to a background thread, because the atomic
 //! write fsyncs, and lands back on the UI thread through `AppHandle::update`, as the Settings
-//! writes do. Starting a hook and setting up the brief run `sigil hooks ...` as a child, as
-//! `sync_schedules` does, so a slow agent never holds the UI thread, and a thread reaps the child.
+//! writes do. Starting a hook runs `sigil hooks run` as a child, as `sync_schedules` does, so a
+//! slow agent never holds the UI thread, and a thread reaps the child.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -87,22 +87,6 @@ impl Host {
         let key = id.clone();
         self.spawn_cli(&["hooks", "run", &id], tx, move |host, _ok, _| {
             host.panel.tabs.hooks.running.remove(&key);
-            host.panel.tabs.hooks.request();
-        });
-    }
-
-    /// Starts `sigil hooks enable brief`, which installs the prompt and the hook file.
-    pub(super) fn setup_brief(&mut self, tx: &mut Tx) {
-        self.spawn_cli(&["hooks", "enable", "brief"], tx, |host, ok, tx| {
-            if ok {
-                sync_schedules();
-                let words = "Morning brief is on".to_owned();
-                let effects = host.panel.show_toast(host.now(tx), words);
-                host.run(effects, tx);
-            } else {
-                host.panel
-                    .on_setting_refused("Could not set up the brief; see sigil hooks enable brief");
-            }
             host.panel.tabs.hooks.request();
         });
     }

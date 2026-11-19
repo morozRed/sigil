@@ -46,7 +46,7 @@ pub fn tray(el: El) -> El {
         })
 }
 
-/// One raised key with `glyphs` on it, such as `↵`, `esc` or `⌘1–5`.
+/// One raised key with `glyphs` on it, such as `↵`, `esc` or `⌘1–4`.
 pub fn cap(glyphs: &str) -> El {
     raised(
         row()

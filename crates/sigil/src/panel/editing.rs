@@ -46,8 +46,6 @@ pub enum Target {
 pub enum HookTurn {
     /// Turn the hook whose file is `path` on.
     Enable { path: PathBuf },
-    /// Install and enable the built-in morning brief.
-    Brief,
 }
 
 /// What the field is for right now. `saving` is a write in flight, which Enter does not repeat.
@@ -527,7 +525,7 @@ impl Panel {
             return Vec::new();
         };
         match choice {
-            // The Brief's and the Summary's agents go on to a model and an effort.
+            // The Summary's agent goes on to a model and an effort.
             Choice::Agent { id, .. } if super::agent_pick::tuned_by(setting).is_some() => {
                 self.pick_agent(setting, id)
             }

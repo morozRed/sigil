@@ -1,7 +1,6 @@
 //! Hooks are YAML files under `hooks/`. Each run writes one record under `state/runs/`.
 
 pub mod agent_step;
-mod brief_note;
 pub mod catchup;
 pub mod edit;
 pub mod hook;

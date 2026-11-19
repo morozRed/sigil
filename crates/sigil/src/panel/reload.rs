@@ -28,7 +28,6 @@ pub fn stamp(path: &Path) -> Stamp {
 pub enum ConfigAction {
     /// The tag rules, and the hint for the text in the field.
     Hint,
-    BriefOnSummon,
     /// The Today summary's agent, refresh and timeout, or the agent profiles it asks through.
     Summary,
     /// Rebind the global hotkey to this chord.
@@ -42,9 +41,6 @@ pub fn plan(old: &Config, new: &Config) -> Vec<ConfigAction> {
     let mut actions = Vec::new();
     if old.hint != new.hint {
         actions.push(ConfigAction::Hint);
-    }
-    if old.brief.open_on_summon != new.brief.open_on_summon {
-        actions.push(ConfigAction::BriefOnSummon);
     }
     if old.summary != new.summary || old.agents != new.agents {
         actions.push(ConfigAction::Summary);
@@ -144,21 +140,13 @@ impl ConfigState {
 }
 
 impl Panel {
-    /// The pure half of applying a config: the state, the hint and the brief flag. What needs a
-    /// handle, the summary worker and the hotkey, comes back for the host.
+    /// The pure half of applying a config: the state and the hint. What needs a handle, the
+    /// summary worker and the hotkey, comes back for the host.
     pub fn apply_config(&mut self, config: Config) -> Vec<ConfigAction> {
         let actions = self.config.accept(config);
         self.tabs.settings.set_config(self.config.current.clone());
-        for action in &actions {
-            match action {
-                ConfigAction::Hint => {
-                    hint::reconfigure(&mut self.hint, &self.config.current, &self.edit.text)
-                }
-                ConfigAction::BriefOnSummon => self
-                    .tabs
-                    .enable_brief_on_summon(self.config.current.brief.open_on_summon),
-                _ => {}
-            }
+        if actions.contains(&ConfigAction::Hint) {
+            hint::reconfigure(&mut self.hint, &self.config.current, &self.edit.text);
         }
         actions
             .into_iter()

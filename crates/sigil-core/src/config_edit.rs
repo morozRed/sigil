@@ -22,10 +22,6 @@ use crate::yaml_edit::{
 pub enum Setting {
     Hotkey,
     NotesDir,
-    BriefAgent,
-    BriefOpenOnSummon,
-    BriefModel,
-    BriefEffort,
     SummaryAgent,
     SummaryRefreshMinutes,
     SummaryTimeoutSeconds,
@@ -53,13 +49,9 @@ pub enum SettingKind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 14] = [
+    pub const ALL: [Setting; 10] = [
         Setting::Hotkey,
         Setting::NotesDir,
-        Setting::BriefAgent,
-        Setting::BriefOpenOnSummon,
-        Setting::BriefModel,
-        Setting::BriefEffort,
         Setting::SummaryAgent,
         Setting::SummaryRefreshMinutes,
         Setting::SummaryTimeoutSeconds,
@@ -75,10 +67,6 @@ impl Setting {
         match self {
             Setting::Hotkey => "hotkey",
             Setting::NotesDir => "notes_dir",
-            Setting::BriefAgent => "brief.agent",
-            Setting::BriefOpenOnSummon => "brief.open_on_summon",
-            Setting::BriefModel => "brief.model",
-            Setting::BriefEffort => "brief.effort",
             Setting::SummaryAgent => "summary.agent",
             Setting::SummaryRefreshMinutes => "summary.refresh_minutes",
             Setting::SummaryTimeoutSeconds => "summary.timeout_seconds",
@@ -94,10 +82,6 @@ impl Setting {
         match self {
             Setting::Hotkey => "Summon hotkey",
             Setting::NotesDir => "Notes folder",
-            Setting::BriefAgent => "Brief agent",
-            Setting::BriefOpenOnSummon => "Open on Brief",
-            Setting::BriefModel => "Brief model",
-            Setting::BriefEffort => "Brief effort",
             Setting::SummaryAgent => "Summary agent",
             Setting::SummaryRefreshMinutes => "Summary refresh",
             Setting::SummaryTimeoutSeconds => "Summary timeout",
@@ -113,12 +97,10 @@ impl Setting {
         match self {
             Setting::Hotkey => SettingKind::Chord,
             Setting::NotesDir => SettingKind::Path,
-            Setting::BriefAgent | Setting::SummaryAgent => SettingKind::Agent,
-            Setting::BriefModel | Setting::SummaryModel => SettingKind::Model,
-            Setting::BriefEffort | Setting::SummaryEffort => SettingKind::Effort,
-            Setting::BriefOpenOnSummon | Setting::UpdatesCheck | Setting::UpdatesInstall => {
-                SettingKind::Bool
-            }
+            Setting::SummaryAgent => SettingKind::Agent,
+            Setting::SummaryModel => SettingKind::Model,
+            Setting::SummaryEffort => SettingKind::Effort,
+            Setting::UpdatesCheck | Setting::UpdatesInstall => SettingKind::Bool,
             Setting::SummaryRefreshMinutes => SettingKind::Minutes,
             Setting::SummaryTimeoutSeconds => SettingKind::Seconds,
             Setting::UpdatesIntervalHours => SettingKind::Hours,
@@ -135,10 +117,6 @@ impl Setting {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
-            Setting::BriefAgent => agent(&config.brief.agent),
-            Setting::BriefOpenOnSummon => config.brief.open_on_summon.to_string(),
-            Setting::BriefModel => config.brief.model.clone().unwrap_or_default(),
-            Setting::BriefEffort => config.brief.effort.clone().unwrap_or_default(),
             Setting::SummaryAgent => agent(&config.summary.agent),
             Setting::SummaryRefreshMinutes => config.summary.refresh_minutes.to_string(),
             Setting::SummaryTimeoutSeconds => config.summary.timeout_seconds.to_string(),
@@ -152,7 +130,7 @@ impl Setting {
 
     /// Naming an agent here sends note text to its provider, so a UI or CLI must confirm.
     pub fn sends_notes(self) -> bool {
-        matches!(self, Setting::BriefAgent | Setting::SummaryAgent)
+        matches!(self, Setting::SummaryAgent)
     }
 
     /// These can be unset, which returns them to the default.
@@ -160,10 +138,7 @@ impl Setting {
         matches!(
             self,
             Setting::NotesDir
-                | Setting::BriefAgent
                 | Setting::SummaryAgent
-                | Setting::BriefModel
-                | Setting::BriefEffort
                 | Setting::SummaryModel
                 | Setting::SummaryEffort
         )
@@ -299,15 +274,8 @@ fn assign(config: &mut Config, setting: Setting, value: Value) {
         (Setting::Hotkey, Value::Text(t)) => config.hotkey = t,
         (Setting::NotesDir, Value::Text(t)) => config.notes_dir = Some(PathBuf::from(t)),
         (Setting::NotesDir, Value::Unset) => config.notes_dir = None,
-        (Setting::BriefAgent, Value::Agent(a)) => config.brief.agent = Some(a),
-        (Setting::BriefAgent, Value::Unset) => config.brief.agent = None,
         (Setting::SummaryAgent, Value::Agent(a)) => config.summary.agent = Some(a),
         (Setting::SummaryAgent, Value::Unset) => config.summary.agent = None,
-        (Setting::BriefOpenOnSummon, Value::Bool(b)) => config.brief.open_on_summon = b,
-        (Setting::BriefModel, Value::Text(t)) => config.brief.model = Some(t),
-        (Setting::BriefModel, Value::Unset) => config.brief.model = None,
-        (Setting::BriefEffort, Value::Text(t)) => config.brief.effort = Some(t),
-        (Setting::BriefEffort, Value::Unset) => config.brief.effort = None,
         (Setting::SummaryModel, Value::Text(t)) => config.summary.model = Some(t),
         (Setting::SummaryModel, Value::Unset) => config.summary.model = None,
         (Setting::SummaryEffort, Value::Text(t)) => config.summary.effort = Some(t),
@@ -464,23 +432,18 @@ pub fn add_agent(text: &str, agent: &AgentProfile) -> std::result::Result<String
     verified(new, expected)
 }
 
-/// Removes an agent profile. It is refused while `brief.agent` or `summary.agent` names it,
-/// because that would leave a setting pointing at nothing.
+/// Removes an agent profile. It is refused while `summary.agent` names it, because that would
+/// leave a setting pointing at nothing.
 pub fn remove_agent(text: &str, id: &AgentId) -> std::result::Result<String, String> {
     let old = parse_old(text)?;
     if !old.agents.iter().any(|a| &a.id == id) {
         return Err(format!("no agent {id} in the file"));
     }
-    for (setting, used) in [
-        (Setting::BriefAgent, &old.brief.agent),
-        (Setting::SummaryAgent, &old.summary.agent),
-    ] {
-        if used.as_ref() == Some(id) {
-            return Err(format!(
-                "{} still uses agent {id}; change it first",
-                setting.key()
-            ));
-        }
+    if old.summary.agent.as_ref() == Some(id) {
+        return Err(format!(
+            "{} still uses agent {id}; change it first",
+            Setting::SummaryAgent.key()
+        ));
     }
     let mut expected = old;
     expected.agents.retain(|a| &a.id != id);

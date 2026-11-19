@@ -3,10 +3,10 @@
 use rune::{El, Icon, Key, KeyEvent, Mods, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use sigil::ui::keycap;
 
-use crate::summary::{Line, Tone};
+use crate::summary::Tone;
 
 use super::tabs::settings::Row;
-use super::tabs::{Tab, View, agents_view, brief, hooks, settings_view, today};
+use super::tabs::{Tab, View, agents_view, hooks, settings_view, today};
 use super::{Host, glare};
 use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, TABS_ROW};
 
@@ -64,7 +64,6 @@ impl Foot {
     fn of(state: &TabsState) -> Foot {
         match state.tab {
             Tab::Settings => Foot::Settings,
-            Tab::Brief => Foot::Plain,
             // The hook keys apply to a hook or its fields. An action row only takes Enter.
             Tab::Hooks if state.effective_view() == View::List => match state.hooks.picked_item() {
                 Some(item) if item.hook.is_some() => Foot::Hooks,
@@ -212,7 +211,6 @@ fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Opt
     let shown = match (state.effective_view(), state.tab) {
         (_, Tab::Settings) => settings_view::body(state, settings, highlight),
         (View::List, Tab::Today) => today::body(state),
-        (View::List, Tab::Brief) => brief::body(state),
         (View::List, Tab::Agents) => agents_view::body(state),
         (View::List, Tab::Hooks) => hooks::body(state),
         (View::Summary, tab) => summary_body(state, tab, glare),
@@ -233,15 +231,6 @@ fn summary_body(state: &TabsState, tab: Tab, glare: Option<f32>) -> El {
     };
     let (title, lines) = match tab {
         Tab::Today => (today_title.as_str(), state.today_summary.lines.clone()),
-        Tab::Brief => (
-            "Morning brief",
-            state
-                .brief
-                .summary()
-                .iter()
-                .map(|line| Line::styled(line))
-                .collect(),
-        ),
         Tab::Agents if state.agents.rows.is_empty() => (state.agents.label.as_str(), Vec::new()),
         Tab::Agents => (state.agents.label.as_str(), state.agents.summary.clone()),
         Tab::Hooks if !state.summary_ready() => ("Next runs", Vec::new()),
@@ -292,7 +281,6 @@ fn no_summary(state: &TabsState, tab: Tab) -> &'static str {
         }
         Tab::Today if state.today_summary.failed => "The summary agent failed · Settings shows why",
         Tab::Today => "Summing up the day…",
-        Tab::Brief => "No brief yet today",
         Tab::Agents if state.agents.loaded => "No agents running",
         Tab::Hooks if state.hooks.loaded => "No hooks scheduled",
         Tab::Agents | Tab::Hooks | Tab::Settings => "Reading…",
@@ -376,7 +364,7 @@ fn footer(foot: Foot) -> El {
     }
     // The Hooks list needs the room for its own keys.
     if foot != Foot::Hooks {
-        keys.push(key("⌘1–5", "switch").px(4.0));
+        keys.push(key("⌘1–4", "switch").px(4.0));
     }
     let esc = if foot == Foot::Settings {
         "close"

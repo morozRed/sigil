@@ -60,7 +60,7 @@ fn field_key(panel: &mut Panel, event: &KeyEvent) -> Option<Vec<Effect>> {
 #[test]
 fn cmd_digit_selects_tab() {
     let mut tabs = TabsState::default();
-    for (digit, tab) in ['1', '2', '3', '4', '5'].into_iter().zip(Tab::ALL) {
+    for (digit, tab) in ['1', '2', '3', '4'].into_iter().zip(Tab::ALL) {
         let expected = match tab {
             Tab::Hooks => Keyed::RefreshHooks,
             Tab::Settings => Keyed::RefreshTracking,
@@ -69,7 +69,7 @@ fn cmd_digit_selects_tab() {
         assert_eq!(tabs.on_key(&cmd(digit), false), expected);
         assert_eq!(tabs.tab, tab, "cmd+{digit}");
     }
-    assert_eq!(tabs.on_key(&cmd('6'), false), Keyed::Ignored);
+    assert_eq!(tabs.on_key(&cmd('5'), false), Keyed::Ignored);
     assert_eq!(tabs.tab, Tab::Settings);
     assert_eq!(
         tabs.on_key(&plain(Key::Text("2".into())), false),
@@ -89,20 +89,11 @@ fn tab_and_shift_tab_cycle() {
         },
     );
     let mut seen = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..4 {
         assert_ne!(tabs.on_key(&forward, false), Keyed::Ignored);
         seen.push(tabs.tab);
     }
-    assert_eq!(
-        seen,
-        [
-            Tab::Brief,
-            Tab::Agents,
-            Tab::Hooks,
-            Tab::Settings,
-            Tab::Today
-        ]
-    );
+    assert_eq!(seen, [Tab::Agents, Tab::Hooks, Tab::Settings, Tab::Today]);
     assert_eq!(tabs.on_key(&back, false), Keyed::RefreshTracking);
     assert_eq!(tabs.tab, Tab::Settings);
     assert_eq!(tabs.on_key(&back, false), Keyed::RefreshHooks);
@@ -416,10 +407,10 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
         })
         .expect("session");
     std::fs::create_dir_all(paths.hooks()).expect("hooks folder");
-    let hook_file = paths.hooks().join("brief.yaml");
+    let hook_file = paths.hooks().join("standup.yaml");
     std::fs::write(
         &hook_file,
-        "title: Brief\ntrigger: manual\nsteps:\n  - save_note:\n      path: out.md\n",
+        "title: Standup\ntrigger: manual\nsteps:\n  - save_note:\n      path: out.md\n",
     )
     .expect("hook");
 
@@ -440,7 +431,7 @@ fn one_refresh_fills_today_agents_and_hooks_and_enter_opens_each_tabs_file() {
     }
 
     let mut seen = Vec::new();
-    for (digit, tab) in [('1', Tab::Today), ('3', Tab::Agents), ('4', Tab::Hooks)] {
+    for (digit, tab) in [('1', Tab::Today), ('2', Tab::Agents), ('3', Tab::Hooks)] {
         panel.on_field_key(&cmd(digit));
         assert_eq!(panel.tabs.tab, tab);
         let rows = if tab == Tab::Today { 2 } else { 1 };

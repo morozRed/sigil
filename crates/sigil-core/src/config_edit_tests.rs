@@ -141,13 +141,13 @@ fn unsetting_notes_dir_removes_the_line_and_leaves_the_comments() {
 
 #[test]
 fn unsetting_an_agent_writes_null() {
-    let text = "brief:\n  agent: claude  # morning\n  open_on_summon: true\n";
-    let new = set(text, Setting::BriefAgent, None).unwrap();
+    let text = "summary:\n  agent: claude  # today\n  refresh_minutes: 10\n";
+    let new = set(text, Setting::SummaryAgent, None).unwrap();
     assert_eq!(
         new,
-        "brief:\n  agent: null  # morning\n  open_on_summon: true\n"
+        "summary:\n  agent: null  # today\n  refresh_minutes: 10\n"
     );
-    assert_eq!(Config::parse(&new).unwrap().brief.agent, None);
+    assert_eq!(Config::parse(&new).unwrap().summary.agent, None);
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn an_agent_must_be_built_in_or_listed() {
         Config::parse(&new).unwrap().summary.agent,
         Some(id("codex"))
     );
-    set(DEFAULT_FILE, Setting::BriefAgent, Some("bad id")).expect_err("not a slug");
+    set(DEFAULT_FILE, Setting::SummaryAgent, Some("bad id")).expect_err("not a slug");
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn invalid_values_are_refused() {
         (Setting::Hotkey, ""),
         (Setting::Hotkey, "a\nb"),
         (Setting::NotesDir, "a\nb"),
-        (Setting::BriefOpenOnSummon, "maybe"),
+        (Setting::UpdatesInstall, "maybe"),
         (Setting::UpdatesCheck, "1"),
         (Setting::SummaryRefreshMinutes, "0"),
         (Setting::SummaryRefreshMinutes, "-3"),
@@ -243,7 +243,7 @@ fn setting_names_round_trip_and_unknown_ones_list_the_choices() {
     }
     let error = "nope".parse::<Setting>().expect_err("unknown");
     assert!(error.contains("summary.refresh_minutes"), "{error}");
-    assert!(Setting::BriefAgent.sends_notes() && Setting::SummaryAgent.sends_notes());
+    assert!(Setting::SummaryAgent.sends_notes());
     assert!(!Setting::Hotkey.sends_notes() && !Setting::NotesDir.sends_notes());
     assert_eq!(Setting::SummaryRefreshMinutes.kind(), SettingKind::Minutes);
 }
@@ -256,10 +256,6 @@ fn get_shows_every_default() {
         shown,
         [
             "cmd+shift+space",
-            "",
-            "",
-            "true",
-            "",
             "",
             "",
             "10",
@@ -338,10 +334,6 @@ fn a_duplicate_agent_or_tag_is_refused() {
 #[test]
 fn removing_an_agent_is_refused_while_a_setting_uses_it() {
     let text = add_agent(DEFAULT_FILE, &profile("codex")).unwrap();
-    let text = set(&text, Setting::BriefAgent, Some("codex")).unwrap();
-    let error = remove_agent(&text, &id("codex")).expect_err("in use");
-    assert!(error.contains("brief.agent"), "{error}");
-    let text = set(&text, Setting::BriefAgent, None).unwrap();
     let text = set(&text, Setting::SummaryAgent, Some("codex")).unwrap();
     let error = remove_agent(&text, &id("codex")).expect_err("in use");
     assert!(error.contains("summary.agent"), "{error}");
@@ -543,7 +535,7 @@ fn model_and_effort_refuse_what_is_no_option_value() {
     for (setting, bad) in [
         (Setting::SummaryModel, "two words"),
         (Setting::SummaryModel, "haiku\""),
-        (Setting::BriefEffort, "very high"),
+        (Setting::SummaryEffort, "very high"),
     ] {
         assert!(
             set(DEFAULT_FILE, setting, Some(bad)).is_err(),
@@ -557,4 +549,15 @@ fn model_and_effort_refuse_what_is_no_option_value() {
     );
     let unset = set(&new, Setting::SummaryEffort, Some("")).unwrap();
     assert_eq!(Config::parse(&unset).unwrap().summary.effort, None);
+}
+
+#[test]
+fn a_file_with_the_retired_brief_section_still_takes_edits() {
+    let text = format!("{DEFAULT_FILE}\nbrief:\n  agent: claude\n  open_on_summon: true\n");
+    let new = set(&text, Setting::SummaryAgent, Some("claude")).unwrap();
+    assert_eq!(
+        Config::parse(&new).unwrap().summary.agent,
+        Some(id("claude"))
+    );
+    assert!(new.ends_with("brief:\n  agent: claude\n  open_on_summon: true\n"));
 }

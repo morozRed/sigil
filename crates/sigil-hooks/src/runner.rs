@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Zoned};
-use sigil_core::writer::{Mode, create_dirs_synced, sync_dir, write_atomic};
-use sigil_core::{AgentId, Error, Note, NoteId, NoteKind, Parsed, Paths, Source, frontmatter};
+use sigil_core::writer::{Mode, create_dirs_synced, write_atomic};
+use sigil_core::{AgentId, Error, Note, NoteKind, Paths, Source, frontmatter};
 
 use crate::agent_step::{AgentFailure, AgentRequest, Local, Notice, Runtime};
 use crate::hook::{Action, Hook, Template};
@@ -219,7 +219,6 @@ fn execute_steps(
     runtime: &dyn Runtime,
 ) -> Result<(), StepError> {
     let mut reply = String::new();
-    let mut reused_brief = false;
     for step in steps {
         match step {
             Prepared::Ask {
@@ -232,7 +231,6 @@ fn execute_steps(
                 record.prompt_digest = Some(blake3::hash(prompt.as_bytes()).to_hex().to_string());
                 reply = runtime
                     .ask(AgentRequest {
-                        hook: hook.id.as_str(),
                         agent: &agent,
                         prompt,
                         cwd: &cwd,
@@ -255,18 +253,11 @@ fn execute_steps(
                 let mut note = Note::new(body, Source::Hook(hook.id.clone()));
                 note.kind = kind;
                 let target = paths.notes.join(relative);
-                let (id, path) = if kind == NoteKind::Brief {
-                    let (id, reused) = save_brief(paths, &target, &mut note, record.fired_by)?;
-                    reused_brief = reused;
-                    (id, target)
-                } else {
-                    let path = save_note(paths, target, &note).map_err(StepError::Write)?;
-                    (note.id, path)
-                };
-                record.output = Some(id);
+                let path = save_note(paths, target, &note).map_err(StepError::Write)?;
+                record.output = Some(note.id);
                 notes.push(path);
             }
-            Prepared::Notify { title, link } if !reused_brief => {
+            Prepared::Notify { title, link } => {
                 let body = if matches!(record.fired_by, FiredBy::CatchUp { .. }) {
                     "This hook ran late after its scheduled time."
                 } else {
@@ -282,52 +273,9 @@ fn execute_steps(
                     eprintln!("sigil hooks: notification for {}: {error}", hook.id);
                 }
             }
-            Prepared::Notify { .. } => {}
         }
     }
     Ok(())
-}
-
-fn save_brief(
-    paths: &Paths,
-    target: &Path,
-    note: &mut Note,
-    fired_by: FiredBy,
-) -> Result<(NoteId, bool), StepError> {
-    let body = std::mem::take(&mut note.body);
-    crate::brief_note::apply(note, &body, fired_by).map_err(StepError::Template)?;
-    let dir = target.parent().expect("a note path names a file");
-    create_dirs_synced(&paths.notes, dir).map_err(StepError::Write)?;
-    match write_atomic(
-        target,
-        frontmatter::render(note).as_bytes(),
-        Mode::CreateNew,
-    ) {
-        Ok(()) => Ok((note.id, false)),
-        Err(Error::Io { source, .. }) if source.kind() == ErrorKind::AlreadyExists => {
-            let (mut file, _) =
-                crate::regular_file::open(target, std::fs::File::options().read(true))
-                    .map_err(io_error(target))
-                    .map_err(StepError::Write)?;
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut file, &mut text)
-                .map_err(io_error(target))
-                .map_err(StepError::Write)?;
-            let parsed = frontmatter::parse(target, &text).map_err(StepError::Write)?;
-            if let Parsed::Note(existing) = parsed
-                && existing.kind == NoteKind::Brief
-                && existing.source == note.source
-            {
-                sync_dir(dir).map_err(StepError::Write)?;
-                return Ok((existing.id, true));
-            }
-            Err(StepError::Write(Error::Note {
-                path: target.to_owned(),
-                reason: "already holds another note".into(),
-            }))
-        }
-        Err(error) => Err(StepError::Write(error)),
-    }
 }
 
 fn save_note(paths: &Paths, target: PathBuf, note: &Note) -> sigil_core::Result<PathBuf> {

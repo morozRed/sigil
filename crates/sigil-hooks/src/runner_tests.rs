@@ -97,8 +97,8 @@ fn missing_variable_fails_naming_it_and_writes_no_note() {
 fn run_agent_is_unsupported_and_stops_the_run() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    std::fs::write(paths.prompts().join("brief.md"), "Describe the notes.").unwrap();
-    let yaml = "title: T\ntrigger: manual\nsteps:\n  - run_agent: {agent: claude, prompt: brief.md}\n  - save_note: {path: after.md}\n";
+    std::fs::write(paths.prompts().join("standup.md"), "Describe the notes.").unwrap();
+    let yaml = "title: T\ntrigger: manual\nsteps:\n  - run_agent: {agent: claude, prompt: standup.md}\n  - save_note: {path: after.md}\n";
     let ran = run_manual_at(&paths, &hook("agent", yaml), &monday_morning()).unwrap();
     assert!(matches!(&ran.record.outcome, RunOutcome::Failed(why) if why.contains("run_agent")));
     assert!(
@@ -120,8 +120,8 @@ fn an_unknown_variable_in_a_later_step_prevents_launch() {
     }
     let home = tempfile::tempdir().unwrap();
     let paths = paths_in(home.path());
-    std::fs::write(paths.prompts().join("brief.md"), "Describe the notes.").unwrap();
-    let yaml = "title: T\ntrigger: manual\nsteps:\n  - run_agent: {agent: claude, prompt: brief.md}\n  - save_note: {path: after.md, template: '{{weather}}'}\n";
+    std::fs::write(paths.prompts().join("standup.md"), "Describe the notes.").unwrap();
+    let yaml = "title: T\ntrigger: manual\nsteps:\n  - run_agent: {agent: claude, prompt: standup.md}\n  - save_note: {path: after.md, template: '{{weather}}'}\n";
     let ran = run_manual_with(&paths, &hook("agent", yaml), &monday_morning(), &NoLaunch).unwrap();
     assert!(matches!(&ran.record.outcome, RunOutcome::Failed(why) if why.contains("weather")));
 }

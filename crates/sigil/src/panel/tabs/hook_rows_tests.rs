@@ -48,21 +48,11 @@ fn nothing_shows_before_the_first_list_lands() {
 }
 
 #[test]
-fn no_hooks_still_offers_the_two_actions() {
+fn no_hooks_still_offers_a_new_hook() {
     let list = list(Vec::new());
-    assert_eq!(ids(&list), [BRIEF_ID, NEW_ID]);
+    assert_eq!(ids(&list), [NEW_ID]);
     let kinds: Vec<_> = list.items().into_iter().map(|i| i.kind).collect();
-    assert_eq!(kinds, [RowKind::SetupBrief, RowKind::NewHook]);
-}
-
-#[test]
-fn a_brief_file_hides_the_setup_row_even_when_it_did_not_load() {
-    let loaded = list(vec![row("brief", &FIELDS)]);
-    assert_eq!(ids(&loaded), ["brief", NEW_ID]);
-    let bad = list(vec![broken("brief")]);
-    assert_eq!(ids(&bad), ["brief", NEW_ID]);
-    let other = list(vec![row("tidy", &FIELDS)]);
-    assert_eq!(ids(&other), ["tidy", BRIEF_ID, NEW_ID]);
+    assert_eq!(kinds, [RowKind::NewHook]);
 }
 
 #[test]
@@ -78,7 +68,6 @@ fn an_expanded_hook_lists_its_fields_under_it_and_only_one_expands() {
             "a\u{b7}title",
             "a\u{b7}at",
             "b",
-            BRIEF_ID,
             NEW_ID
         ]
     );
@@ -92,7 +81,6 @@ fn an_expanded_hook_lists_its_fields_under_it_and_only_one_expands() {
             "b\u{b7}enabled",
             "b\u{b7}title",
             "b\u{b7}at",
-            BRIEF_ID,
             NEW_ID
         ],
         "opening b closes a"
@@ -108,7 +96,7 @@ fn a_file_that_did_not_load_has_no_fields_to_expand() {
     list.picked = Some("bad".into());
     assert!(list.expand(), "the key is taken");
     assert_eq!(list.expanded, None);
-    assert_eq!(ids(&list), ["bad", BRIEF_ID, NEW_ID]);
+    assert_eq!(ids(&list), ["bad", NEW_ID]);
 }
 
 #[test]
@@ -117,7 +105,7 @@ fn the_pick_walks_hooks_and_fields_and_wraps() {
     list.picked = Some("a".into());
     list.expand();
     let mut seen = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..6 {
         seen.push(list.pick(false).unwrap());
     }
     assert_eq!(
@@ -126,7 +114,6 @@ fn the_pick_walks_hooks_and_fields_and_wraps() {
             "a\u{b7}enabled",
             "a\u{b7}title",
             "a\u{b7}at",
-            BRIEF_ID,
             NEW_ID,
             "a",
             "a\u{b7}enabled"

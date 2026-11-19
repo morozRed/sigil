@@ -15,8 +15,6 @@ use super::toast::{self, Toast};
 use sigil_hooks::edit::Field;
 use std::time::Instant;
 
-const BRIEF_NEEDS_AGENT: &str = "Set Brief agent in Settings first";
-
 impl Panel {
     /// A key on the Hooks tab with the capture field empty. `None` leaves it to the tabs and the
     /// field.
@@ -106,7 +104,6 @@ impl Panel {
                 self.start_editing(Target::NewHook, String::new());
                 Vec::new()
             }
-            (RowKind::SetupBrief, _) => self.setup_brief(),
             _ => Vec::new(),
         }
     }
@@ -158,25 +155,11 @@ impl Panel {
         ]
     }
 
-    /// Enter on "Set up morning brief". The brief needs the agent Settings names.
-    fn setup_brief(&mut self) -> Vec<Effect> {
-        let Some(agent) = self.config.current.brief.agent.clone() else {
-            self.problem = Some(BRIEF_NEEDS_AGENT.to_owned());
-            return Vec::new();
-        };
-        self.mode = Mode::HookConfirm {
-            turn: HookTurn::Brief,
-            agent: agent.to_string(),
-        };
-        Vec::new()
-    }
-
     /// The second press: Space or Enter.
     pub(super) fn confirm_hook(&mut self, turn: HookTurn) -> Vec<Effect> {
         self.cancel_edit();
         match turn {
             HookTurn::Enable { path } => vec![Effect::ToggleHook { path, enable: true }],
-            HookTurn::Brief => vec![Effect::SetupBrief],
         }
     }
 

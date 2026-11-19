@@ -6,7 +6,6 @@ pub mod agent_card;
 pub mod agent_options;
 pub mod agents;
 pub mod agents_view;
-pub mod brief;
 pub mod hook_rows;
 pub mod hooks;
 pub mod settings;
@@ -20,7 +19,6 @@ use rune::{Key, KeyEvent, Mods};
 
 use crate::summary::today::TodaySummary;
 pub use agents::Agents;
-pub use brief::BriefTab;
 pub use hooks::HookList;
 pub use settings::SettingsTab;
 pub use today::Today;
@@ -32,25 +30,17 @@ pub const REVEAL_AFTER: Duration = Duration::from_millis(250);
 pub enum Tab {
     #[default]
     Today,
-    Brief,
     Agents,
     Hooks,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
-        Tab::Today,
-        Tab::Brief,
-        Tab::Agents,
-        Tab::Hooks,
-        Tab::Settings,
-    ];
+    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Agents, Tab::Hooks, Tab::Settings];
 
     pub fn name(self) -> &'static str {
         match self {
             Tab::Today => "Today",
-            Tab::Brief => "Brief",
             Tab::Agents => "Agents",
             Tab::Hooks => "Hooks",
             Tab::Settings => "Settings",
@@ -60,7 +50,6 @@ impl Tab {
     pub fn key(self) -> &'static str {
         match self {
             Tab::Today => "tab-today",
-            Tab::Brief => "tab-brief",
             Tab::Agents => "tab-agents",
             Tab::Hooks => "tab-hooks",
             Tab::Settings => "tab-settings",
@@ -71,10 +60,9 @@ impl Tab {
     pub fn digit(self) -> char {
         match self {
             Tab::Today => '1',
-            Tab::Brief => '2',
-            Tab::Agents => '3',
-            Tab::Hooks => '4',
-            Tab::Settings => '5',
+            Tab::Agents => '2',
+            Tab::Hooks => '3',
+            Tab::Settings => '4',
         }
     }
 
@@ -127,10 +115,6 @@ pub struct TabsState {
     pub today_summary: TodaySummary,
     summary_on_summon: bool,
     pub agents: Agents,
-    pub brief: BriefTab,
-    brief_on_summon: bool,
-    brief_pending: bool,
-    brief_temporary: bool,
     pub hooks: HookList,
     pub settings: SettingsTab,
 }
@@ -138,10 +122,6 @@ pub struct TabsState {
 impl TabsState {
     /// A fresh summon starts on whichever tab was last open, with nothing picked and no key held.
     pub fn on_summon(&mut self) {
-        if std::mem::take(&mut self.brief_temporary) && self.tab == Tab::Brief {
-            self.tab = Tab::Today;
-        }
-        self.brief_pending = self.brief_on_summon;
         self.summary_on_summon = true;
         self.picked = None;
         self.hooks.reset_view();
@@ -150,8 +130,6 @@ impl TabsState {
     }
 
     pub fn select(&mut self, tab: Tab) -> Keyed {
-        self.brief_pending = false;
-        self.brief_temporary = false;
         let changed = self.tab != tab;
         if changed {
             self.picked = None;
@@ -174,45 +152,13 @@ impl TabsState {
         }
     }
 
-    pub fn enable_brief_on_summon(&mut self, enabled: bool) {
-        self.brief_on_summon = enabled;
-    }
-
-    #[cfg(test)]
-    pub fn brief_on_summon(&self) -> bool {
-        self.brief_on_summon
-    }
-
-    pub fn show_brief(&mut self) {
-        self.select(Tab::Brief);
-        self.brief_temporary = true;
-    }
-
-    pub fn take_brief(&mut self, shown: bool) -> bool {
-        let landed = self.brief.take();
-        if shown
-            && landed.is_some()
-            && std::mem::take(&mut self.brief_pending)
-            && self.brief.unread()
-        {
-            self.show_brief();
-            self.brief.mark_shown();
-            return true;
-        }
-        if shown && self.tab == Tab::Brief {
-            self.brief.mark_shown();
-        }
-        landed.unwrap_or(false)
-    }
-
     pub fn request_summon_summary(&mut self, shown: bool) {
-        if shown && !self.brief_pending && std::mem::take(&mut self.summary_on_summon) {
+        if shown && std::mem::take(&mut self.summary_on_summon) {
             self.request_summary();
         }
     }
 
     pub fn attach(&mut self, paths: sigil_core::Paths) {
-        self.brief.attach(paths.clone());
         self.hooks.attach(paths.clone());
         self.agents.attach(paths.clone());
         self.today.attach(paths);
@@ -220,7 +166,6 @@ impl TabsState {
 
     pub fn set_waker(&mut self, waker: rune::Waker) {
         self.today_summary.set_waker(waker.clone());
-        self.brief.set_waker(waker.clone());
         self.hooks.set_waker(waker.clone());
         self.settings.set_waker(waker.clone());
         self.agents.set_waker(waker.clone());
@@ -231,7 +176,6 @@ impl TabsState {
     /// on them or a switch to their tab should find them ready, and the hooks only while their
     /// tab shows. Selecting the Hooks tab asks for them itself.
     pub fn refresh(&self) {
-        self.brief.request();
         self.today.request();
         self.agents.request();
         if self.tab == Tab::Hooks {
@@ -283,7 +227,6 @@ impl TabsState {
     pub fn summary_ready(&self) -> bool {
         match self.tab {
             Tab::Today => !self.today_summary.lines.is_empty(),
-            Tab::Brief => !self.brief.summary().is_empty(),
             // An empty Summary would only say there is nothing, where the list offers actions.
             Tab::Agents => self.agents.loaded && !self.agents.rows.is_empty(),
             Tab::Hooks => {
@@ -337,7 +280,7 @@ impl TabsState {
             Tab::Today => (&self.today.rows[next].path, &self.today.rows[next].key),
             Tab::Agents => (&self.agents.rows[next].path, &self.agents.rows[next].key),
             Tab::Hooks => (&self.hooks.rows[next].path, &self.hooks.rows[next].key),
-            Tab::Brief | Tab::Settings => unreachable!("the tab has no path-keyed rows"),
+            Tab::Settings => unreachable!("the tab has no path-keyed rows"),
         };
         self.picked = Some(path.clone());
         Keyed::Picked(key.clone())

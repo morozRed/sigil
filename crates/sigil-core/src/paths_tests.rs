@@ -78,6 +78,9 @@ fn path_resolution_ignores_invalid_agent_settings_but_rejects_an_invalid_notes_d
     let resolved = resolve_with(Some(root.path()), root.path()).expect("paths resolve");
     assert_eq!(resolved.notes, root.path().join("visible"));
     assert!(Config::load(&config).is_err());
+    std::fs::write(&config, "brief: {agent: claude}\nnotes_dir: visible\n").expect("config");
+    let resolved = resolve_with(Some(root.path()), root.path()).expect("the retired brief section");
+    assert_eq!(resolved.notes, root.path().join("visible"));
     std::fs::write(&config, "notes_dir: [invalid]\n").expect("config");
     assert!(resolve_with(Some(root.path()), root.path()).is_err());
 }

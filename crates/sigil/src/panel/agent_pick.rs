@@ -1,6 +1,6 @@
-//! Picking the Brief's or the Summary's agent, then its model, then its effort, in one pass.
+//! Picking the Summary's agent, then its model, then its effort, in one pass.
 //!
-//! Enter on the Brief agent or Summary agent row lists the agents. Picking one lists the models
+//! Enter on the Summary agent row lists the agents. Picking one lists the models
 //! that agent offers, and picking a model lists that model's efforts; a step the agent offers
 //! nothing for is skipped. The last pick saves all three in one write. A new agent waits for a
 //! second Enter first, because it sends notes to a provider the user has not confirmed.
@@ -15,7 +15,7 @@ use super::tabs::agent_options::Offer;
 /// The agent being picked for, and what has been picked so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentPick {
-    /// `BriefAgent` or `SummaryAgent`.
+    /// `SummaryAgent`.
     pub setting: Setting,
     pub agent: String,
     /// `None` until the model step, then the pick: `Some(None)` for the agent's default.
@@ -25,17 +25,8 @@ pub struct AgentPick {
 /// The model and effort settings that go with an agent setting.
 pub fn tuned_by(agent: Setting) -> Option<(Setting, Setting)> {
     match agent {
-        Setting::BriefAgent => Some((Setting::BriefModel, Setting::BriefEffort)),
         Setting::SummaryAgent => Some((Setting::SummaryModel, Setting::SummaryEffort)),
         _ => None,
-    }
-}
-
-/// The agent setting a model or effort setting belongs to.
-fn owner(setting: Setting) -> Setting {
-    match setting {
-        Setting::BriefModel | Setting::BriefEffort => Setting::BriefAgent,
-        _ => Setting::SummaryAgent,
     }
 }
 
@@ -133,7 +124,7 @@ impl Panel {
             return self.finish_pick(value);
         }
         pick.model = Some(value);
-        let (_, effort_setting) = tuned_by(owner(setting)).expect("an agent setting");
+        let (_, effort_setting) = tuned_by(pick.setting).expect("an agent setting");
         let efforts = self.tuning_choices(effort_setting);
         // Default alone, or Default and a note, means there is no effort to pick.
         if !efforts

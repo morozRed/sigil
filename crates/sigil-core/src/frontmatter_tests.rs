@@ -161,3 +161,9 @@ fn a_draft_saved_before_this_format_still_loads() {
     assert_eq!(draft.text, "kept");
     assert_eq!((draft.intent, draft.tags), (None, Vec::new()));
 }
+
+#[test]
+fn a_note_from_the_removed_brief_reads_as_hook_output() {
+    let note = parse_note(&HAND_EDITED.replace("kind: scrap", "kind: brief"));
+    assert_eq!(note.kind, crate::note::NoteKind::HookOutput);
+}

@@ -9,11 +9,10 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
 ```text
 ~/.sigil/
   config.yaml          hotkey, notes folder override, agent profiles (keys stay in Keychain)
-  hooks/brief.yaml     hooks
-  prompts/brief.md     prompt templates
+  hooks/<id>.yaml      hooks
+  prompts/<name>.md    prompt templates
   notes/               the source of truth
     inbox/2026/11/…md
-    briefs/2026-11-10.md
     agents/2026/11/<session>.md
   state/               rebuildable or machine-local, safe to delete
     index.sqlite       full-text search index, rebuilt from notes/
@@ -60,7 +59,7 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 - **SG-08 opening.** The design's four stages: the sigil draws itself, rolls aside, the field opens, the panel extends. Keys land in the note from the first frame, and the first key jumps the panel straight to its settled shape so you can read what you type. The full opening plays only when you do not type. Esc hides at once, with no closing roll, so your app gets keys back within 200 ms. Reduced motion shows the settled panel directly.
 - **SG-09 app bundle.** Merged on 13 Nov 2026 as PR #9. A real `Sigil Notes.app` that starts at login, opens `sigil://` links, and posts notifications.
 - **SG-10 context and save hint.** Merged on 13 Nov 2026 as PR #8. Each note records the app you were in. The hint reads "↵ save as todo #perf" from a small rule table.
-- **SG-11 tabs and Today.** Merged on 13 Nov 2026 as PR #10. Today, Brief, Agents, Hooks under the field. ⌘1 to ⌘4 or Tab to switch, hold ⌘ to see the numbers. Today shows today's notes and agent events as a list. ↵ saves when the field has text and opens the picked row when it is empty (you confirm this at review).
+- **SG-11 tabs and Today.** Merged on 13 Nov 2026 as PR #10. Today, Brief, Agents, Hooks under the field. ⌘1 to ⌘4 or Tab to switch, hold ⌘ to see the numbers. Brief was removed on 19 Nov 2026, so the tabs are now Today, Agents, Hooks and Settings on ⌘1 to ⌘4. Today shows today's notes and agent events as a list. ↵ saves when the field has text and opens the picked row when it is empty (you confirm this at review).
 
 ## Batch 5 (parallel)
 
@@ -70,7 +69,7 @@ SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 
 
 ## Batch 6
 
-**SG-15 morning brief.** Off until you run `sigil hooks enable brief`, because it sends note text to the agent's provider. Weekdays at 08:30 an agent turns yesterday's notes and sessions into `briefs/<date>.md`. The brief waits in the panel until you summon it. The first summon after a new brief opens on the Brief tab, and later summons open on Today. Scheduled hooks and Morning Brief keep their results in Sigil and the run log.
+**SG-15 morning brief.** Off until you run `sigil hooks enable brief`, because it sends note text to the agent's provider. Weekdays at 08:30 an agent turns yesterday's notes and sessions into `briefs/<date>.md`. The brief waits in the panel until you summon it. The first summon after a new brief opens on the Brief tab, and later summons open on Today. Scheduled hooks and Morning Brief keep their results in Sigil and the run log. Brief was removed on 19 Nov 2026, because the summary is the one view of the day the operator reads. The agent step SG-15 added to hooks stays.
 
 ## Batch 7
 
@@ -94,7 +93,7 @@ Without these, SG-17 stops at an ad hoc signed bundle.
 
 ## Batch 9
 
-**SG-19 settings in the panel.** Not merged, and mostly unverified (see below). A fifth Settings tab (⌘5, or ⌘, from anywhere) lists every setting from `config.yaml`: General (summon hotkey, notes folder, brief and summary agents, summary refresh and timeout, update checks), Agents, Tracking, Tags, and "Open config.yaml". The one capture field doubles as the editor. Pick a row with ↑ ↓ and press Enter. A toggle flips, a policy cycles, a hotkey records the next chord, and anything else opens the field with the value selected, with "↵ set Notes folder · esc cancel" at the right end. Esc cancels the edit and a second Esc hides the panel. Your capture draft is never touched. Naming an agent for the brief or summary sends note text to its provider, so it takes a second Enter on "Sends your notes to …'s provider · ↵ confirm · esc cancel". A refused value shows its reason in orange and stays open. A config file that does not parse shows an orange notice and Enter opens it. Settings that need a restart say "Restart Sigil to apply". The Hooks tab gets actions: Space turns a picked hook on or off (a disabled hook dims and reads "Off"), ⌘R runs it now, ⌘E opens its YAML, → expands it into Enabled, Title, Time of day, Days, Agent and If missed, ← collapses it, "New hook…" starts one, and "Set up morning brief" shows until a brief hook exists. The Hooks actions were still being built when this entry was written. Agent tracking installs from the Tracking rows or with `sigil agents track install claude-code` (and `codex`), which adds the session hooks and keeps a `.sigil-backup`. The CLI covers the same edits: `sigil config get|set|list`, `sigil agents add|remove|policy|track`, and `sigil hooks enable|disable|new|show|set`. Every edit changes one value in place, keeps your comments, is re-parsed before the write, and lands atomically. The panel reloads `config.yaml` when you summon it, with no file watcher.
+**SG-19 settings in the panel.** Not merged, and mostly unverified (see below). A Settings tab (⌘4, or ⌘, from anywhere) lists every setting from `config.yaml`: General (summon hotkey, notes folder, summary agent, summary refresh and timeout, update checks), Agents, Tracking, Tags, and "Open config.yaml". The one capture field doubles as the editor. Pick a row with ↑ ↓ and press Enter. A toggle flips, a policy cycles, a hotkey records the next chord, and anything else opens the field with the value selected, with "↵ set Notes folder · esc cancel" at the right end. Esc cancels the edit and a second Esc hides the panel. Your capture draft is never touched. Naming an agent for the summary sends note text to its provider, so it takes a second Enter on "Sends your notes to …'s provider · ↵ confirm · esc cancel". A refused value shows its reason in orange and stays open. A config file that does not parse shows an orange notice and Enter opens it. Settings that need a restart say "Restart Sigil to apply". The Hooks tab gets actions: Space turns a picked hook on or off (a disabled hook dims and reads "Off"), ⌘R runs it now, ⌘E opens its YAML, → expands it into Enabled, Title, Time of day, Days, Agent and If missed, ← collapses it, "New hook…" starts one. The Hooks actions were still being built when this entry was written. Agent tracking installs from the Tracking rows or with `sigil agents track install claude-code` (and `codex`), which adds the session hooks and keeps a `.sigil-backup`. The CLI covers the same edits: `sigil config get|set|list`, `sigil agents add|remove|policy|track`, and `sigil hooks enable|disable|new|show|set`. Every edit changes one value in place, keeps your comments, is re-parsed before the write, and lands atomically. The panel reloads `config.yaml` when you summon it, with no file watcher.
 
 Not verified. The work was done on Linux without a GPU, so no panel-driving test has run, `panel_*.rs` including the new `panel_settings.rs` and `panel_hooks_actions.rs`, and nobody has looked at the visuals against the summon mockup. The summon hotkey moved from `App::global_shortcut` to a runtime `register_shortcut` so Settings can rebind it live, and that needs the `panel_tree` lane and a native check on macOS, including a conflict that must keep the old chord. A summon now does one extra `stat` for the reload, so the speed targets need re-measuring. `plan.md` lists the lanes.
 
@@ -107,7 +106,7 @@ Not verified. The work was done on Linux without a GPU, so no panel-driving test
 | ACP | Does the Claude Code ACP adapter work from a Rust client, which auth does it use, and can it start with its own write and execute tools off? | SG-06, SG-15 | Passed 11 Nov 2026 |
 | Live agents | Which Claude Code and Codex hooks report start, waiting, and end? | SG-07 | Passed 11 Nov 2026 |
 | launchd | Do calendar jobs fire once after sleep and after a reboot, and can a launchd job find `node` and the Claude login? | SG-14, SG-15 | Open |
-| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 | macOS accepted delivery in the isolated test. Scheduled hooks and Morning Brief now use the panel and run log. |
+| Notify | Can a launchd-started process post a notification for the bundle? | SG-09, SG-15 | macOS accepted delivery in the isolated test. Scheduled hooks now use the panel and run log. |
 | Motion | Can Rune morph the plate (width, height, corners) at 120 Hz without delaying the first key, and what does the snap frame cost? | SG-08 | Passed 11 Nov 2026, with the plate morphing inside a fixed window |
 
 ## Later, not v1

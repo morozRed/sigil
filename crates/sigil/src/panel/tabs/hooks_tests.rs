@@ -76,11 +76,11 @@ fn shown(tabs: &TabsState) -> Vec<&str> {
 #[test]
 fn rows_read_like_the_design() {
     let paths = paths("design");
-    hook(&paths, "brief", "Morning brief", DAILY);
+    hook(&paths, "standup", "Standup", DAILY);
     hook(&paths, "changelog", "End-of-day changelog", EVENING);
     ran(
         &paths,
-        "brief",
+        "standup",
         "2026-11-13T08:30[America/Chicago]",
         RunOutcome::Ok,
     );
@@ -108,13 +108,13 @@ fn rows_read_like_the_design() {
         line(&rows[1]),
         (
             "08:30".into(),
-            "Morning brief".into(),
+            "Standup".into(),
             Some("tomorrow".into()),
             "ran 41 s, today 08:30".into()
         )
     );
     assert!(rows.iter().all(|r| !r.failed));
-    assert_eq!(rows[1].path, paths.hooks().join("brief.yaml"));
+    assert_eq!(rows[1].path, paths.hooks().join("standup.yaml"));
     assert!(!rows[1].key.contains('/'), "{}", rows[1].key);
     let _ = fs::remove_dir_all(&paths.home);
 }
@@ -122,7 +122,7 @@ fn rows_read_like_the_design() {
 #[test]
 fn a_failed_run_is_orange_and_manual_and_broken_files_list_after() {
     let paths = paths("failed");
-    hook(&paths, "brief", "Morning brief", DAILY);
+    hook(&paths, "standup", "Standup", DAILY);
     hook(&paths, "tidy", "Tidy inbox", MANUAL);
     fs::write(
         paths.hooks().join("broken.yaml"),
@@ -131,7 +131,7 @@ fn a_failed_run_is_orange_and_manual_and_broken_files_list_after() {
     .unwrap();
     ran(
         &paths,
-        "brief",
+        "standup",
         "2026-11-13T08:30[America/Chicago]",
         RunOutcome::Failed("unknown variable {{nope}}".into()),
     );
@@ -139,7 +139,7 @@ fn a_failed_run_is_orange_and_manual_and_broken_files_list_after() {
     let rows = rows(&paths, &at("2026-11-13T09:00[America/Chicago]"));
 
     let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
-    assert_eq!(titles, ["Morning brief", "Tidy inbox", "broken.yaml"]);
+    assert_eq!(titles, ["Standup", "Tidy inbox", "broken.yaml"]);
     assert!(rows[0].failed);
     assert_eq!(
         rows[0].result,
@@ -303,7 +303,7 @@ fn selecting_hooks_requests_a_refresh_only_on_entry() {
 #[test]
 fn a_keystroke_in_the_field_reads_nothing() {
     let paths = paths("keys");
-    hook(&paths, "brief", "Morning brief", DAILY);
+    hook(&paths, "standup", "Standup", DAILY);
     let mut panel = Panel::new(Instant::now(), None, HintState::default());
     panel.tabs.attach(paths.clone());
     panel.tabs.select(Tab::Hooks);
@@ -339,7 +339,7 @@ fn a_keystroke_in_the_field_reads_nothing() {
 #[test]
 fn a_refresh_asks_for_hooks_only_while_their_tab_shows() {
     let paths = paths("refresh");
-    hook(&paths, "brief", "Morning brief", DAILY);
+    hook(&paths, "standup", "Standup", DAILY);
     let mut tabs = TabsState::default();
     tabs.attach(paths.clone());
 
@@ -355,7 +355,7 @@ fn a_refresh_asks_for_hooks_only_while_their_tab_shows() {
     landed(&mut tabs);
     assert_eq!(
         shown(&tabs),
-        ["Morning brief", "Tidy inbox"],
+        ["Standup", "Tidy inbox"],
         "a re-summon on the tab reads again"
     );
 

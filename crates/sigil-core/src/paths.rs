@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use crate::config::{Config, DEFAULT_FILE};
+use crate::config::{Config, DEFAULT_FILE, RETIRED};
 use crate::error::{Error, Result};
 use crate::note::NoteId;
 use crate::writer::{Mode, create_dir_durable, sync_dir, write_atomic};
@@ -119,10 +119,11 @@ fn note_directory(text: &str) -> std::result::Result<Option<PathBuf>, String> {
     }
     let map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
     for key in map.keys() {
-        if !matches!(
+        let known = matches!(
             key.as_str(),
-            Some("notes_dir" | "hotkey" | "agents" | "hint" | "brief" | "summary" | "updates")
-        ) {
+            Some("notes_dir" | "hotkey" | "agents" | "hint" | "summary" | "updates")
+        );
+        if !known && !key.as_str().is_some_and(|key| RETIRED.contains(&key)) {
             return Err(format!("unknown config field {key:?}"));
         }
     }

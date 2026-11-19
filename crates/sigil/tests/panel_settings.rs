@@ -11,7 +11,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-const CONFIG: &str = "# my settings\nhotkey: cmd+shift+space # summon\n\nbrief:\n  agent: null\n  open_on_summon: true # open on the brief\n";
+const CONFIG: &str = "# my settings\nhotkey: cmd+shift+space # summon\n\nupdates:\n  check: true # look for new versions\n";
 
 /// Runs the Settings lane and takes the element tree at `mark`. `HOME` is the scratch folder, so
 /// the tracking rows read no real agent settings.
@@ -67,11 +67,11 @@ fn the_settings_tab_lists_the_sections_and_values() {
     let tree = tree(&home, "settings", &dir.join("t.json"));
 
     assert_eq!(
-        cell(&tree, "setting-brief.open_on_summon", "left").as_deref(),
-        Some("Open on Brief")
+        cell(&tree, "setting-updates.check", "left").as_deref(),
+        Some("Check for updates")
     );
     assert_eq!(
-        cell(&tree, "setting-brief.open_on_summon", "right").as_deref(),
+        cell(&tree, "setting-updates.check", "right").as_deref(),
         Some("On")
     );
     assert_eq!(
@@ -84,7 +84,7 @@ fn the_settings_tab_lists_the_sections_and_values() {
     );
     assert!(
         elements(&tree).iter().any(|e| e["key"] == "tab-settings"),
-        "the fifth tab is there"
+        "the fourth tab is there"
     );
     assert!(
         !elements(&tree).iter().any(|e| e["key"] == "view"),
@@ -93,7 +93,7 @@ fn the_settings_tab_lists_the_sections_and_values() {
 }
 
 #[test]
-fn enter_on_open_on_brief_flips_it_in_the_file_and_keeps_its_comments() {
+fn enter_on_check_for_updates_flips_it_in_the_file_and_keeps_its_comments() {
     let dir = scratch("panel-settings-flip");
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
@@ -102,15 +102,15 @@ fn enter_on_open_on_brief_flips_it_in_the_file_and_keeps_its_comments() {
     let tree = tree(&home, "saved", &dir.join("t.json"));
 
     assert_eq!(
-        cell(&tree, "setting-brief.open_on_summon", "right").as_deref(),
+        cell(&tree, "setting-updates.check", "right").as_deref(),
         Some("Off"),
         "the row shows the value that landed"
     );
     let text = fs::read_to_string(home.join("config.yaml")).expect("config.yaml");
     assert_eq!(
         text,
-        CONFIG.replace("open_on_summon: true", "open_on_summon: false"),
+        CONFIG.replace("check: true", "check: false"),
         "one value changed and every comment is still there"
     );
-    assert!(text.contains("open_on_summon: false"));
+    assert!(text.contains("check: false"));
 }
