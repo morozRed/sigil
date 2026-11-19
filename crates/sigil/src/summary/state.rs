@@ -1,7 +1,7 @@
 //! The Summary's running state: the threads of work the notes describe, what the user is on, and
 //! the plan for a day. It is a cache of the notes, so replaying every note rebuilds it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -13,15 +13,17 @@ use sigil_core::NoteId;
 use super::reply::{Change, Delta, Handle, Op};
 
 /// Which shape `state.json` has. A file with another one loads as empty, which rebuilds it.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// A thread keeps its first note and its newest ones, so `since` holds and the file stays small.
 const MAX_CITES: usize = 48;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
-    /// The newest note stamp reduced so far. `None` until the first batch lands, which tells
-    /// "never reduced" apart from "reduced, nothing open".
-    pub as_of: Option<Timestamp>,
+    /// When a batch last landed. `None` until the first one, which tells "never reduced" apart
+    /// from "reduced, nothing open".
+    pub updated: Option<Timestamp>,
+    /// Which version of each note has been reduced.
+    reduced: Reduced,
     /// When a run last started asking the agent, for the refresh throttle.
     pub attempted: Option<Timestamp>,
     next_thread: u32,
@@ -34,7 +36,8 @@ pub struct State {
 impl Default for State {
     fn default() -> State {
         State {
-            as_of: None,
+            updated: None,
+            reduced: Reduced::default(),
             attempted: None,
             next_thread: 1,
             focus: None,
@@ -110,6 +113,47 @@ impl Status {
             Status::Done { on } | Status::Dropped { on } => Some(on),
             Status::Open | Status::Doing => None,
         }
+    }
+}
+
+/// The version of each note a state has reduced, by its stamp: a capture's `created` or later
+/// `edited`, a session's mtime. A note is new until this exact version is read, however old its
+/// stamp, so a note copied in with a past date is read too, and reading a batch twice records
+/// the same thing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Vec<Version>", into = "Vec<Version>")]
+pub struct Reduced(BTreeMap<NoteKey, Timestamp>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub key: NoteKey,
+    pub stamp: Timestamp,
+}
+
+impl Reduced {
+    pub fn stamp(&self, key: &NoteKey) -> Option<Timestamp> {
+        self.0.get(key).copied()
+    }
+
+    /// The newest stamp read. A known note whose file has not changed since cannot have a new
+    /// version, so most notes are judged without opening them.
+    pub fn newest(&self) -> Option<Timestamp> {
+        self.0.values().max().copied()
+    }
+}
+
+impl From<Vec<Version>> for Reduced {
+    fn from(versions: Vec<Version>) -> Reduced {
+        Reduced(versions.into_iter().map(|v| (v.key, v.stamp)).collect())
+    }
+}
+
+impl From<Reduced> for Vec<Version> {
+    fn from(read: Reduced) -> Vec<Version> {
+        read.0
+            .into_iter()
+            .map(|(key, stamp)| Version { key, stamp })
+            .collect()
     }
 }
 
@@ -291,6 +335,10 @@ impl State {
                 .is_none_or(|plan| plan.items.iter().all(known))
     }
 
+    pub fn reduced(&self) -> &Reduced {
+        &self.reduced
+    }
+
     pub fn threads(&self) -> &[Thread] {
         &self.threads
     }
@@ -311,10 +359,14 @@ impl State {
             .collect()
     }
 
-    /// Applies a parsed reply and moves the watermark to `through`. A `Delta` is already
-    /// checked against what the prompt showed, so this cannot fail. Ids come from
-    /// `next_thread` and cites dedup by note, so a replay over the same notes repeats exactly.
-    pub fn apply(&mut self, delta: Delta, through: Timestamp) {
+    /// Applies a parsed reply that lands at `at`, and records the notes its batch read. A
+    /// `Delta` is already checked against what the prompt showed, so this cannot fail. Ids come
+    /// from `next_thread` and cites dedup by note, so a replay over the same notes repeats
+    /// exactly.
+    pub fn apply(&mut self, delta: Delta, at: Timestamp) {
+        for note in &delta.read {
+            self.reduced.0.insert(note.cite.key.clone(), note.stamp);
+        }
         let mut minted = HashMap::new();
         for op in delta.ops {
             match op {
@@ -395,7 +447,7 @@ impl State {
         };
         self.focus = focus;
         self.plan = plan;
-        self.as_of = Some(through);
+        self.updated = Some(at);
     }
 }
 

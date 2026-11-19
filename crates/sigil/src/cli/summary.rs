@@ -13,8 +13,8 @@ use crate::summary::run::{self, Run, RunError};
 #[derive(Args)]
 pub struct Summary {
     /// Replay every note made by this time from scratch, in memory, and print the Summary as it
-    /// stood then. Writes nothing. An RFC 3339 time, or a local "YYYY-MM-DD HH:MM". A note's
-    /// current text is what replays.
+    /// stood then. Writes no summary state. An RFC 3339 time, or a local "YYYY-MM-DD HH:MM". A
+    /// note's current text is what replays.
     #[arg(long, value_name = "TIME", conflicts_with = "rebuild")]
     at: Option<String>,
     /// Replay every note from scratch into a new state, then put it in place of the saved one.
@@ -44,6 +44,9 @@ impl Summary {
         };
         let (paths, config) = Paths::resolve_with_config().map_err(|error| error.to_string())?;
         paths.ensure().map_err(|error| error.to_string())?;
+        if let Some(moved) = crate::summary::moved_prompt(&paths) {
+            eprintln!("sigil summary: {moved}");
+        }
         let how = match (self.rebuild, self.at.is_some()) {
             (true, _) => Run::Rebuild,
             (false, true) => Run::At,

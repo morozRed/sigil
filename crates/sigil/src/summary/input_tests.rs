@@ -6,7 +6,7 @@ const TEMPLATE: &str = "Track the threads.";
 
 fn prompts(paths: &Paths, state: &State, until: &str) -> Vec<String> {
     let until = zoned(until);
-    let mut input = Input::gather(paths, state.as_of, &until).unwrap();
+    let mut input = Input::gather(paths, state, &until).unwrap();
     std::iter::from_fn(|| input.next(TEMPLATE, state, &Clock::Now(until.clone())))
         .map(|batch| batch.prompt)
         .collect()
@@ -15,18 +15,20 @@ fn prompts(paths: &Paths, state: &State, until: &str) -> Vec<String> {
 /// Reads every new note up to `until` and opens one thread on the first of them.
 fn reduce(paths: &Paths, state: &mut State, until: &str, title: &str) {
     let until = zoned(until);
-    let mut input = Input::gather(paths, state.as_of, &until).unwrap();
-    let batch = input.next(TEMPLATE, state, &Clock::Now(until)).unwrap();
+    let mut input = Input::gather(paths, state, &until).unwrap();
+    let batch = input
+        .next(TEMPLATE, state, &Clock::Now(until.clone()))
+        .unwrap();
     let reply = format!(
         r#"{{"threads": [{{"id": "+1", "title": "{title}", "status": "open", "cite": ["n1"]}}]}}"#
     );
     let delta = Delta::parse(&reply, &batch.seen).unwrap();
-    state.apply(delta, batch.through);
+    state.apply(delta, until.timestamp());
     assert!(input.is_empty());
 }
 
 #[test]
-fn an_edited_capture_after_as_of_is_new_input_and_names_the_threads_citing_it() {
+fn an_edited_capture_is_new_input_and_names_the_threads_citing_it() {
     let home = home();
     let path = capture(
         &home.paths,
@@ -79,7 +81,7 @@ fn a_touched_but_unedited_capture_is_not_input() {
 }
 
 #[test]
-fn a_session_note_modified_after_as_of_is_new_input() {
+fn a_session_note_modified_since_it_was_read_is_new_input() {
     let home = home();
     let body = "Row cache bench · claude-code in plugin (main)\n\n<!-- sigil:last-message -->\nLast message from Claude Code:\n\n> The bench **passed**.\n>\n> Next: commit.\n<!-- /sigil:last-message -->\n";
     let path = session(&home.paths, 1, "2026-11-12T09:00:00Z", body);

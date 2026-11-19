@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer};
@@ -25,17 +26,27 @@ Reply with one JSON object and nothing else:
 - Each thread item cites at least one nK from the new notes. An item without a cite is ignored.
 - A new thread ("+k") needs "title" and "status". An existing thread ("tN") takes only the keys that change.
 - A key you leave out keeps its value. null clears "next", "due", "now" or "plan".
-- "plan" replaces the whole plan. Leave it out to keep the plan as it is.
+- "plan" replaces the whole plan. Leave it out to keep the plan as it is. A plan with no items keeps it too.
 - When the new notes change nothing, reply {"threads": []}."#;
 
 /// What one prompt showed the agent: the only threads and notes its reply may name.
 pub struct Seen {
     pub threads: BTreeSet<ThreadId>,
     /// `n1` is the first.
-    pub notes: Vec<NoteRef>,
+    pub notes: Vec<NewNote>,
     pub zone: TimeZone,
     /// The local day of the batch's newest note, the day a new focus is set on.
     pub day: Date,
+}
+
+/// A note one prompt showed as new.
+#[derive(Clone, Debug)]
+pub struct NewNote {
+    /// What a thread that rests on it cites.
+    pub cite: NoteRef,
+    /// When it became new: a capture's `created` or later `edited`, a session's mtime. A status
+    /// change it carries happened then.
+    pub stamp: Timestamp,
 }
 
 /// A reply checked against what its prompt showed: every id resolved, every cite a note of this
@@ -46,6 +57,8 @@ pub struct Delta {
     pub focus: Change<Handle>,
     pub plan: Change<PlanDraft>,
     pub day: Date,
+    /// The notes the batch read, which the state records as reduced.
+    pub read: Vec<NewNote>,
     /// Why each left-out item was left out.
     pub dropped: Vec<String>,
 }
@@ -131,11 +144,13 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 impl Delta {
     /// The trust boundary. Reads the outermost `{…}`, so a fenced reply or a stray sentence
-    /// still parses, and fails only when there is no JSON object. A bad item is dropped, not
-    /// the reply: one citing a note outside this batch or none, naming a thread the prompt did
-    /// not show, repeating a `+k`, opening a thread without a title or status, or carrying a
-    /// string that cannot show. A `now` or plan item naming a dropped or unknown thread loses
-    /// just that name, and a plan whose day does not parse is kept as it was.
+    /// still parses. A bad item is dropped, not the reply: one citing a note outside this batch
+    /// or none, naming a thread the prompt did not show, repeating a `+k`, opening a thread
+    /// without a title or status, or carrying a string that cannot show. A `now` or plan item
+    /// naming a dropped or unknown thread loses just that name. A plan whose day does not parse
+    /// or that names no thread it may is kept as it was. Fails when there is no JSON object, or
+    /// when the reply said something and none of it was usable, so the batch is asked again
+    /// rather than counted as read.
     pub fn parse(text: &str, seen: &Seen) -> Result<Delta, String> {
         let object = outermost(text)
             .and_then(|json| serde_json::from_str::<Value>(json).ok())
@@ -146,6 +161,7 @@ impl Delta {
             focus: Change::Keep,
             plan: Change::Keep,
             day: seen.day,
+            read: seen.notes.clone(),
             dropped: Vec::new(),
         };
         let mut opened = BTreeSet::new();
@@ -164,27 +180,48 @@ impl Delta {
         delta.focus = match object.get("now") {
             None => Change::Keep,
             Some(Value::Null) => Change::Clear,
-            Some(value) => named(value).map_or(Change::Keep, Change::Set),
-        };
-        delta.plan = match object.get("plan") {
-            None => Change::Keep,
-            Some(Value::Null) => Change::Clear,
-            Some(plan) => match plan["day"].as_str().and_then(|day| day.parse().ok()) {
-                Some(day) => Change::Set(PlanDraft {
-                    day,
-                    items: plan["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(named)
-                        .collect(),
-                }),
+            Some(value) => match named(value) {
+                Some(handle) => Change::Set(handle),
                 None => {
-                    delta.dropped.push(format!("plan: no day in {plan}"));
+                    delta
+                        .dropped
+                        .push(format!("now: no thread it may name in {value}"));
                     Change::Keep
                 }
             },
         };
+        delta.plan = match object.get("plan") {
+            None => Change::Keep,
+            Some(Value::Null) => Change::Clear,
+            Some(plan) => {
+                let wire = plan["items"].as_array().map_or(&[][..], Vec::as_slice);
+                let items: Vec<Handle> = wire.iter().filter_map(named).collect();
+                match plan["day"].as_str().and_then(|day| day.parse().ok()) {
+                    None => {
+                        delta.dropped.push(format!("plan: no day in {plan}"));
+                        Change::Keep
+                    }
+                    Some(_) if items.is_empty() => {
+                        if !wire.is_empty() {
+                            delta
+                                .dropped
+                                .push(format!("plan: no thread it may name in {plan}"));
+                        }
+                        Change::Keep
+                    }
+                    Some(day) => Change::Set(PlanDraft { day, items }),
+                }
+            }
+        };
+        let nothing_kept = delta.ops.is_empty()
+            && matches!(delta.focus, Change::Keep)
+            && matches!(delta.plan, Change::Keep);
+        if nothing_kept && !delta.dropped.is_empty() {
+            return Err(format!(
+                "none of the summary agent's reply was usable: {}",
+                delta.dropped.join("; ")
+            ));
+        }
         Ok(delta)
     }
 }
@@ -194,6 +231,7 @@ fn op(item: &Value, seen: &Seen, opened: &mut BTreeSet<u32>) -> Result<Op, Strin
         serde_json::from_value(item.clone()).map_err(|error| format!("{item}: {error}"))?;
     let id = &wire.id;
     let mut refs = Vec::new();
+    let mut changed = Timestamp::MIN;
     for label in &wire.cite {
         let at = label
             .trim_matches(['[', ']'])
@@ -202,10 +240,11 @@ fn op(item: &Value, seen: &Seen, opened: &mut BTreeSet<u32>) -> Result<Op, Strin
         let cite = at
             .and_then(|at| seen.notes.get((at as usize).checked_sub(1)?))
             .ok_or_else(|| format!("{id}: cites {label}, which is not a new note"))?;
-        refs.push(cite.clone());
+        changed = changed.max(cite.stamp);
+        refs.push(cite.cite.clone());
     }
     let cites = Cites::try_from(refs).map_err(|_| format!("{id}: cites no note"))?;
-    let closed = cites.last().to_zoned(seen.zone.clone()).date();
+    let closed = changed.to_zoned(seen.zone.clone()).date();
     let status = match wire.status.as_deref().map(str::trim) {
         None => None,
         Some(name) => Some(status(name, closed).ok_or_else(|| format!("{id}: status {name}"))?),

@@ -301,7 +301,8 @@ const panel = $('#panel'), shell = $('#shell'), badge = $('#badge'), input = $('
 const S = (cls, t) => `<span class="${cls}">${t}</span>`;
 const tabs = {
   today: {
-    label: 'Where things stand · as of 16:05',
+    // "as of" is when a run last brought the summary up to date, not when the newest note was made.
+    label: 'Where things stand · as of 16:12',
     // Every item is invented. Waiting comes from the live agent sessions, never from the summary agent.
     sections: [
       ['Now', [S('hi', 'Benchmarking virtual_rows')]],

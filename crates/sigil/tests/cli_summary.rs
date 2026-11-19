@@ -147,3 +147,21 @@ fn asking_needs_a_summary_agent_and_a_bad_time_is_refused() {
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn a_prompt_left_in_today_md_is_named_as_moved() {
+    let home = home("cli-summary-moved-prompt");
+    let prompts = home.join("prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    std::fs::write(prompts.join("today.md"), "Track the threads tersely.\n").unwrap();
+    let out = summary(&home, &["--context-only"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("today.md is no longer read") && stderr.contains("summary.md"),
+        "{stderr}"
+    );
+    std::fs::rename(prompts.join("today.md"), prompts.join("summary.md")).unwrap();
+    let out = summary(&home, &["--context-only"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("no longer read"));
+    assert!(stdout(&out).starts_with("Track the threads tersely."));
+}

@@ -42,7 +42,7 @@ fn a_delta_changes_only_the_threads_it_names() {
         }
     );
     assert_eq!(export.next.as_ref().unwrap().as_str(), "send the draft");
-    assert_eq!(state.as_of, Some("2026-11-11T09:00:00Z".parse().unwrap()));
+    assert_eq!(state.updated, Some("2026-11-11T09:00:00Z".parse().unwrap()));
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn a_state_file_from_another_format_or_with_a_broken_invariant_loads_as_none() {
     let state = three_threads();
     let json = state.to_json();
     assert_eq!(State::from_json(&json), Some(state.clone()));
-    let other = json.replacen("\"format\": 1", "\"format\": 0", 1);
+    let other = json.replacen("\"format\": 2", "\"format\": 1", 1);
     assert_eq!(State::from_json(&other), None);
     assert_eq!(State::from_json("format: 3\nlines: []\n"), None);
 
