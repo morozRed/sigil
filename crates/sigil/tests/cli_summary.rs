@@ -1,7 +1,13 @@
-//! `sigil summary --at` replays the Summary's prompt from the notes made by then.
+//! `sigil summary` reduces the notes into a running state, `--rebuild` replays them all, `--at`
+//! replays up to a past time in memory, and `--context-only` prints the prompt.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+const REPLY: &str = r#"{"threads": [
+  {"id": "+1", "title": "Call the bank", "status": "done", "cite": ["n2"]},
+  {"id": "+2", "title": "Ship the relay", "status": "open", "cite": ["n1"]}
+], "plan": {"day": "2026-11-13", "items": ["+1", "+2"]}}"#;
 
 fn home(name: &str) -> PathBuf {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -34,9 +40,21 @@ fn home(name: &str) -> PathBuf {
     home
 }
 
+/// Names the fake ACP agent, which answers every prompt with `REPLY`, as the summary agent.
+fn with_agent(home: &Path) {
+    let config = format!(
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--reply\", {}]\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+        serde_json::to_string(REPLY).unwrap()
+    );
+    std::fs::write(home.join("config.yaml"), config).unwrap();
+}
+
 fn summary(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sigil"))
         .env("SIGIL_HOME", home)
+        .env("SIGIL_LOGIN_PATH", "off")
+        .env("SIGIL_NOW", "2026-11-13T12:00:00Z")
         .env("TZ", "UTC")
         .arg("summary")
         .args(args)
@@ -45,35 +63,79 @@ fn summary(home: &Path, args: &[&str]) -> Output {
         .expect("sigil runs")
 }
 
-#[test]
-fn context_only_prints_the_prompt_as_of_a_local_time_and_caches_nothing() {
-    let home = home("cli-summary-replay");
-    let out = summary(&home, &["--at", "2026-11-13 09:00", "--context-only"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
+fn stdout(out: &Output) -> String {
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let (_, today) = stdout.split_once("# Today").unwrap();
-    let (today, last) = today.split_once("# Last notes before today").unwrap();
-    assert!(
-        today.contains("- 08:30 captured: Called the bank.\n"),
-        "{stdout}"
-    );
-    assert!(
-        last.contains(
-            "- Thu 12 Nov 22:27 captured: For tomorrow: call the bank, then ship the relay.\n"
-        ),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("Shipped the relay."), "{stdout}");
-    assert!(!home.join("state/summary").exists());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
 
-    let rfc = summary(&home, &["--at", "2026-11-13T11:00:00Z", "--context-only"]);
+#[test]
+fn context_only_prints_refs_threads_and_notes_and_writes_nothing() {
+    let home = home("cli-summary-context");
+    let prompt = stdout(&summary(
+        &home,
+        &["--at", "2026-11-13 09:00", "--context-only"],
+    ));
+    let (head, notes) = prompt.split_once("# New notes, oldest first.").unwrap();
+    assert!(head.contains("# Threads you track"), "{prompt}");
+    assert!(head.contains("None yet.\n"), "{prompt}");
     assert!(
-        String::from_utf8_lossy(&rfc.stdout).contains("- 10:00 captured: Shipped the relay.\n")
+        head.contains("# Clock\nFri 13 Nov 2026 09:00, local."),
+        "{prompt}"
     );
+    assert!(
+        notes.contains(
+            "[n1] Thu 12 Nov 22:27 captured: For tomorrow: call the bank, then ship the relay.\n"
+        ),
+        "{prompt}"
+    );
+    assert!(notes.contains("[n2] Fri 13 Nov 08:30 captured: Called the bank.\n"));
+    assert!(!prompt.contains("Shipped the relay."));
+
+    let now = stdout(&summary(&home, &["--context-only"]));
+    assert!(now.contains("[n3] Fri 13 Nov 10:00 captured: Shipped the relay.\n"));
+    assert!(!home.join("state/summary").exists());
+}
+
+#[test]
+fn rebuild_prints_the_sections_and_a_second_rebuild_matches() {
+    let home = home("cli-summary-rebuild");
+    with_agent(&home);
+    let expected =
+        "Plan\n  ✓ Call the bank\n  2. Ship the relay\nDone recently\n  Call the bank · today\n";
+    assert_eq!(stdout(&summary(&home, &["--rebuild"])), expected);
+    let state = home.join("state/summary/state.json");
+    let first = std::fs::read_to_string(&state).unwrap();
+    assert_eq!(stdout(&summary(&home, &["--rebuild"])), expected);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), first);
+    assert!(!home.join("state/summary/rebuild.json").exists());
+    assert_eq!(
+        stdout(&summary(&home, &[])),
+        expected,
+        "nothing new, so nothing changes"
+    );
+}
+
+#[test]
+fn at_replays_a_past_time_and_writes_nothing() {
+    let home = home("cli-summary-at");
+    with_agent(&home);
+    let text = stdout(&summary(&home, &["--at", "2026-11-13 09:00"]));
+    assert!(text.starts_with("Plan\n  ✓ Call the bank\n"), "{text}");
+    assert!(!home.join("state/summary").exists());
+}
+
+#[test]
+fn rebuild_and_at_together_are_refused() {
+    let home = home("cli-summary-both");
+    with_agent(&home);
+    let out = summary(&home, &["--rebuild", "--at", "2026-11-13 09:00"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(!home.join("state/summary").exists());
 }
 
 #[test]

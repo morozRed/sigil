@@ -16,7 +16,7 @@ pub const CONTRACT: &str = r#"# Reply
 Reply with one JSON object and nothing else:
 {
   "threads": [
-    {"id": "<tN from the state, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "next": "<the next step, or null to clear it>", "due": "<when it is due, in the notes' words, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
+    {"id": "<tN of a thread you track, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "next": "<the next step, or null to clear it>", "due": "<when it is due, in the notes' words, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
   ],
   "now": "<tN or +k the user is working on now, or null when nothing is>",
   "plan": {"day": "<YYYY-MM-DD>", "items": ["<tN or +k, in the order the user means to do them>"]}
