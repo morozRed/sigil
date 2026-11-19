@@ -1,17 +1,20 @@
 //! Editing a saved note in the field. The note's text is `panel.value`, like a Settings value,
 //! so the capture draft in `panel.edit` and its autosave are never touched. The shell reads the
 //! note's body before the edit starts, and the background writer rewrites it after every commit
-//! handed over before, so a save never races the commit that made the note.
+//! handed over before, so a save never races the commit that made the note. An open edit ends
+//! only with Enter or Esc. Keys that would leave it are held, and a hidden panel keeps it for the
+//! next summon, so unsaved text is never dropped.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use rune::Tx;
+use rune::{Key, KeyEvent, Tx};
 use sigil_core::{Edit, NoteKind, Parsed, Store};
 
 use super::Host;
 use super::editing::{Mode, Target};
 use super::state::{Effect, Panel};
+use super::tabs::Tab;
 use super::tabs::settings::short_reason;
 use super::toast::{self, Toast};
 
@@ -29,11 +32,36 @@ impl Panel {
         )
     }
 
-    /// ⌘E or Enter on a picked note: the note to edit, or with nothing picked the one saved last.
+    pub(super) fn editing_note(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Editing {
+                target: Target::Note { .. },
+                ..
+            }
+        )
+    }
+
+    /// ⌘E or Enter on a picked note: the note to edit, or with nothing picked the one saved
+    /// last. After a restart nothing was saved in this process, so the newest note the Notes
+    /// list can show stands in. An edit already open is never replaced.
     pub(super) fn note_to_edit(&self, picked: Option<PathBuf>) -> Option<Effect> {
+        if self.mode != Mode::Capture {
+            return None;
+        }
         picked
             .or_else(|| self.last_saved.clone())
+            .or_else(|| self.tabs.notes.newest.clone())
             .map(Effect::EditNote)
+    }
+
+    /// Whether an open note edit holds the panel against leaving it, saying how to end it.
+    pub(super) fn holds_note(&mut self) -> bool {
+        if !self.editing_note() {
+            return false;
+        }
+        self.problem = Some("↵ save or esc cancel first".to_owned());
+        true
     }
 
     /// The shell read the note's body, so the field now edits it, with the caret at its end.
@@ -72,6 +100,18 @@ impl Panel {
             self.start_note_edit(edit.path, &edit.body);
         }
         self.problem = Some(short_reason(reason));
+    }
+}
+
+/// The keys that switch the tab or start another edit: Tab, ⌘1 to ⌘4, ⌘, and ⌘E.
+pub(super) fn leaves_note(event: &KeyEvent) -> bool {
+    let mods = event.mods;
+    match event.key {
+        Key::Tab => !(mods.cmd || mods.alt || mods.ctrl),
+        Key::Command(c) => {
+            mods.cmd && (c == ',' || c == 'e' || Tab::ALL.iter().any(|tab| tab.digit() == c))
+        }
+        _ => false,
     }
 }
 

@@ -632,12 +632,16 @@ fn an_edit_replaces_the_body_and_keeps_the_frontmatter_as_written() {
 }
 
 #[test]
-fn an_edit_leaves_a_file_this_sigil_does_not_fully_read_alone() {
+fn an_edit_leaves_an_agent_session_and_a_file_this_sigil_does_not_fully_read_alone() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_in(dir.path());
     let now = Timestamp::now();
     for (name, text) in [
         ("bare.md", "just markdown\n"),
+        (
+            "session.md",
+            "---\nschema: 1\nid: 01JC8K0000000000000000TEST\ncreated: 2026-11-17T09:30:00+01:00\nkind: agent_session\nsource: cli\n---\nthe agent's turns\n",
+        ),
         (
             "newer.md",
             "---\nschema: 99\nid: 01JC8K0000000000000000TEST\n---\nfrom the future\n",

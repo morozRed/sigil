@@ -585,6 +585,9 @@ impl Panel {
                 _ => Vec::new(),
             };
         }
+        if self.holds_note() {
+            return Vec::new();
+        }
         if self.mode != Mode::Capture {
             self.cancel_edit();
         }

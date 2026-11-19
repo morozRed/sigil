@@ -7,6 +7,7 @@ use sigil_core::{Edit, NoteId, Written};
 use super::super::editing::{Mode, Target};
 use super::super::hint::HintState;
 use super::super::state::{Effect, Panel};
+use super::super::tabs::Tab;
 use super::super::tabs::notes::{Day, Row};
 
 fn note(name: &str) -> PathBuf {
@@ -143,7 +144,14 @@ fn a_note_left_empty_is_not_saved() {
 #[test]
 fn command_e_edits_the_last_saved_note_and_command_o_opens_the_pick() {
     let mut p = panel();
-    assert_eq!(cmd(&mut p, 'e'), Some(Vec::new()), "nothing saved yet");
+    assert_eq!(
+        cmd(&mut p, 'e'),
+        Some(vec![Effect::EditNote(note("newer"))]),
+        "after a restart the newest note in the index stands in"
+    );
+    let mut empty = panel();
+    empty.tabs.notes.show(Day::today(Vec::new()));
+    assert_eq!(cmd(&mut empty, 'e'), Some(Vec::new()), "no notes at all");
     p.on_written(Written::Committed {
         id: NoteId::generate(),
         path: note("just-saved"),
@@ -174,4 +182,72 @@ fn the_first_summon_asks_what_just_happened_and_no_prompt_repeats() {
         assert_ne!(p.placeholder(), last);
         last = p.placeholder();
     }
+}
+
+#[test]
+fn an_open_note_edit_holds_against_tab_switches_and_another_command_e() {
+    let mut p = panel();
+    p.start_note_edit(note("older"), "the saved text");
+    p.value.insert(" and more");
+    let tab = p.tabs.tab;
+    let keys = [
+        KeyEvent {
+            key: Key::Tab,
+            mods: Mods::default(),
+        },
+        KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        },
+    ];
+    for event in keys {
+        assert_eq!(p.on_field_key(&event), Some(Vec::new()));
+    }
+    for c in ['2', '4', ',', 'e'] {
+        assert_eq!(cmd(&mut p, c), Some(Vec::new()), "⌘{c}");
+    }
+    assert_eq!(p.select_tab(Tab::Agents), None, "a click on a tab");
+    assert_eq!(p.tabs.tab, tab);
+    assert_eq!(p.active_edit().text, "the saved text and more");
+    assert!(p.editing_note());
+    assert_eq!(
+        p.field_note().map(|n| n.words).as_deref(),
+        Some("↵ save or esc cancel first")
+    );
+
+    p.on_escape();
+    assert_eq!(cmd(&mut p, '2'), Some(Vec::new()));
+    assert_eq!(
+        p.tabs.tab,
+        Tab::Agents,
+        "with the edit ended the tabs switch"
+    );
+}
+
+#[test]
+fn a_note_edit_survives_hiding_the_panel_until_the_next_summon() {
+    let mut p = panel();
+    p.shown = true;
+    p.keys = true;
+    p.edit.insert("half a thought");
+    p.start_note_edit(note("older"), "the saved text");
+    p.value.insert(" and more");
+
+    assert!(p.on_hotkey().contains(&Effect::Hide));
+    assert!(p.on_hotkey().contains(&Effect::Capture));
+    p.on_summon(Instant::now(), None);
+    assert!(p.editing_note());
+    assert_eq!(p.active_edit().text, "the saved text and more");
+    assert_eq!(p.edit.text, "half a thought", "the draft is still its own");
+
+    assert_eq!(
+        p.on_input_submit(Instant::now()),
+        vec![Effect::SaveNote {
+            path: note("older"),
+            body: "the saved text and more".to_owned(),
+        }]
+    );
 }

@@ -187,7 +187,9 @@ impl Panel {
         self.context = context;
         self.opening = opening::start(now);
         self.toast = None;
-        self.cancel_edit();
+        if !self.editing_note() {
+            self.cancel_edit();
+        }
         self.tabs.on_summon();
         self.edit.set_caret(self.edit.text.len());
         self.edit.focused = true;
@@ -207,9 +209,12 @@ impl Panel {
     }
 
     /// Esc and the hotkey on a panel with keys. A pending autosave is handed over before the hide,
-    /// so the draft is durable without waiting for a timer the hidden panel may never run.
+    /// so the draft is durable without waiting for a timer the hidden panel may never run. A note
+    /// being edited stays open for the next summon, since only Esc cancels it.
     pub fn on_dismiss(&mut self) -> Vec<Effect> {
-        self.cancel_edit();
+        if !self.editing_note() {
+            self.cancel_edit();
+        }
         if !mem::replace(&mut self.shown, false) {
             return Vec::new();
         }
@@ -296,6 +301,9 @@ impl Panel {
         if let Some(effects) = self.on_mode_key(event, field_empty) {
             return Some(effects);
         }
+        if super::note_edit::leaves_note(event) && self.holds_note() {
+            return Some(Vec::new());
+        }
         // An edit's Up, Down and Enter belong to its field, whatever the value holds.
         let field_empty = field_empty && self.mode == Mode::Capture;
         let before = self.tabs.tab;
@@ -318,6 +326,9 @@ impl Panel {
 
     pub fn select_tab(&mut self, tab: Tab) -> Option<Effect> {
         if tab != self.tabs.tab {
+            if self.holds_note() {
+                return None;
+            }
             self.cancel_edit();
         }
         let keyed = self.tabs.select(tab);

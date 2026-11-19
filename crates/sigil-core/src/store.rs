@@ -5,7 +5,7 @@ use jiff::Timestamp;
 
 use crate::error::{Error, Result};
 use crate::frontmatter::{self, Parsed};
-use crate::note::{Draft, Note, NoteId};
+use crate::note::{Draft, Note, NoteId, NoteKind};
 use crate::paths::{PENDING, Paths, hidden_component};
 use crate::writer::{
     Mode, create_dir_durable, create_dirs_synced, remove_file, sync_dir, write_atomic,
@@ -154,7 +154,8 @@ impl Store {
 
     /// Replaces the body of the note at `path` and sets `edited` in its frontmatter. Every
     /// other line of the frontmatter stays as written, `created` included, so the note keeps
-    /// its place in the day it was captured. Only a note this Sigil reads in full is rewritten.
+    /// its place in the day it was captured. Only a note this Sigil reads in full is rewritten,
+    /// and never an agent session note, whose body `sigil ingest` owns.
     pub fn edit_body(&self, path: &Path, body: &str, edited: Timestamp) -> Result<()> {
         let refuse = |reason: String| Error::Note {
             path: path.to_owned(),
@@ -163,6 +164,9 @@ impl Store {
         let (text, parsed) = self.read(path)?;
         if let Some(warning) = parsed.warning(path) {
             return Err(refuse(warning));
+        }
+        if matches!(&parsed, Parsed::Note(note) if note.kind == NoteKind::AgentSession) {
+            return Err(refuse("is an agent session note".into()));
         }
         let (head, _) = frontmatter::split(&text)
             .map_err(refuse)?
