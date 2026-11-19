@@ -1,4 +1,4 @@
-use rune::{Color, Cx, El, TextStyle, col, edit_access, el, row, text_input};
+use rune::{Color, Cx, El, TextStyle, Tx, col, edit_access, el, row, text_input};
 use sigil::ui::keycap::{self, Part};
 
 use super::editing::FieldNote;
@@ -42,9 +42,14 @@ pub fn glaring(s: &Host) -> bool {
 }
 
 /// A column, so rows below the field extend it, where `ui::plate::plate` is a single 48 pt row.
+///
+/// A press anywhere on it leaves the field focused. Rune blurs on a press that misses every
+/// control, so the plate takes such a press and hands the keyboard back to the field.
 fn plate(field_row: El, below: Option<El>) -> El {
     col()
         .key("plate")
+        .preserve_focus_on_press(true)
+        .on_press_tx(|_: &mut Host, tx: &mut Tx| tx.focus("field", false))
         .w(WIDTH)
         .fill(PLATE.into())
         .border(1.0, PLATE_EDGE.into())
