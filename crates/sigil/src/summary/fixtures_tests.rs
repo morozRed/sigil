@@ -73,15 +73,11 @@ pub fn session(paths: &Paths, n: u32, modified: &str, body: &str) -> PathBuf {
     write(paths, n, NoteKind::AgentSession, modified, body, modified)
 }
 
-/// Rewrites a capture with a new body and an `edited` time, as the Notes tab does.
-pub fn edit(path: &Path, edited: &str, body: &str) {
-    let text = std::fs::read_to_string(path).unwrap();
-    let frontmatter::Parsed::Note(mut note) = frontmatter::parse(path, &text).unwrap() else {
-        panic!("a Sigil note");
-    };
-    note.body = body.to_owned();
-    note.extra.insert("edited".into(), edited.into());
-    std::fs::write(path, frontmatter::render(&note)).unwrap();
+/// Rewrites a capture with a new body and an `edited` time, through the store the Notes tab uses.
+pub fn edit(paths: &Paths, path: &Path, edited: &str, body: &str) {
+    sigil_core::Store::new(paths.clone())
+        .edit_body(path, body, edited.parse().unwrap())
+        .unwrap();
     touch(path, edited);
 }
 

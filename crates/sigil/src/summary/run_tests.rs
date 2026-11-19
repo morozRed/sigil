@@ -361,7 +361,12 @@ fn an_edited_note_is_read_again_and_its_reply_can_close_the_thread() {
         |_| {},
     )
     .unwrap();
-    edit(&path, "2026-11-13T10:00:00Z", "Sent Northwind the export.");
+    edit(
+        &home.paths,
+        &path,
+        "2026-11-13T10:00:00Z",
+        "Sent Northwind the export.",
+    );
     let ran = run(
         &home.paths,
         &zoned("2026-11-13T12:00:00Z"),

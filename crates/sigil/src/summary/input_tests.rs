@@ -43,7 +43,12 @@ fn an_edited_capture_after_as_of_is_new_input_and_names_the_threads_citing_it() 
     );
     assert!(prompts(&home.paths, &state, "2026-11-12T12:00:00Z").is_empty());
 
-    edit(&path, "2026-11-13T10:00:00Z", "Sent Northwind the export.");
+    edit(
+        &home.paths,
+        &path,
+        "2026-11-13T10:00:00Z",
+        "Sent Northwind the export.",
+    );
     let prompt = prompts(&home.paths, &state, "2026-11-13T12:00:00Z").concat();
     assert!(
         prompt.contains(
