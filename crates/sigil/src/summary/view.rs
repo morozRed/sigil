@@ -232,6 +232,7 @@ impl Sections {
                 Status::Done { on } if on >= done_from && on <= today => Some((on, t)),
                 _ => None,
             })
+            .filter(|(_, t)| !elsewhere(t))
             .collect();
         done.sort_by_key(|(on, t)| Reverse((*on, t.id)));
         let done_rows = done

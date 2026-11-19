@@ -114,7 +114,7 @@ fn plan_numbers_its_items_checks_done_ones_and_hides_a_past_day() {
     assert_eq!(marks, [Mark::Number(1), Mark::Check, Mark::Number(3)]);
     assert!(plan.rows[1].dim);
     assert!(
-        titles(&sections, Section::Open).is_empty(),
+        titles(&sections, Section::Open).is_empty() && titles(&sections, Section::Done).is_empty(),
         "planned threads show once"
     );
 
@@ -133,6 +133,10 @@ fn plan_numbers_its_items_checks_done_ones_and_hides_a_past_day() {
         titles(&sunday, Section::Open),
         ["Review the Northwind import", "Benchmark the plugin"],
         "a past plan's open items fall back to Open"
+    );
+    assert_eq!(
+        titles(&sunday, Section::Done),
+        ["Answer Priya on retries · Fri"]
     );
 }
 
@@ -195,7 +199,8 @@ fn text_is_section_lines_with_two_space_items_and_skips_empty_sections() {
         &mut state,
         r#"{"threads": [
             {"id": "+1", "title": "Benchmark the plugin", "status": "open", "cite": ["n1"]},
-            {"id": "+2", "title": "Router race fixed", "status": "done", "cite": ["n1"]}
+            {"id": "+2", "title": "Answer Priya on retries", "status": "done", "cite": ["n1"]},
+            {"id": "+3", "title": "Router race fixed", "status": "done", "cite": ["n1"]}
         ], "plan": {"day": "2026-11-20", "items": ["+1", "+2"]}}"#,
         &["2026-11-20T09:00:00Z"],
     );
@@ -203,7 +208,7 @@ fn text_is_section_lines_with_two_space_items_and_skips_empty_sections() {
     let published = Published::of(&state, &zoned(NOW), &waiting);
     assert_eq!(
         published.sections.to_text(),
-        "Plan\n  1. Benchmark the plugin\n  ✓ Router race fixed\nWaiting\n  claude-code in northwind is waiting on you.\nDone recently\n  Router race fixed · today\n"
+        "Plan\n  1. Benchmark the plugin\n  ✓ Answer Priya on retries\nWaiting\n  claude-code in northwind is waiting on you.\nDone recently\n  Router race fixed · today\n"
     );
     assert_eq!(published.as_of.as_deref(), Some("09:00"));
     assert_eq!(Sections::default().to_text(), "Nothing open.\n");

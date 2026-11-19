@@ -104,8 +104,7 @@ fn context_only_prints_refs_threads_and_notes_and_writes_nothing() {
 fn rebuild_prints_the_sections_and_a_second_rebuild_matches() {
     let home = home("cli-summary-rebuild");
     with_agent(&home);
-    let expected =
-        "Plan\n  ✓ Call the bank\n  2. Ship the relay\nDone recently\n  Call the bank · today\n";
+    let expected = "Plan\n  ✓ Call the bank\n  2. Ship the relay\n";
     assert_eq!(stdout(&summary(&home, &["--rebuild"])), expected);
     let state = home.join("state/summary/state.json");
     let first = std::fs::read_to_string(&state).unwrap();
