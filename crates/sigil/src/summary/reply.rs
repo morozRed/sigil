@@ -17,7 +17,7 @@ pub const CONTRACT: &str = r#"# Reply
 Reply with one JSON object and nothing else:
 {
   "threads": [
-    {"id": "<tN of a thread you track, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "next": "<the next step in a few words, or null to clear it>", "due": "<when it is due, in the notes' words, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
+    {"id": "<tN of a thread you track, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "next": "<the next step in a few words, or null to clear it>", "due": "<the YYYY-MM-DD day it is due, counted from the date of the note that says it, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
   ],
   "now": "<tN or +k the user is working on now, or null when nothing is>",
   "plan": {"day": "<YYYY-MM-DD>", "items": ["<tN or +k, in the order the user means to do them>"]}
@@ -96,7 +96,7 @@ pub enum Op {
         title: Short<100>,
         status: Status,
         next: Option<Next>,
-        due: Option<Short<40>>,
+        due: Option<jiff::civil::Date>,
         cites: Cites,
     },
     Update {
@@ -104,7 +104,7 @@ pub enum Op {
         title: Option<Short<100>>,
         status: Option<Status>,
         next: Change<Next>,
-        due: Change<Short<40>>,
+        due: Change<jiff::civil::Date>,
         cites: Cites,
     },
 }
@@ -322,7 +322,7 @@ fn op(
         Some(title) => Some(Short::parse(title).ok_or_else(|| format!("{id}: empty title"))?),
     };
     let next = change(wire.next).ok_or_else(|| format!("{id}: empty next"))?;
-    let due = change(wire.due).ok_or_else(|| format!("{id}: empty due"))?;
+    let due = due_change(wire.due);
     match handle(id) {
         Some(Handle::New(key)) => {
             if !opened.insert(key) {
@@ -446,6 +446,16 @@ fn change<const N: usize>(wire: Option<Option<String>>) -> Option<Change<Short<N
         None => Some(Change::Keep),
         Some(None) => Some(Change::Clear),
         Some(Some(text)) => Short::parse(&text).map(Change::Set),
+    }
+}
+
+/// A due that is not a calendar day ("Friday", "soon") is left out, as the notes' words would
+/// read wrong on any other day.
+fn due_change(wire: Option<Option<String>>) -> Change<jiff::civil::Date> {
+    match wire {
+        None => Change::Keep,
+        Some(None) => Change::Clear,
+        Some(Some(text)) => text.trim().parse().map_or(Change::Keep, Change::Set),
     }
 }
 

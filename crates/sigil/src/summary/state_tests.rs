@@ -12,7 +12,7 @@ fn three_threads() -> State {
         r#"{"threads": [
             {"id": "+1", "title": "Answer Priya on the retry policy", "status": "open", "cite": ["n1"]},
             {"id": "+2", "title": "Northwind invoice export", "status": "doing", "next": "send the draft", "cite": ["n2"]},
-            {"id": "+3", "title": "Benchmark the plugin's row cache", "status": "open", "due": "Friday", "cite": ["n3"]}
+            {"id": "+3", "title": "Benchmark the plugin's row cache", "status": "open", "due": "2026-11-13", "cite": ["n3"]}
         ]}"#,
         &[
             note("a", "2026-11-10T09:00:00Z"),
@@ -108,9 +108,9 @@ fn a_state_file_from_another_format_or_with_a_broken_invariant_loads_as_none() {
     let state = three_threads();
     let json = state.to_json();
     assert_eq!(State::from_json(&json), Some(state.clone()));
-    let other = json.replacen("\"format\": 3", "\"format\": 2", 1);
+    let other = json.replacen("\"format\": 4", "\"format\": 3", 1);
     assert_eq!(State::from_json(&other), None);
-    assert_eq!(State::from_json("format: 3\nlines: []\n"), None);
+    assert_eq!(State::from_json("format: 4\nlines: []\n"), None);
 
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
     value["threads"][0]["cites"] = serde_json::json!([]);

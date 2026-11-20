@@ -35,7 +35,7 @@ fn two_threads() -> State {
     ];
     let reply = r#"{"threads": [
         {"id": "+1", "title": "Answer Priya on the retry policy", "status": "open", "cite": ["n1"]},
-        {"id": "+2", "title": "Northwind invoice export", "status": "open", "due": "Friday", "cite": ["n2"]}
+        {"id": "+2", "title": "Northwind invoice export", "status": "open", "due": "2026-11-13", "cite": ["n2"]}
     ]}"#;
     let delta = Delta::parse(reply, &seen(&[], &notes)).unwrap();
     state.apply(delta, notes[1].at);
@@ -376,4 +376,27 @@ fn an_agent_session_alone_cannot_set_now_but_still_moves_its_thread() {
         "a thread the reply does not touch has no capture behind it"
     );
     assert_eq!(delta.read.len(), 2, "the batch still counts as read");
+}
+
+#[test]
+fn a_due_is_a_calendar_day_and_the_notes_words_are_left_out() {
+    let mut state = two_threads();
+    let notes = [note("moved", "2026-11-12T08:00:00Z")];
+    let reply = r#"{"threads": [{"id": "t2", "due": "2026-11-13", "cite": ["n1"]}]}"#;
+    state.apply(
+        Delta::parse(reply, &seen(&[1, 2], &notes)).unwrap(),
+        notes[0].at,
+    );
+    let day: jiff::civil::Date = "2026-11-13".parse().unwrap();
+    assert_eq!(state.thread(t(2)).unwrap().due, Some(day));
+    let reply = r#"{"threads": [{"id": "t2", "due": "tomorrow", "cite": ["n1"]}]}"#;
+    state.apply(
+        Delta::parse(reply, &seen(&[1, 2], &notes)).unwrap(),
+        notes[0].at,
+    );
+    assert_eq!(
+        state.thread(t(2)).unwrap().due,
+        Some(day),
+        "a word that only reads right on the day it was written keeps the day before"
+    );
 }

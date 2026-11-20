@@ -14,7 +14,7 @@ use super::reply::{Change, Delta, Handle, Op};
 
 /// Which shape `state.json` has. A file with another one loads as empty, which rebuilds it.
 /// Format 3 records who wrote each cited note, so a state reduced before that is replayed.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// A thread keeps its first note and its newest ones, so `since` holds and the file stays small.
 const MAX_CITES: usize = 48;
 
@@ -79,8 +79,9 @@ pub struct Thread {
     pub title: Short<100>,
     pub status: Status,
     pub next: Option<Next>,
-    /// As the notes say it ("Friday"), never parsed.
-    pub due: Option<Short<40>>,
+    /// The day it is due. The model works it out from the note's own date, so a "tomorrow"
+    /// written yesterday is today, and the view says it relative to the day it shows.
+    pub due: Option<jiff::civil::Date>,
     pub cites: Cites,
 }
 

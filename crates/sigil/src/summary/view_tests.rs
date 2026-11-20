@@ -148,7 +148,7 @@ fn now_shows_on_its_day_while_its_thread_is_open_and_leaves_open() {
         r#"{"threads": [
             {"id": "+1", "title": "Benchmark the plugin", "status": "doing", "cite": ["n1"]},
             {"id": "+2", "title": "Northwind export", "status": "open", "next": "send the draft", "cite": ["n1"]},
-            {"id": "+3", "title": "Answer Priya", "status": "open", "due": "Friday", "cite": ["n1"]}
+            {"id": "+3", "title": "Answer Priya", "status": "open", "due": "2026-11-21", "cite": ["n1"]}
         ], "now": "+1"}"#,
         &["2026-11-20T09:00:00Z"],
     );
@@ -156,7 +156,7 @@ fn now_shows_on_its_day_while_its_thread_is_open_and_leaves_open() {
     assert_eq!(titles(&sections, Section::Now), ["Benchmark the plugin"]);
     assert_eq!(
         titles(&sections, Section::Open),
-        ["Answer Priya · due Friday", "Northwind export"],
+        ["Answer Priya · due tomorrow", "Northwind export"],
         "a line holds the title and a short tail, never the next step"
     );
     let open = sections
@@ -280,4 +280,19 @@ fn now_and_the_plan_sharing_a_thread_pick_it_once() {
     let sections = Sections::derive(&state, &zoned(NOW), &[]);
     let picked: Vec<_> = sections.threads().map(|row| row.title.as_str()).collect();
     assert_eq!(picked, ["Benchmark the plugin", "Answer Priya"]);
+}
+
+#[test]
+fn a_due_day_is_said_from_the_day_the_summary_shows() {
+    let today: jiff::civil::Date = "2026-11-20".parse().unwrap();
+    let say = |day: &str| super::when_due(day.parse().unwrap(), today);
+    assert_eq!(
+        say("2026-11-20"),
+        "due today",
+        "a tomorrow written yesterday"
+    );
+    assert_eq!(say("2026-11-21"), "due tomorrow");
+    assert_eq!(say("2026-11-24"), "due Tue");
+    assert_eq!(say("2026-12-04"), "due 4 Dec");
+    assert_eq!(say("2026-11-19"), "overdue since Thu 19 Nov");
 }

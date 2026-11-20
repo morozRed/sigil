@@ -139,11 +139,8 @@ impl Row {
 
     /// A live thread's row, which the user can pick. Its tail is when it is due, unless `tail`
     /// says something else, and then the due date moves to the detail after the next step.
-    fn thread(thread: &Thread, mark: Mark, tail: Option<String>) -> Row {
-        let due = thread
-            .due
-            .as_ref()
-            .map(|due| format!("due {}", due.as_str()));
+    fn thread(thread: &Thread, today: Date, mark: Mark, tail: Option<String>) -> Row {
+        let due = thread.due.map(|due| when_due(due, today));
         let (tail, due) = match tail {
             Some(tail) => (Some(tail), due),
             None => (due, None),
@@ -197,7 +194,7 @@ impl Sections {
             .as_ref()
             .filter(|focus| focus.on == today)
             .and_then(|focus| live(focus.thread));
-        let now_rows = focus.map(|t| Row::thread(t, Mark::None, None));
+        let now_rows = focus.map(|t| Row::thread(t, today, Mark::None, None));
         push(
             Section::Now,
             Section::Now.label().into(),
@@ -220,8 +217,8 @@ impl Sections {
                     dim: true,
                     ..Row::of(Mark::Check, t.title.as_str(), None)
                 },
-                _ if numbered => Row::thread(t, Mark::Number(at + 1), None),
-                _ => Row::thread(t, Mark::None, None),
+                _ if numbered => Row::thread(t, today, Mark::Number(at + 1), None),
+                _ => Row::thread(t, today, Mark::None, None),
             })
             .collect();
         let plan_label = match plan {
@@ -262,14 +259,14 @@ impl Sections {
         // cannot see is still open.
         let open_rows = open
             .iter()
-            .map(|t| Row::thread(t, Mark::None, None))
+            .map(|t| Row::thread(t, today, Mark::None, None))
             .collect();
         push(Section::Open, Section::Open.label().into(), open_rows);
 
         agents.sort_by_key(|t| Reverse((t.cites.last(), t.id)));
         let agent_rows = agents
             .iter()
-            .map(|t| Row::thread(t, Mark::None, None))
+            .map(|t| Row::thread(t, today, Mark::None, None))
             .collect();
         push(Section::Agents, Section::Agents.label().into(), agent_rows);
 
@@ -311,7 +308,7 @@ impl Sections {
             .take(MAX_QUIET)
             .map(|t| {
                 let days = today.since(day(t.cites.last())).map_or(0, |s| s.get_days());
-                Row::thread(t, Mark::None, Some(format!("{days} days")))
+                Row::thread(t, today, Mark::None, Some(format!("{days} days")))
             })
             .collect();
         push(Section::Quiet, Section::Quiet.label().into(), quiet_rows);
@@ -364,3 +361,16 @@ impl Sections {
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod tests;
+
+/// A due day said from `today`: "due today", "due tomorrow", "due Fri" within the week,
+/// "due 4 Dec" past it, and "overdue since Thu 19 Nov" once it has gone by.
+pub fn when_due(due: Date, today: Date) -> String {
+    let days = (due - today).get_days();
+    match days {
+        ..0 => format!("overdue since {}", due.strftime("%a %-d %b")),
+        0 => "due today".to_owned(),
+        1 => "due tomorrow".to_owned(),
+        2..=6 => format!("due {}", due.strftime("%a")),
+        _ => format!("due {}", due.strftime("%-d %b")),
+    }
+}

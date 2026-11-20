@@ -150,7 +150,7 @@ fn seed_long_state(home: &Path) {
         "cites": cite("done", "2026-11-13T07:00:00Z"),
     }));
     let state = json!({
-        "format": 3, "updated": "2026-11-13T08:30:00Z", "reduced": [],
+        "format": 4, "updated": "2026-11-13T08:30:00Z", "reduced": [],
         "attempted": "2026-11-13T08:30:00Z", "next_thread": 15, "focus": null,
         "plan": {"day": "2026-11-13", "items": [13]}, "threads": threads,
     });

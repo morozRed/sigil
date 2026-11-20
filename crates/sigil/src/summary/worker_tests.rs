@@ -56,7 +56,7 @@ fn shutdown_does_not_wait_for_a_blocked_index_update() {
     let paths = home.paths.clone();
     let dir = paths.state.join("summary");
     std::fs::create_dir_all(&dir).unwrap();
-    let reduced = r#"{"format": 3, "updated": "2026-11-12T09:00:00Z", "reduced": [], "attempted": null,
+    let reduced = r#"{"format": 4, "updated": "2026-11-12T09:00:00Z", "reduced": [], "attempted": null,
         "next_thread": 1, "focus": null, "plan": null, "threads": []}"#;
     std::fs::write(dir.join("state.json"), reduced).unwrap();
     drop(Index::open(&paths).unwrap());
@@ -131,7 +131,7 @@ fn a_closed_thread_shows_done_until_a_run_that_started_after_it_lands() {
     std::fs::create_dir_all(&dir).unwrap();
     let saved = |updated: &str| {
         let state = format!(
-            r#"{{"format": 3, "updated": "{updated}", "reduced": [], "attempted": null,
+            r#"{{"format": 4, "updated": "{updated}", "reduced": [], "attempted": null,
             "next_thread": 2, "focus": null, "plan": null, "threads": [{{"id": 1,
             "title": "Parser docs", "status": "open", "next": null, "due": null,
             "cites": [{{"key": {{"path": "a.md"}}, "at": "{updated}", "author": "user"}}]}}]}}"#

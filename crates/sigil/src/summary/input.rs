@@ -277,7 +277,7 @@ fn thread_line(thread: &Thread, day: &impl Fn(Timestamp) -> Date) -> String {
         let _ = write!(line, " · next: {}", next.as_str());
     }
     if let Some(due) = &thread.due {
-        let _ = write!(line, " · due {}", due.as_str());
+        let _ = write!(line, " · due {due}");
     }
     if !thread.cites.has_capture() {
         line.push_str(" · only agent sessions so far");
