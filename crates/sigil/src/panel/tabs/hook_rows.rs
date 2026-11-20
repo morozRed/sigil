@@ -7,7 +7,7 @@
 
 use sigil_hooks::edit::Field;
 
-use super::hooks::{ACTION_HEIGHT, FIELD_HEIGHT, HookList, ROW_HEIGHT};
+use super::hooks::HookList;
 
 pub const NEW_ID: &str = "hook-new";
 
@@ -30,16 +30,6 @@ pub struct Item {
     pub kind: RowKind,
     /// The index in `HookList::rows` for a hook and its fields.
     pub hook: Option<usize>,
-}
-
-impl Item {
-    pub fn height(&self) -> f32 {
-        match self.kind {
-            RowKind::Hook => ROW_HEIGHT,
-            RowKind::Field(_) => FIELD_HEIGHT,
-            RowKind::NewHook => ACTION_HEIGHT,
-        }
-    }
 }
 
 /// The id of `field` on the hook with row key `key`.

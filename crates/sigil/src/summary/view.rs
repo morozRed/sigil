@@ -70,10 +70,15 @@ pub struct Block {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sections(Vec<Block>);
 
+/// One line of a section. The title and its tail fit on one line; the detail is what a picked
+/// line opens to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub mark: Mark,
     pub title: String,
+    /// A few words after the title: when it closed, how long it has been quiet, when it is due.
+    pub tail: Option<String>,
+    /// A thread's next step, and its due date when the tail says something else.
     pub detail: Option<String>,
     /// Drawn faint: a finished plan item.
     pub dim: bool,
@@ -86,7 +91,7 @@ pub enum Mark {
     None,
     Number(usize),
     Check,
-    /// The detail is the waiting words, which follow the title without a dot.
+    /// The tail is the waiting words, which follow the title without a dot.
     Waiting,
 }
 
@@ -121,30 +126,46 @@ impl Published {
 }
 
 impl Row {
-    fn of(mark: Mark, title: impl Into<String>, detail: Option<String>) -> Row {
+    fn of(mark: Mark, title: impl Into<String>, tail: Option<String>) -> Row {
         Row {
             mark,
             title: title.into(),
-            detail,
+            tail,
+            detail: None,
             dim: false,
             thread: None,
         }
     }
 
-    /// A live thread's row, which the user can pick.
-    fn thread(thread: &Thread, mark: Mark, detail: Option<String>) -> Row {
+    /// A live thread's row, which the user can pick. Its tail is when it is due, unless `tail`
+    /// says something else, and then the due date moves to the detail after the next step.
+    fn thread(thread: &Thread, mark: Mark, tail: Option<String>) -> Row {
+        let due = thread
+            .due
+            .as_ref()
+            .map(|due| format!("due {}", due.as_str()));
+        let (tail, due) = match tail {
+            Some(tail) => (Some(tail), due),
+            None => (due, None),
+        };
+        let next = thread
+            .next
+            .as_ref()
+            .map(|next| format!("next: {}", next.as_str()));
+        let detail = [next, due].into_iter().flatten().collect::<Vec<_>>();
         Row {
             thread: Some(thread.id),
-            ..Row::of(mark, thread.title.as_str(), detail)
+            detail: (!detail.is_empty()).then(|| detail.join(" · ")),
+            ..Row::of(mark, thread.title.as_str(), tail)
         }
     }
 
     /// The words after the title, with the separator that joins them.
-    pub fn tail(&self) -> Option<String> {
-        let detail = self.detail.as_ref()?;
+    pub fn after_title(&self) -> Option<String> {
+        let tail = self.tail.as_ref()?;
         Some(match self.mark {
-            Mark::Waiting => format!(" {detail}"),
-            _ => format!(" · {detail}"),
+            Mark::Waiting => format!(" {tail}"),
+            _ => format!(" · {tail}"),
         })
     }
 }
@@ -239,7 +260,10 @@ impl Sections {
         });
         // Every open thread shows: the panel scrolls, and a thread left out is one the user
         // cannot see is still open.
-        let open_rows = open.iter().map(|t| thread_row(t)).collect();
+        let open_rows = open
+            .iter()
+            .map(|t| Row::thread(t, Mark::None, None))
+            .collect();
         push(Section::Open, Section::Open.label().into(), open_rows);
 
         agents.sort_by_key(|t| Reverse((t.cites.last(), t.id)));
@@ -312,7 +336,7 @@ impl Sections {
     }
 
     /// What `sigil summary` prints: each section's name on its own line, then its items indented
-    /// two spaces.
+    /// two spaces, each with its detail under it indented four.
     pub fn to_text(&self) -> String {
         if self.is_empty() {
             return "Nothing open.\n".to_owned();
@@ -326,22 +350,15 @@ impl Sections {
                     Mark::Check => "✓ ".to_owned(),
                     Mark::None | Mark::Waiting => String::new(),
                 };
-                let tail = row.tail().unwrap_or_default();
+                let tail = row.after_title().unwrap_or_default();
                 let _ = writeln!(text, "  {mark}{}{tail}", row.title);
+                if let Some(detail) = &row.detail {
+                    let _ = writeln!(text, "    {detail}");
+                }
             }
         }
         text
     }
-}
-
-/// An open thread's row: its title, then its next step or else when it is due.
-fn thread_row(thread: &Thread) -> Row {
-    let detail = match (&thread.next, &thread.due) {
-        (Some(next), _) => Some(format!("next: {}", next.as_str())),
-        (None, Some(due)) => Some(format!("due {}", due.as_str())),
-        (None, None) => None,
-    };
-    Row::thread(thread, Mark::None, detail)
 }
 
 #[cfg(test)]

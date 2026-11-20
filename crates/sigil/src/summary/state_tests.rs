@@ -141,6 +141,40 @@ fn short_text_is_one_line_and_cut_at_a_word() {
     assert!(long.as_str().chars().count() <= 20);
 }
 
+const LONG_NEXT: &str = "ask the platform team which bucket policy covers the archive and whether retention needs a ticket first";
+
+#[test]
+fn a_next_step_is_a_few_words_cut_at_a_word() {
+    let next = Next::parse(LONG_NEXT).unwrap();
+    let kept = next
+        .as_str()
+        .strip_suffix('…')
+        .expect("a long step ends in …");
+    assert!(next.as_str().chars().count() <= 60, "{next:?}");
+    assert!(kept.len() > 40, "most of the room is used: {next:?}");
+    assert!(
+        LONG_NEXT[kept.len()..].starts_with(' '),
+        "the cut falls between words: {next:?}"
+    );
+    assert_eq!(
+        Next::parse("get the PR merged").unwrap().as_str(),
+        "get the PR merged"
+    );
+}
+
+#[test]
+fn a_long_next_step_saved_before_the_cap_loads_cut() {
+    let thread = serde_json::json!({
+        "id": 1, "title": "Move the export job", "status": "open", "next": LONG_NEXT, "due": null,
+        "cites": [{"key": {"path": "a.md"}, "at": "2026-11-10T09:00:00Z", "author": "user"}],
+    });
+    let thread: Thread = serde_json::from_value(thread).expect("a saved thread still loads");
+    assert_eq!(thread.next, Next::parse(LONG_NEXT));
+    let mut broken = serde_json::to_value(&thread).unwrap();
+    broken["next"] = serde_json::json!("two\nlines");
+    assert!(serde_json::from_value::<Thread>(broken).is_err());
+}
+
 #[test]
 fn a_full_thread_drops_old_sessions_before_the_users_capture() {
     let mut cites = Cites::new(session_note("first", "2026-01-01T00:00:00Z"));

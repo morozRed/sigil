@@ -78,7 +78,7 @@ pub struct Thread {
     pub id: ThreadId,
     pub title: Short<100>,
     pub status: Status,
-    pub next: Option<Short<120>>,
+    pub next: Option<Next>,
     /// As the notes say it ("Friday"), never parsed.
     pub due: Option<Short<40>>,
     pub cites: Cites,
@@ -276,18 +276,27 @@ pub struct Plan {
     pub items: Vec<ThreadId>,
 }
 
+/// A thread's next step: a few words that fit on the line a picked thread opens to, never a
+/// paragraph.
+pub type Next = Short<60>;
+
 /// Text from the model made fit to show: one line, no control characters, 1 to `N`
 /// characters, cut at a word with "…" when longer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Short<const N: usize>(String);
 
+/// One line, with control characters and runs of whitespace made single spaces.
+fn one_line(raw: &str) -> String {
+    let spaced: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl<const N: usize> Short<N> {
     pub fn parse(raw: &str) -> Option<Short<N>> {
-        let spaced: String = raw
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let text = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = one_line(raw);
         if text.is_empty() {
             return None;
         }
@@ -317,11 +326,13 @@ impl<const N: usize> Serialize for Short<N> {
     }
 }
 
+/// A saved line must already be one clean line. One longer than `N`, saved under a looser cap,
+/// is cut the way `parse` cuts it, so a lower cap needs no rebuild.
 impl<'de, const N: usize> Deserialize<'de> for Short<N> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Short<N>, D::Error> {
         let raw = String::deserialize(deserializer)?;
         Short::parse(&raw)
-            .filter(|short| short.0 == raw)
+            .filter(|_| one_line(&raw) == raw)
             .ok_or_else(|| serde::de::Error::custom(format!("not a short line: {raw:?}")))
     }
 }

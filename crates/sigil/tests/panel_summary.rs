@@ -92,8 +92,9 @@ fn today_is_opt_in_and_shows_the_sections_from_a_fake_reply() {
     assert_eq!(text(&on, "summary-done").as_deref(), Some("Done recently"));
     assert_eq!(
         text(&on, "summary-done-0").as_deref(),
-        Some("Router race fixed · today")
+        Some("Router race fixed")
     );
+    assert_eq!(text(&on, "tail").as_deref(), Some(" · today"));
     assert_eq!(
         text(&on, "label").as_deref(),
         Some("Where things stand · as of 09:00")
@@ -103,7 +104,7 @@ fn today_is_opt_in_and_shows_the_sections_from_a_fake_reply() {
     let second = panel(home.path(), summon(), &[]);
     assert_eq!(
         text(&second, "summary-done-0").as_deref(),
-        Some("Router race fixed · today")
+        Some("Router race fixed")
     );
     assert_eq!(
         fs::read(record).unwrap(),
@@ -122,12 +123,12 @@ fn rect(tree: &Value, key: &str) -> [f64; 4] {
     serde_json::from_value(element["rect"].clone()).unwrap()
 }
 
-/// A saved state with more open threads than fit, each with a long next step, so the Summary
-/// has to wrap and scroll. Every thread is invented. The notes folder is empty, so a summon
+/// A saved state with more open threads than fit, each with a long next step saved before the
+/// cap, so the Summary has to cut lines and scroll. Every thread is invented. The notes folder is empty, so a summon
 /// shows the state without asking the agent.
 fn seed_long_state(home: &Path) {
     let cite = |name: &str, at: &str| json!([{"key": {"path": format!("{name}.md")}, "at": at, "author": "user"}]);
-    let mut threads: Vec<Value> = (1..=8)
+    let mut threads: Vec<Value> = (1..=12)
         .map(|n| {
             json!({
                 "id": n,
@@ -140,18 +141,18 @@ fn seed_long_state(home: &Path) {
         })
         .collect();
     threads.push(json!({
-        "id": 9, "title": "Draft the migration plan for the billing tables", "status": "doing",
+        "id": 13, "title": "Draft the migration plan for the billing tables", "status": "doing",
         "next": null, "due": null, "cites": cite("plan", "2026-11-13T08:00:00Z"),
     }));
     threads.push(json!({
-        "id": 10, "title": "Sent the contract redlines back to legal",
+        "id": 14, "title": "Sent the contract redlines back to legal",
         "status": {"done": {"on": "2026-11-13", "by": "user"}}, "next": null, "due": null,
         "cites": cite("done", "2026-11-13T07:00:00Z"),
     }));
     let state = json!({
         "format": 3, "updated": "2026-11-13T08:30:00Z", "reduced": [],
-        "attempted": "2026-11-13T08:30:00Z", "next_thread": 11, "focus": null,
-        "plan": {"day": "2026-11-13", "items": [9]}, "threads": threads,
+        "attempted": "2026-11-13T08:30:00Z", "next_thread": 15, "focus": null,
+        "plan": {"day": "2026-11-13", "items": [13]}, "threads": threads,
     });
     let dir = home.join("state/summary");
     fs::create_dir_all(&dir).unwrap();
@@ -159,7 +160,7 @@ fn seed_long_state(home: &Path) {
 }
 
 #[test]
-fn long_lines_wrap_and_the_last_section_scrolls_clear_of_the_footer() {
+fn long_lines_stay_one_line_and_the_last_section_scrolls_clear_of_the_footer() {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::new(home.path().into(), &Config::default());
     paths.ensure().unwrap();
@@ -171,11 +172,11 @@ fn long_lines_wrap_and_the_last_section_scrolls_clear_of_the_footer() {
     seed_long_state(home.path());
     let tree = panel(home.path(), summon(), &[]);
 
-    let line = 22.0;
     let open = rect(&tree, "summary-open-0");
+    assert_eq!(open[3], 22.0, "an unpicked line is one line tall: {open:?}");
     assert!(
-        open[3] >= 2.0 * line,
-        "the next step wraps onto a second line: {open:?}"
+        text(&tree, "detail").is_none(),
+        "nothing is picked, so no next step shows"
     );
     assert_eq!(
         rect(&tree, "summary-plan-0")[0],
@@ -183,7 +184,7 @@ fn long_lines_wrap_and_the_last_section_scrolls_clear_of_the_footer() {
         "a plan of one item has no number column"
     );
     assert!(
-        text(&tree, "summary-open-7").is_some(),
+        text(&tree, "summary-open-11").is_some(),
         "every open thread shows"
     );
 
@@ -207,6 +208,38 @@ fn long_lines_wrap_and_the_last_section_scrolls_clear_of_the_footer() {
         "scrolled to the end, the last section shows whole: {done:?} in {sections:?}"
     );
     assert!(done[1] + done[3] <= rect(&scrolled, "foot")[1]);
+}
+
+#[test]
+fn a_picked_thread_opens_to_its_short_next_step() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::new(home.path().into(), &Config::default());
+    paths.ensure().unwrap();
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+    );
+    fs::write(paths.config_file(), &yaml).unwrap();
+    seed_long_state(home.path());
+    let down = |t: f64| json!({"t": t, "type": "key", "name": "Down"});
+    let tree = panel(home.path(), summon(), &[down(1.0), down(1.1)]);
+
+    assert_eq!(
+        text(&tree, "detail").as_deref(),
+        Some("next: ask the platform team which bucket policy covers the…"),
+        "the second Down picks the first open thread, whose next step is cut at a word"
+    );
+    assert_eq!(
+        rect(&tree, "summary-open-1")[3],
+        22.0,
+        "the line under it stays one line"
+    );
+    let (title, detail) = (rect(&tree, "summary-open-0"), rect(&tree, "detail"));
+    assert_eq!(title[3], 22.0, "the picked title fits on its line");
+    assert!(
+        detail[1] >= title[1] + title[3],
+        "the next step opens under the title: {detail:?} under {title:?}"
+    );
 }
 
 fn prompts(record: &Path) -> usize {

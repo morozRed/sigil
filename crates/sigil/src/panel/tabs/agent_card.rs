@@ -26,8 +26,11 @@ pub struct Card {
     pub status: Status,
     /// The session's title, else `project/branch`.
     pub headline: String,
-    /// The second line: what it is doing, or what it last said.
+    /// Where it stands, what it is doing or last said, and where: "needs you · Bash: cargo test
+    /// · rune/router".
     pub detail: String,
+    /// The first part of `detail`, where it stands, which the list's line ends with.
+    pub tail: String,
     /// How long it has been in this state, in whole minutes.
     pub time: String,
     /// The line this session adds to the Summary.
@@ -42,6 +45,11 @@ const ASK_LIMIT: usize = 48;
 const QUESTION_TOOL: &str = "AskUserQuestion: ";
 
 impl Card {
+    /// The rest of `detail` after where it stands, which a picked row opens to.
+    pub fn more(&self) -> &str {
+        self.detail[self.tail.len()..].trim_start_matches(" · ")
+    }
+
     pub fn new(live: &LiveSession, now: Timestamp) -> Card {
         let place = place(live);
         let span = |since| now.duration_since(since).as_secs();
@@ -54,7 +62,7 @@ impl Card {
             .title
             .as_ref()
             .map_or_else(|| place.clone(), |title| title.as_str().to_owned());
-        // A headline that is already the place does not say it again on the second line.
+        // A headline that is already the place does not say it again in the detail.
         let place_if_titled = titled.then(|| place.clone());
         let (status, time, parts, line) = match &live.state {
             AgentState::WaitingOnYou => {
@@ -106,6 +114,7 @@ impl Card {
             tool: tool_name(live.tool),
             status,
             headline,
+            tail: parts[0].clone(),
             detail: parts.join(" · "),
             time,
             line,
@@ -128,7 +137,7 @@ fn tool_name(tool: AgentTool) -> &'static str {
     }
 }
 
-/// Said on the second line, before the time.
+/// Said after the headline, before the time.
 fn reason_words(reason: &DoneReason) -> &'static str {
     match reason {
         DoneReason::Stopped => "finished turn",

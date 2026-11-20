@@ -112,17 +112,21 @@ body {
    sessions. Now, Plan, Open, Done and Gone quiet hold what the user's own captures say. A thread
    only agent sessions mention is their account, quieter, under From agents.
    ↑ ↓ with the field empty pick a thread's line as the Notes list picks a row, and ⌘D closes it:
-   it reads done at once, and a "Done: <title>" note is saved, which the next run reads. */
+   it reads done at once, and a "Done: <title>" note is saved, which the next run reads.
+   A line is one row of list_row.rs: the picked thread opens to show its next step. */
 .sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0;
   max-height: 272px; overflow-y: auto;   /* the Notes list's height, so the body scrolls and the footer never covers it */
   mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
-/* An item wraps instead of ending in "…": the title, then its dim tail running on under the title column. */
 .sections dt { font-size: 13.5px; line-height: 22px; color: var(--ink-3); }
 .sections dd { margin: 0; min-width: 0; font-size: 15px; line-height: 22px; color: var(--ink-2); }
-.sections dd > span { display: block; overflow-wrap: anywhere; }
+.sections dd > span { display: block; min-width: 0; }
 .sections dd > span.np { display: grid; grid-template-columns: 20px 1fr; }
 .sections dd > span + span { margin-top: 4px; }
 .sections dd > span[data-thread] { margin-left: -8px; margin-right: -8px; padding: 0 8px; border-radius: 7px; }
+.sections dd .tl { color: var(--ink-2); }
+.sections dd .tl.off { color: var(--ink-3); }
+.sections dd .tl.warn { color: var(--orange); }
+.sections dd > span.pick .more { padding-bottom: 2px; }
 .sections dd > span.pick { background: var(--seg); }
 .sections .agent { color: var(--ink-2); }
 .sections .hi { color: var(--ink); }
@@ -132,16 +136,26 @@ body {
 /* While the first state builds, one still line. The star spinning says Sigil is working. */
 .sections-empty { margin: 0; font-size: 13.5px; color: var(--ink-3); }
 .sections .off, .sections .off .hi { color: var(--ink-3); }
-.list { margin: 0; padding: 0; list-style: none; }
+/* list_row.rs, the same row in every list: one line, the title cut with "…" and at most a short dim tail
+   kept beside it (a time, "· today", "· due Fri", never a sentence). Nothing unpicked wraps. The picked row
+   opens: its title whole, then its detail wrapped under it, one row at a time. */
+.r1 { display: flex; min-width: 0; }
+.r1 > .ti { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r1 > .tl { flex: none; white-space: pre; color: var(--ink-3); }
+.r1 > .tl.warn { color: var(--orange); }
+.pick > .r1, .pick > * > .r1 { display: block; }   /* the whole title wraps, its tail running on after it */
+.pick > .r1 > .ti, .pick > * > .r1 > .ti { white-space: normal; overflow-wrap: anywhere; }
+.more { display: none; margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
+.more.warn { color: var(--orange); }
+.pick > .more, .pick > * > .more { display: block; }
+.list { margin: 0; padding: 0; list-style: none; max-height: 272px; overflow-y: auto; }
 .list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
+.list li > span { min-width: 0; }
 .list li.pick { background: var(--seg); margin: 0 -8px; padding: 7px 8px; border-radius: 7px; }   /* notes.rs PICK_PAD */
 .list time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .list .warn { color: var(--orange); }
-/* The Agents tab's two-line row (agents_view.rs): the headline over what the session is doing, 52 pt in all. */
-.list .two { min-width: 0; }
-.list .two > span, .list .two > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.list .two > small { font-size: 13px; line-height: 18px; color: var(--ink-3); }
-.list .two > small.warn { color: var(--orange); }
+/* The Agents tab's row (agents_view.rs): the headline, then where the session stands as its tail. Picked, what
+   it is doing or last said opens under it. */
 
 .r-foot {
   height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -165,10 +179,11 @@ body {
 /* ---------- Settings and Hooks rows ----------
    Rows reach 8 pt past the text so the pick's fill does not eat the 20 pt inset.
    Settings: 36 pt rows (7 pt above and below a 22 pt line), 34 pt section labels, 8 rows visible.
-   Hooks: 52 pt rows (a 20 pt title and an 18 pt result line), 36 pt sub-rows. Longer lists scroll. */
+   Hooks: 34 pt rows (one 20 pt line: the title and when it next runs), 36 pt sub-rows. The picked hook opens
+   to show its last result. Longer lists scroll. */
 .rows { margin: 0 -8px; overflow: hidden; }
 #body[data-tab="settings"] .rows { height: 288px; }
-#body[data-tab="hooks"] .rows { max-height: 304px; }
+#body[data-tab="hooks"] .rows { max-height: 272px; overflow-y: auto; }
 .srow {
   display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 8px; border-radius: 7px;
   font-size: 14.5px; line-height: 20px; color: var(--ink);
@@ -186,12 +201,11 @@ body {
 .slabel span { margin-bottom: 6px; font-size: 13.5px; line-height: 16px; color: var(--ink-2); }
 .slabel { justify-content: space-between; gap: 12px; }
 .slabel .about { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hrow { display: grid; grid-template-columns: 56px 1fr; gap: 12px; height: 52px; padding: 7px 8px; border-radius: 7px; }
+.hrow { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 8px; border-radius: 7px; }
+.hrow > span { min-width: 0; }
 .hrow time { font-size: 14.5px; line-height: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .hrow .ti { font-size: 14.5px; line-height: 20px; color: var(--ink); }
-.hrow .day { margin-left: 8px; font-size: 14.5px; line-height: 20px; color: var(--ink-3); }
-.hrow .res { display: block; font-size: 13px; line-height: 18px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hrow .res.warn { color: var(--orange); }
+.hrow .tl { font-size: 14.5px; line-height: 20px; }
 .hrow.off time, .hrow.off .ti { color: var(--ink-3); }   /* a disabled hook dims, and its time reads "Off" */
 .srow.sub { padding-left: 76px; }                         /* sub-rows line up under the title */
 .srow.sub .l { color: var(--ink-2); }
@@ -322,23 +336,24 @@ const panel = $('#panel'), shell = $('#shell'), badge = $('#badge'), input = $('
 
 /* ---------- content, from the Pencil frame ---------- */
 const S = (cls, t) => `<span class="${cls}">${t}</span>`;
-// A live thread's line, which ↑ ↓ pick and ⌘D closes. `n` is its plan number, `cls` its title's ink.
-const T = (id, title, tail = '', cls = 'hi', n = '') => ({ id, title, tail, cls, n });
+// A live thread's line, which ↑ ↓ pick and ⌘D closes. `n` is its plan number, `cls` its title's ink, `more` the
+// next step the picked line opens to show. A line with no id is not a thread and is never picked.
+const T = (id, title, tail = '', cls = 'hi', n = '', more = '') => ({ id, title, tail, cls, n, more });
 const tabs = {
   today: {
     // "as of" is when a run last brought the summary up to date, not when the newest note was made.
     label: 'Where things stand · as of 16:12',
     // Every item is invented. Waiting comes from the live agent sessions, never from the summary agent.
     sections: [
-      ['Now', [T('t1', 'Benchmarking virtual_rows')]],
-      ['Plan', [T('t1', 'Benchmarking virtual_rows', '', 'hi', '1'), S('np off', S('n', '✓') + '<span>Answer Dana on the retry policy</span>'), T('t3', 'Review the focus-return PR', '', 'hi', '3')]],
-      ['Waiting', [S('hi', 'claude-code in rune/docs ') + S('warn', 'is waiting on you.')]],
-      ['Open', [T('t4', 'Draft restore loses the cursor', ' · next: a failing test that types, hides the panel mid-word and checks the caret lands where it was'), T('t5', 'Atlas for rune/docs', ' · due Friday')]],
-      ['From agents', [T('t6', 'Tidy the export module and split its tests', '', 'agent')]],
-      ['Done recently', [S('hi', 'Router race fixed') + ' · today', S('hi', 'Focus return shipped') + ' · Tue']],
-      ['Gone quiet', [T('t7', 'Pricing page copy', ' · 9 days')]],
+      ['Now', [T('t1', 'Benchmarking virtual_rows', '', 'hi', '', 'next: compare 10k rows with the old list')]],
+      ['Plan', [T('t1', 'Benchmarking virtual_rows', '', 'hi', '1', 'next: compare 10k rows with the old list'), { ...T(null, 'Answer Dana on the retry policy', '', 'off', '✓'), off: true }, T('t3', 'Review the focus-return PR', '', 'hi', '3')]],
+      ['Waiting', [{ ...T(null, 'claude-code in rune/docs', ' is waiting on you.'), warn: true }]],
+      ['Open', [T('t4', 'Draft restore loses the cursor when the panel hides mid-word and the draft comes back on the next summon', '', 'hi', '', 'next: a failing test for the caret'), T('t5', 'Atlas for rune/docs', ' · due Friday', 'hi', '', 'next: get the outline reviewed')]],
+      ['From agents', [T('t6', 'Tidy the export module and split its tests', '', 'agent', '', 'next: split the export tests')]],
+      ['Done recently', [T(null, 'Router race fixed', ' · today'), T(null, 'Focus return shipped', ' · Tue')]],
+      ['Gone quiet', [T('t7', 'Pricing page copy', ' · 9 days', 'hi', '', 'next: send the draft to design')]],
     ],
-    list: [['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
+    list: [['16:30', 'retro on the sync rewrite: batching halved the write time, but the retry path still counts a failed chunk twice\nask the storage owners about the quota alert\nwrite the empty-batch test first'], ['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
     /* notes.rs: the List shows one day at a time, newest day first. ← and → with the field empty step to the
        nearest day that has notes, never past today, and a summon starts on today. */
     days: [
@@ -350,10 +365,11 @@ const tabs = {
     label: '1 waiting on you · 1 agent running',
     // agent_card.rs words both: a headline is the session's title, else project/branch.
     summary: [S('hi', 'Fix router race ') + S('warn', 'needs you: Bash: cargo test') + S('', ' · 3m'), S('hi', 'Atlas on rune/docs ') + S('', 'has run 12m on “make the summary say what…”'), S('hi', 'Assess read models ') + S('', 'finished 5m ago')],
+    // agent_card.rs: the tail is where the session stands, and the picked row opens to what it is doing or said.
     list: [
-      ['codex', '<span class="two"><span>Fix router race</span><small class="warn">needs you · Bash: cargo test · rune/router</small></span>'],
-      ['claude', '<span class="two"><span>Atlas on rune/docs</span><small>running 12m · “make the summary say what each session is doing” · rune/docs</small></span>'],
-      ['claude', '<span class="two"><span>Assess read models</span><small>finished turn 5m ago · last reply: “Found two slow queries”</small></span>'],
+      { tool: 'codex', title: 'Fix router race', tail: ' · needs you', warn: true, more: 'Bash: cargo test · rune/router' },
+      { tool: 'claude', title: 'Atlas on rune/docs, then the summary pages and the panel walkthrough', tail: ' · running 12m', more: '“make the summary say what each session is doing” · rune/docs' },
+      { tool: 'claude', title: 'Assess read models', tail: ' · finished turn 5m ago', more: 'last reply: “Found two slow queries”' },
     ],
   },
   hooks: {
@@ -481,7 +497,13 @@ function hooksItems() {
 /* The Notes list's rows, which ↑ ↓ pick. Enter edits the picked note in the field (note_edit.rs), ⌘O opens its file. */
 const dayRows = () => st.day ? tabs.today.days[st.day - 1][1] : tabs.today.list;
 const noteItems = () => dayRows().map((row, i) => ({ id: 'note-' + i, note: row }));
-const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : st.tab === 'today' && st.view === 'list' ? noteItems() : [];
+const agentItems = () => tabs.agents.list.map((session, i) => ({ id: 'agent-' + i, session }));
+const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : st.tab === 'today' && st.view === 'list' ? noteItems()
+  : st.tab === 'agents' && st.view === 'list' ? agentItems() : [];
+/* list_row.rs: a title on one line with its tail, and the detail the picked row opens to. */
+const oneRow = (title, tail = '', more = '', o = {}) =>
+  `<span class="r1"><span class="ti${o.cls ? ' ' + o.cls : ''}">${title}</span>${tail ? `<span class="tl${o.tcls ? ' ' + o.tcls : ''}">${tail}</span>` : ''}</span>`
+  + (more ? `<span class="more${o.mcls ? ' ' + o.mcls : ''}">${more}</span>` : '');
 const pickable = it => !it.label && !it.nopick;
 
 function rowHTML(it) {
@@ -489,7 +511,8 @@ function rowHTML(it) {
   const pick = it.id === st.pick ? ' pick' : '';
   if (it.hook) {
     const h = it.hook;
-    return `<div class="hrow${pick}${h.on ? '' : ' off'}" data-id="${it.id}"><time>${h.on ? h.time : 'Off'}</time><span><span class="ti">${h.title}</span>${h.on && h.day ? `<span class="day">${h.day}</span>` : ''}<span class="res">${h.res}</span></span></div>`;
+    const tail = [h.on && h.day, h.failed && 'failed'].filter(Boolean).map(w => ' · ' + w).join('');
+    return `<div class="hrow${pick}${h.on ? '' : ' off'}" data-id="${it.id}"><time>${h.on ? h.time : 'Off'}</time><span>${oneRow(h.title, tail, h.res, { tcls: h.failed ? 'warn' : '', mcls: h.failed ? 'warn' : '' })}</span></div>`;
   }
   return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r${it.rwarn ? ' warn' : ''}">${it.right}</span>` : ''}${it.opens ? '<span class="chev">›</span>' : ''}</div>`;
 }
@@ -503,7 +526,12 @@ function renderBody() {
     body.innerHTML = `<p class="label">${t.label}</p><div class="rows" id="rows">${hooksItems().map(rowHTML).join('')}</div>`;
   } else if (st.tab === 'today' && st.view === 'list') {
     const [day, list] = st.day ? t.days[st.day - 1] : ['Today', t.list];
-    body.innerHTML = `<p class="label">${day}</p><ul class="list" id="rows">${list.map(([a, b], i) => `<li data-id="note-${i}"${st.pick === 'note-' + i ? ' class="pick"' : ''}><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`;
+    // A note shows its first line. Picked, it opens to all of its text in the same type.
+    const note = ([at, words], i) => { const pick = st.pick === 'note-' + i;
+      return `<li data-id="note-${i}"${pick ? ' class="pick"' : ''}><time>${at}</time><span>${oneRow(pick ? words.replace(/\n/g, '<br>') : words.split('\n')[0])}</span></li>`; };
+    body.innerHTML = `<p class="label">${day}</p><ul class="list" id="rows">${list.map(note).join('')}</ul>`;
+  } else if (st.tab === 'agents' && st.view === 'list') {
+    body.innerHTML = `<p class="label">${t.label}</p><ul class="list" id="rows">${agentItems().map(({ id, session: a }) => `<li data-id="${id}"${st.pick === id ? ' class="pick"' : ''}><time>${a.tool}</time><span>${oneRow(a.title, a.tail, a.more, { tcls: a.warn ? 'warn' : '' })}</span></li>`).join('')}</ul>`;
   } else {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
       ? (st.tab === 'today' && st.summaryFailed
@@ -513,7 +541,7 @@ function renderBody() {
         : t.sections
           ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(line).join('')}</dd>`).join('')}</dl>`
           : `<p class="summary">${t.summary.join('<br>')}</p>`)
-      : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
+      : '');
   }
   document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === st.tab));
   document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === st.view));
@@ -524,12 +552,13 @@ function renderBody() {
 
 /* One Summary line. A thread the user closed with ⌘D reads done at once, until the next run says so. */
 function line(i) {
-  if (typeof i === 'string') return `<span>${i}</span>`;
-  const closed = st.closed.has(i.id), cls = [i.n && !closed ? 'np' : '', st.thread === i.id ? 'pick' : ''].join(' ');
-  const words = closed ? S('off', i.title + ' · done') : S(i.cls, i.title) + i.tail;
-  return `<span data-thread="${i.id}" class="${cls}">${i.n && !closed ? S('n', i.n) + `<span>${words}</span>` : words}</span>`;
+  const closed = i.id && st.closed.has(i.id), dim = closed || i.off;
+  const cls = [i.n && !closed ? 'np' : '', i.id && st.thread === i.id ? 'pick' : ''].join(' ');
+  const words = oneRow(i.title, closed ? ' · done' : i.tail, closed ? '' : i.more,
+    { cls: dim ? 'off' : i.cls, tcls: dim ? 'off' : i.warn ? 'warn' : '' });
+  return `<span${i.id ? ` data-thread="${i.id}"` : ''} class="${cls}">${i.n && !closed ? S('n', i.n) + `<span>${words}</span>` : words}</span>`;
 }
-const threadIds = () => [...new Set(tabs.today.sections.flatMap(([, items]) => items.filter(i => typeof i !== 'string').map(i => i.id)))];
+const threadIds = () => [...new Set(tabs.today.sections.flatMap(([, items]) => items.filter(i => i.id).map(i => i.id)))];
 function pickThread(e) {
   const ids = threadIds(), i = ids.indexOf(st.thread), d = e.key === 'ArrowUp' ? -1 : 1;
   st.thread = ids[i < 0 ? (d > 0 ? 0 : ids.length - 1) : (i + d + ids.length) % ids.length];
@@ -786,7 +815,7 @@ input.addEventListener('keydown', e => {
     e.preventDefault(); pickKey(e);
   } else if (!st.mode && !input.value && st.tab === 'today' && st.view === 'summary' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault(); pickThread(e);
-  } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab !== 'agents' && st.view === 'list'))) {
+  } else if (!st.mode && !input.value && (st.tab === 'settings' || st.view === 'list')) {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
     else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
     else if (st.tab === 'today' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -851,7 +880,9 @@ const mocks = {
   'Notes: a thread picked': () => { st.view = 'summary'; st.thread = 't4'; goTab('today'); },
   'Notes: the first summary is building': () => { st.firstRun = true; badge.classList.add('busy'); goTab('today'); },
   'Notes: refreshing the summary': () => { badge.classList.add('busy'); goTab('today'); },
+  'Notes: a long note picked': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); },
   'Agents': () => { st.view = 'list'; goTab('agents'); },
+  'Agents: a session picked': () => { st.view = 'list'; st.pick = 'agent-1'; goTab('agents'); },
   'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
   'Settings: choosing an agent': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); },
   'Settings': () => { st.pick = null; goTab('settings'); },  // goTab picks the first row
