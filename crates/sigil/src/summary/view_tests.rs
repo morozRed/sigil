@@ -236,3 +236,40 @@ fn text_is_section_lines_with_two_space_items_and_skips_empty_sections() {
     let later = Published::of(&state, &zoned("2026-11-23T09:00:00Z"), &[]);
     assert_eq!(later.as_of.as_deref(), Some("Fri 09:00"));
 }
+
+#[test]
+fn a_thread_only_sessions_cite_shows_from_agents_and_never_as_open() {
+    let mut state = State::default();
+    fixtures::reduce(
+        &mut state,
+        r#"{"threads": [
+            {"id": "+1", "title": "Export cleanup", "status": "open", "cite": ["n1"]},
+            {"id": "+2", "title": "Parser docs", "status": "open", "cite": ["n2"]}
+        ]}"#,
+        &[
+            fixtures::session_note("agent", "2026-11-20T09:00:00Z"),
+            note("mine", "2026-11-20T09:30:00Z"),
+        ],
+    );
+    let sections = Sections::derive(&state, &zoned(NOW), &[]);
+    assert_eq!(titles(&sections, Section::Open), ["Parser docs"]);
+    assert_eq!(titles(&sections, Section::Agents), ["Export cleanup"]);
+    let picked: Vec<_> = sections.threads().map(|row| row.title.as_str()).collect();
+    assert_eq!(picked, ["Parser docs", "Export cleanup"]);
+}
+
+#[test]
+fn now_and_the_plan_sharing_a_thread_pick_it_once() {
+    let mut state = State::default();
+    reduce(
+        &mut state,
+        r#"{"threads": [
+            {"id": "+1", "title": "Benchmark the plugin", "status": "doing", "cite": ["n1"]},
+            {"id": "+2", "title": "Answer Priya", "status": "open", "cite": ["n1"]}
+        ], "now": "+1", "plan": {"day": "2026-11-20", "items": ["+1", "+2"]}}"#,
+        &["2026-11-20T09:00:00Z"],
+    );
+    let sections = Sections::derive(&state, &zoned(NOW), &[]);
+    let picked: Vec<_> = sections.threads().map(|row| row.title.as_str()).collect();
+    assert_eq!(picked, ["Benchmark the plugin", "Answer Priya"]);
+}

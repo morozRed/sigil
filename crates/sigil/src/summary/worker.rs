@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_channel::oneshot;
+use jiff::Timestamp;
 use sigil_core::{Config, Paths};
 
 use super::run::{Run, RunError, run};
+use super::state::ThreadId;
 use super::view::Published;
 
 #[derive(Default)]
@@ -19,6 +21,9 @@ pub struct TodaySummary {
     paths: Option<Paths>,
     shown: Shown,
     failed: bool,
+    /// Threads the user closed from the Summary, and when. Each shows done until a run that
+    /// started after it lands, which read the "Done:" capture and says for itself.
+    closed: Vec<(ThreadId, Timestamp)>,
 }
 
 /// `Pending` until the worker first publishes, which it does at once unless no state was ever
@@ -79,6 +84,15 @@ impl TodaySummary {
         self.request();
     }
 
+    /// Shows the thread done at once, until a run that started after `at` lands.
+    pub fn close(&mut self, thread: ThreadId, at: Timestamp) {
+        self.closed.push((thread, at));
+    }
+
+    pub fn closed(&self, thread: ThreadId) -> bool {
+        self.closed.iter().any(|(id, _)| *id == thread)
+    }
+
     /// The agent is reading new notes.
     pub fn busy(&self) -> bool {
         self.worker
@@ -104,8 +118,11 @@ impl TodaySummary {
         let Some(published) = worker.results.try_iter().last() else {
             return moved;
         };
+        let before = self.closed.len();
+        self.closed
+            .retain(|(_, at)| published.updated.is_none_or(|updated| updated <= *at));
         if matches!(&self.shown, Shown::Ready(shown) if *shown == published) {
-            return moved;
+            return moved || self.closed.len() != before;
         }
         self.shown = Shown::Ready(published);
         true
@@ -119,7 +136,7 @@ impl TodaySummary {
 
     pub fn published(&self) -> Option<&Published> {
         match &self.shown {
-            Shown::Ready(published) if self.enabled() => Some(published),
+            Shown::Ready(published) => Some(published),
             _ => None,
         }
     }
@@ -127,6 +144,17 @@ impl TodaySummary {
     /// The agent's last run failed, so the Summary says so instead of showing nothing.
     pub fn failed(&self) -> bool {
         self.failed
+    }
+}
+
+/// A summary showing `published`, as if its worker had published it.
+#[cfg(test)]
+impl TodaySummary {
+    pub fn showing(published: Published) -> TodaySummary {
+        TodaySummary {
+            shown: Shown::Ready(published),
+            ..TodaySummary::default()
+        }
     }
 }
 

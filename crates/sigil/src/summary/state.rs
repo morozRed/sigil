@@ -13,7 +13,8 @@ use sigil_core::NoteId;
 use super::reply::{Change, Delta, Handle, Op};
 
 /// Which shape `state.json` has. A file with another one loads as empty, which rebuilds it.
-pub const FORMAT: u32 = 2;
+/// Format 3 records who wrote each cited note, so a state reduced before that is replayed.
+pub const FORMAT: u32 = 3;
 /// A thread keeps its first note and its newest ones, so `since` holds and the file stays small.
 const MAX_CITES: usize = 48;
 
@@ -83,20 +84,43 @@ pub struct Thread {
     pub cites: Cites,
 }
 
-/// A closed thread carries the local date of the note that closed it, so a close without a
-/// date cannot exist.
+/// A closed thread carries the local date of the note that closed it and who wrote that note,
+/// so a close without either cannot exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Open,
     Doing,
-    Done { on: Date },
-    Dropped { on: Date },
+    Done { on: Date, by: Author },
+    Dropped { on: Date, by: Author },
+}
+
+/// Who wrote a note. The user's captures outrank a coding agent's session notes: a session's
+/// last message is a snapshot of the agent's turn, not what the user did or does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Author {
+    Agent,
+    User,
 }
 
 impl Status {
     pub fn live(self) -> bool {
         matches!(self, Status::Open | Status::Doing)
+    }
+
+    /// The user closed it, so only another capture of theirs reopens it.
+    pub fn closed_by_user(self) -> bool {
+        matches!(
+            self,
+            Status::Done {
+                by: Author::User,
+                ..
+            } | Status::Dropped {
+                by: Author::User,
+                ..
+            }
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -110,7 +134,7 @@ impl Status {
 
     pub fn closed_on(self) -> Option<Date> {
         match self {
-            Status::Done { on } | Status::Dropped { on } => Some(on),
+            Status::Done { on, .. } | Status::Dropped { on, .. } => Some(on),
             Status::Open | Status::Doing => None,
         }
     }
@@ -171,6 +195,7 @@ pub struct NoteRef {
     pub key: NoteKey,
     /// When the note counts as activity: a capture when it was made, a session when it changed.
     pub at: Timestamp,
+    pub author: Author,
 }
 
 /// The notes a thread rests on: never empty, one entry per note, oldest first. `since` and
@@ -184,6 +209,8 @@ impl Cites {
         Cites(vec![first])
     }
 
+    /// Past `MAX_CITES` the oldest session note after the first goes, else the oldest note
+    /// after the first, so a thread the user wrote about keeps a capture.
     pub fn add(&mut self, cite: NoteRef) {
         match self.0.iter_mut().find(|known| known.key == cite.key) {
             Some(known) => known.at = known.at.max(cite.at),
@@ -192,8 +219,17 @@ impl Cites {
         self.0
             .sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.key.cmp(&b.key)));
         if self.0.len() > MAX_CITES {
-            self.0.remove(1);
+            let session = self.0[1..]
+                .iter()
+                .position(|cite| cite.author == Author::Agent);
+            self.0.remove(session.map_or(1, |at| at + 1));
         }
+    }
+
+    /// Some capture of the user's is among them. A thread only sessions cite is the agents'
+    /// account of the work.
+    pub fn has_capture(&self) -> bool {
+        self.0.iter().any(|cite| cite.author == Author::User)
     }
 
     pub fn since(&self) -> Timestamp {

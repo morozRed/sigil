@@ -7,14 +7,24 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use sigil_core::{Config, Note, NoteId, NoteKind, Paths, Source, frontmatter};
 
-use super::reply::{Delta, NewNote, Seen};
-use super::state::{NoteKey, NoteRef, State};
+use super::reply::{Delta, NewNote, Seen, Standing};
+use super::state::{Author, NoteKey, NoteRef, State};
+use super::view::Published;
 
-/// A note known only by its file name, made at `at`.
+/// A capture known only by its file name, made at `at`.
 pub fn note(name: &str, at: &str) -> NoteRef {
     NoteRef {
         key: NoteKey::Path(format!("{name}.md").into()),
         at: at.parse().unwrap(),
+        author: Author::User,
+    }
+}
+
+/// An agent session note known only by its file name, changed at `at`.
+pub fn session_note(name: &str, at: &str) -> NoteRef {
+    NoteRef {
+        author: Author::Agent,
+        ..note(name, at)
     }
 }
 
@@ -25,7 +35,7 @@ pub fn new_notes(notes: &[NoteRef]) -> Vec<NewNote> {
         .map(|cite| NewNote {
             cite: cite.clone(),
             stamp: cite.at,
-            captured: true,
+            closes: None,
         })
         .collect()
 }
@@ -34,7 +44,11 @@ pub fn new_notes(notes: &[NoteRef]) -> Vec<NewNote> {
 pub fn reduce(state: &mut State, reply: &str, notes: &[NoteRef]) {
     let through = notes.iter().map(|n| n.at).max().unwrap();
     let seen = Seen {
-        threads: state.threads().iter().map(|thread| thread.id).collect(),
+        threads: state
+            .threads()
+            .iter()
+            .map(|thread| (thread.id, Standing::of(thread)))
+            .collect(),
         notes: new_notes(notes),
         zone: TimeZone::UTC,
         day: through.to_zoned(TimeZone::UTC).date(),
@@ -97,4 +111,11 @@ pub fn touch(path: &Path, at: &str) {
     let at: Timestamp = at.parse().unwrap();
     let file = File::options().write(true).open(path).unwrap();
     file.set_modified(std::time::SystemTime::from(at)).unwrap();
+}
+
+/// What the Summary shows at `now` once `reply` answers one batch of `notes`.
+pub fn published(reply: &str, notes: &[NoteRef], now: &str) -> Published {
+    let mut state = State::default();
+    reduce(&mut state, reply, notes);
+    Published::of(&state, &zoned(now), &[])
 }

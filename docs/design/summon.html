@@ -107,8 +107,12 @@ body {
 .summary .hi { color: var(--ink); }
 .summary .warn { color: var(--orange); }
 /* The Today Summary is a running state (summary_view.rs): each section's name in a narrow column,
-   its items beside it, one per line. Sections in order: Now, Plan, Waiting, Open, Done recently,
-   Gone quiet. An empty section is left out. Waiting is drawn from the live agent sessions. */
+   its items beside it, one per line. Sections in order: Now, Plan, Waiting, Open, From agents,
+   Done recently, Gone quiet. An empty section is left out. Waiting is drawn from the live agent
+   sessions. Now, Plan, Open, Done and Gone quiet hold what the user's own captures say. A thread
+   only agent sessions mention is their account, quieter, under From agents.
+   ↑ ↓ with the field empty pick a thread's line as the Notes list picks a row, and ⌘D closes it:
+   it reads done at once, and a "Done: <title>" note is saved, which the next run reads. */
 .sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0;
   max-height: 272px; overflow-y: auto;   /* the Notes list's height, so the body scrolls and the footer never covers it */
   mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
@@ -118,6 +122,9 @@ body {
 .sections dd > span { display: block; overflow-wrap: anywhere; }
 .sections dd > span.np { display: grid; grid-template-columns: 20px 1fr; }
 .sections dd > span + span { margin-top: 4px; }
+.sections dd > span[data-thread] { margin-left: -8px; margin-right: -8px; padding: 0 8px; border-radius: 7px; }
+.sections dd > span.pick { background: var(--seg); }
+.sections .agent { color: var(--ink-2); }
 .sections .hi { color: var(--ink); }
 .sections .warn { color: var(--orange); }
 /* A plan of two or more items is numbered. A single item has no number and lines up with the other sections. */
@@ -315,18 +322,21 @@ const panel = $('#panel'), shell = $('#shell'), badge = $('#badge'), input = $('
 
 /* ---------- content, from the Pencil frame ---------- */
 const S = (cls, t) => `<span class="${cls}">${t}</span>`;
+// A live thread's line, which ↑ ↓ pick and ⌘D closes. `n` is its plan number, `cls` its title's ink.
+const T = (id, title, tail = '', cls = 'hi', n = '') => ({ id, title, tail, cls, n });
 const tabs = {
   today: {
     // "as of" is when a run last brought the summary up to date, not when the newest note was made.
     label: 'Where things stand · as of 16:12',
     // Every item is invented. Waiting comes from the live agent sessions, never from the summary agent.
     sections: [
-      ['Now', [S('hi', 'Benchmarking virtual_rows')]],
-      ['Plan', [S('np', S('n', '1') + S('hi', 'Benchmark virtual_rows')), S('np off', S('n', '✓') + '<span>Answer Dana on the retry policy</span>'), S('np', S('n', '3') + S('hi', 'Review the focus-return PR'))]],
+      ['Now', [T('t1', 'Benchmarking virtual_rows')]],
+      ['Plan', [T('t1', 'Benchmarking virtual_rows', '', 'hi', '1'), S('np off', S('n', '✓') + '<span>Answer Dana on the retry policy</span>'), T('t3', 'Review the focus-return PR', '', 'hi', '3')]],
       ['Waiting', [S('hi', 'claude-code in rune/docs ') + S('warn', 'is waiting on you.')]],
-      ['Open', [S('hi', 'Draft restore loses the cursor') + ' · next: a failing test that types, hides the panel mid-word and checks the caret lands where it was', S('hi', 'Atlas for rune/docs') + ' · due Friday']],
+      ['Open', [T('t4', 'Draft restore loses the cursor', ' · next: a failing test that types, hides the panel mid-word and checks the caret lands where it was'), T('t5', 'Atlas for rune/docs', ' · due Friday')]],
+      ['From agents', [T('t6', 'Tidy the export module and split its tests', '', 'agent')]],
       ['Done recently', [S('hi', 'Router race fixed') + ' · today', S('hi', 'Focus return shipped') + ' · Tue']],
-      ['Gone quiet', [S('hi', 'Pricing page copy') + ' · 9 days']],
+      ['Gone quiet', [T('t7', 'Pricing page copy', ' · 9 days')]],
     ],
     list: [['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
     /* notes.rs: the List shows one day at a time, newest day first. ← and → with the field empty step to the
@@ -368,7 +378,8 @@ function nextPrompt() {
 /* st.pick is a row id, kept across renders as the panel keeps it by row id.
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
-const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false, firstRun: false };
+const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false, firstRun: false,
+  thread: null, closed: new Set() };
 let draft = '';
 
 /* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
@@ -500,7 +511,7 @@ function renderBody() {
         : st.tab === 'today' && st.firstRun
         ? `<p class="sections-empty">Nothing yet</p>`
         : t.sections
-          ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(i => `<span>${i}</span>`).join('')}</dd>`).join('')}</dl>`
+          ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(line).join('')}</dd>`).join('')}</dl>`
           : `<p class="summary">${t.summary.join('<br>')}</p>`)
       : `<ul class="list">${t.list.map(([a, b]) => `<li><time>${a}</time><span>${b}</span></li>`).join('')}</ul>`);
   }
@@ -509,6 +520,22 @@ function renderBody() {
   $('#seg').hidden = st.tab === 'settings';
   foot(); updateStrip(); reveal();
   fit();
+}
+
+/* One Summary line. A thread the user closed with ⌘D reads done at once, until the next run says so. */
+function line(i) {
+  if (typeof i === 'string') return `<span>${i}</span>`;
+  const closed = st.closed.has(i.id), cls = [i.n && !closed ? 'np' : '', st.thread === i.id ? 'pick' : ''].join(' ');
+  const words = closed ? S('off', i.title + ' · done') : S(i.cls, i.title) + i.tail;
+  return `<span data-thread="${i.id}" class="${cls}">${i.n && !closed ? S('n', i.n) + `<span>${words}</span>` : words}</span>`;
+}
+const threadIds = () => [...new Set(tabs.today.sections.flatMap(([, items]) => items.filter(i => typeof i !== 'string').map(i => i.id)))];
+function pickThread(e) {
+  const ids = threadIds(), i = ids.indexOf(st.thread), d = e.key === 'ArrowUp' ? -1 : 1;
+  st.thread = ids[i < 0 ? (d > 0 ? 0 : ids.length - 1) : (i + d + ids.length) % ids.length];
+  renderBody();
+  const p = body.querySelector('.pick');
+  if (p) p.scrollIntoView({ block: 'nearest' });
 }
 
 /* the pick scrolls into view, as the panel's RevealRow does */
@@ -526,6 +553,7 @@ function foot() {
   if (st.tab === 'settings') h = k('↵', 'change') + k('⌘⌫', 'remove');
   else if (st.tab === 'hooks' && st.view === 'list') h = k('␣', 'on/off') + k('⌘R', 'run') + k('→', 'edit') + k('⌘E', 'open');
   else if (st.tab === 'today' && st.view === 'list') h = k('↵', 'edit') + k('⌘O', 'open') + k('← →', 'day');
+  else if (st.tab === 'today' && st.thread) h = k('⌘D', 'done');
   else if (st.view === 'list') h = k('↵', 'open');
   const roomy = !(st.view === 'list' && (st.tab === 'hooks' || st.tab === 'today'));   // those lists need the room
   $('#keys').innerHTML = h + (roomy ? k('⌘1–4', 'switch') : '') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
@@ -756,6 +784,8 @@ input.addEventListener('keydown', e => {
     goTab(order[(i + d + order.length) % order.length]);
   } else if (st.mode === 'choose' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault(); pickKey(e);
+  } else if (!st.mode && !input.value && st.tab === 'today' && st.view === 'summary' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault(); pickThread(e);
   } else if (!st.mode && !input.value && (st.tab === 'settings' || (st.tab !== 'agents' && st.view === 'list'))) {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
     else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
@@ -777,6 +807,9 @@ document.addEventListener('keydown', e => {
   const n = /^Digit([1-4])$/.exec(e.code);
   if (n) { e.preventDefault(); goTab(order[+n[1] - 1]); }
   else if (e.code === 'Comma') { e.preventDefault(); goTab('settings'); }
+  else if (e.code === 'KeyD' && st.tab === 'today' && st.view === 'summary' && st.thread) {   // closes the picked thread
+    e.preventDefault(); st.closed.add(st.thread); saved(); renderBody();
+  }
   else if (e.code === 'KeyE' && st.tab !== 'hooks') {   // the pick, else the note saved last
     e.preventDefault();
     const it = items().find(i => i.id === st.pick);
@@ -815,6 +848,7 @@ const mocks = {
   'Notes: yesterday': () => { st.view = 'list'; st.day = 1; goTab('today'); },
   'Notes: editing a note': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); enterRow(); },
   'Notes: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
+  'Notes: a thread picked': () => { st.view = 'summary'; st.thread = 't4'; goTab('today'); },
   'Notes: the first summary is building': () => { st.firstRun = true; badge.classList.add('busy'); goTab('today'); },
   'Notes: refreshing the summary': () => { badge.classList.add('busy'); goTab('today'); },
   'Agents': () => { st.view = 'list'; goTab('agents'); },
@@ -833,6 +867,7 @@ const mocks = {
 };
 function applyMock(name) {
   leaveMode(); st.day = 0; st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false; st.firstRun = false;
+  st.thread = null; st.closed.clear();
   badge.classList.remove('busy');
   mocks[name]();
 }

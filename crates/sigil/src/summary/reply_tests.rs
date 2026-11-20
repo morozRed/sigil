@@ -1,19 +1,19 @@
 use super::*;
-use crate::summary::fixtures::new_notes;
-use crate::summary::state::{NoteKey, State};
+use crate::summary::fixtures::{new_notes, note, session_note};
+use crate::summary::state::State;
 
-fn note(name: &str, at: &str) -> NoteRef {
-    NoteRef {
-        key: NoteKey::Path(format!("{name}.md").into()),
-        at: at.parse().unwrap(),
-    }
-}
-
+/// A batch that shows the threads `threads`, each open and written about by the user.
 fn seen(threads: &[u32], notes: &[NoteRef]) -> Seen {
+    let standing = |n: u32| Standing {
+        title: format!("Thread {n}"),
+        live: true,
+        from_user: true,
+        closed_by_user: false,
+    };
     Seen {
         threads: threads
             .iter()
-            .map(|n| ThreadId::parse(&format!("t{n}")).unwrap())
+            .map(|n| (ThreadId::parse(&format!("t{n}")).unwrap(), standing(*n)))
             .collect(),
         notes: new_notes(notes),
         zone: TimeZone::UTC,
@@ -57,7 +57,8 @@ fn an_item_citing_an_unknown_ref_is_dropped_and_the_rest_apply() {
     assert_eq!(
         state.thread(t(1)).unwrap().status,
         Status::Done {
-            on: "2026-11-12".parse().unwrap()
+            on: "2026-11-12".parse().unwrap(),
+            by: Author::User,
         },
         "done takes the date of the note that closed it"
     );
@@ -111,7 +112,7 @@ fn a_close_dates_from_when_the_note_changed_not_when_it_was_made() {
     let notes = [NewNote {
         cite: made.clone(),
         stamp: "2026-11-12T16:00:00Z".parse().unwrap(),
-        captured: true,
+        closes: None,
     }];
     let reply = r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#;
     let mut shown = seen(&[1], &[]);
@@ -123,7 +124,8 @@ fn a_close_dates_from_when_the_note_changed_not_when_it_was_made() {
     assert_eq!(
         *status,
         Some(Status::Done {
-            on: "2026-11-12".parse().unwrap()
+            on: "2026-11-12".parse().unwrap(),
+            by: Author::User,
         })
     );
     assert_eq!(cites.last(), made.at, "activity stays when it was made");
@@ -215,6 +217,107 @@ fn next_and_due_tell_null_from_a_missing_key() {
     assert_eq!(state.updated, Some(notes[0].at));
 }
 
+fn standing(title: &str, from_user: bool, closed_by_user: bool) -> Standing {
+    Standing {
+        title: title.to_owned(),
+        live: !closed_by_user,
+        from_user,
+        closed_by_user,
+    }
+}
+
+#[test]
+fn a_session_alone_cannot_set_doing_or_next() {
+    let notes = [session_note("failed", "2026-11-12T08:00:00Z")];
+    let reply = r#"{"threads": [
+        {"id": "+1", "title": "Export cleanup", "status": "doing", "next": "merge PRs", "cite": ["n1"]},
+        {"id": "t1", "status": "doing", "next": "rerun the import", "cite": ["n1"]}
+    ]}"#;
+    let delta = Delta::parse(reply, &seen(&[1], &notes)).unwrap();
+    let Op::Open { status, next, .. } = &delta.ops[0] else {
+        panic!("an open");
+    };
+    assert_eq!((*status, next), (Status::Open, &None));
+    let Op::Update { status, next, .. } = &delta.ops[1] else {
+        panic!("an update");
+    };
+    assert_eq!((*status, next), (None, &Change::Keep));
+    assert_eq!(delta.dropped.len(), 4, "{:?}", delta.dropped);
+}
+
+#[test]
+fn only_a_capture_changes_a_thread_the_user_closed() {
+    let mut shown = seen(&[], &[session_note("agent", "2026-11-12T08:00:00Z")]);
+    shown
+        .threads
+        .insert(t(1), standing("Ledger import", true, true));
+    let reopen =
+        r#"{"threads": [{"id": "t1", "status": "open", "next": "merge it", "cite": ["n1"]}]}"#;
+    let delta = Delta::parse(reopen, &shown).unwrap();
+    let Op::Update { status, next, .. } = &delta.ops[0] else {
+        panic!("an update");
+    };
+    assert_eq!((*status, next), (None, &Change::Keep));
+
+    shown.notes = new_notes(&[note("back", "2026-11-12T09:00:00Z")]);
+    let delta = Delta::parse(reopen, &shown).unwrap();
+    let Op::Update { status, .. } = &delta.ops[0] else {
+        panic!("an update");
+    };
+    assert_eq!(*status, Some(Status::Open), "a newer capture reopens it");
+}
+
+#[test]
+fn a_plan_needs_a_capture_and_keeps_only_threads_the_user_wrote_about() {
+    let plan = r#"{"threads": [], "plan": {"day": "2026-11-13", "items": ["t1", "t2"]}}"#;
+    let mut shown = seen(&[], &[note("plan", "2026-11-12T21:00:00Z")]);
+    shown.threads.insert(t(1), standing("Mine", true, false));
+    shown.threads.insert(t(2), standing("Theirs", false, false));
+    let delta = Delta::parse(plan, &shown).unwrap();
+    assert_eq!(
+        delta.plan,
+        Change::Set(PlanDraft {
+            day: "2026-11-13".parse().unwrap(),
+            items: vec![Handle::Existing(t(1))],
+        })
+    );
+    shown.notes = new_notes(&[session_note("agent", "2026-11-12T21:00:00Z")]);
+    let delta = Delta::parse(plan, &shown).unwrap();
+    assert_eq!(delta.plan, Change::Keep, "a session plans nothing");
+    assert_eq!(delta.read.len(), 1, "the batch still counts as read");
+}
+
+#[test]
+fn a_done_capture_closes_the_live_thread_of_its_title() {
+    let mut shown = seen(&[], &[]);
+    shown
+        .threads
+        .insert(t(1), standing("Ledger import", true, false));
+    shown
+        .threads
+        .insert(t(2), standing("Ledger export", true, false));
+    let done = note("done", "2026-11-12T10:00:00Z");
+    shown.notes = vec![NewNote {
+        cite: done.clone(),
+        stamp: done.at,
+        closes: Some("Ledger import".into()),
+    }];
+    let reply = r#"{"threads": [{"id": "t1", "status": "open", "cite": ["n1"]}]}"#;
+    let delta = Delta::parse(reply, &shown).unwrap();
+    let Some(Op::Update { id, status, .. }) = delta.ops.last() else {
+        panic!("a close goes last");
+    };
+    assert_eq!(*id, t(1));
+    assert_eq!(
+        *status,
+        Some(Status::Done {
+            on: "2026-11-12".parse().unwrap(),
+            by: Author::User,
+        })
+    );
+    assert_eq!(delta.ops.len(), 2, "the other title is left alone");
+}
+
 /// A batch of one capture (`n1`) and one agent session (`n2`).
 fn capture_and_session() -> Seen {
     let mut shown = seen(&[1, 2], &[]);
@@ -222,12 +325,12 @@ fn capture_and_session() -> Seen {
         NewNote {
             cite: note("on-it", "2026-11-12T08:00:00Z"),
             stamp: "2026-11-12T08:00:00Z".parse().unwrap(),
-            captured: true,
+            closes: None,
         },
         NewNote {
-            cite: note("session", "2026-11-12T09:00:00Z"),
+            cite: session_note("session", "2026-11-12T09:00:00Z"),
             stamp: "2026-11-12T09:00:00Z".parse().unwrap(),
-            captured: false,
+            closes: None,
         },
     ];
     shown
@@ -257,7 +360,10 @@ fn an_agent_session_alone_cannot_set_now_but_still_moves_its_thread() {
     assert_eq!(delta.focus, Change::Keep, "the old focus stays");
     assert_eq!(delta.ops.len(), 2, "the session still updates its thread");
     assert!(
-        delta.dropped[0].contains("cites no capture"),
+        delta
+            .dropped
+            .iter()
+            .any(|why| why.contains("cites no capture")),
         "{:?}",
         delta.dropped
     );

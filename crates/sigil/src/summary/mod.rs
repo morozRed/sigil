@@ -5,16 +5,35 @@ use sigil_core::{AgentId, Config, Paths};
 
 #[cfg(test)]
 #[path = "fixtures_tests.rs"]
-mod fixtures;
+pub(crate) mod fixtures;
 mod input;
 mod reply;
 pub mod run;
 mod state;
 pub mod templates;
+#[cfg(test)]
+#[path = "trust_tests.rs"]
+mod trust;
 pub mod view;
 pub mod worker;
 
 pub use input::moved_prompt;
+pub use state::ThreadId;
+
+/// How a capture that closes a thread starts. ⌘D in the Summary writes one, so the notes stay
+/// the source of truth, and the next run closes the live thread of that title.
+const DONE: &str = "Done: ";
+
+pub fn done_note(title: &str) -> String {
+    format!("{DONE}{title}")
+}
+
+/// The title a "Done: <title>" capture closes.
+fn closes(text: &str) -> Option<&str> {
+    text.strip_prefix(DONE)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
