@@ -288,6 +288,13 @@ fn a_press_on_the_star_runs_the_summary_inside_the_refresh_interval_once() {
         2,
         "a press runs it now, and a second press while it runs adds nothing"
     );
+
+    panel(home.path(), summon(), &[press(1.2)]);
+    assert_eq!(
+        prompts(&record),
+        3,
+        "with no new note a press still rereads every note, so the star always spins"
+    );
 }
 
 fn element<'a>(tree: &'a Value, key: &str) -> &'a Value {

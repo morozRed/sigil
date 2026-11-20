@@ -71,8 +71,9 @@ impl TodaySummary {
         self.worker.is_some()
     }
 
-    /// Runs the Summary now, whatever `summary.refresh_minutes` says. A run already asking the
-    /// agent is left to finish, and the lock keeps a run from the CLI from being doubled.
+    /// Rebuilds the Summary from every note now, whatever `summary.refresh_minutes` says. A run
+    /// already asking the agent is left to finish, and the lock keeps a run from the CLI from
+    /// being doubled.
     pub fn refresh_now(&self) {
         let Some(worker) = &self.worker else {
             return;
@@ -220,12 +221,11 @@ impl Worker {
                             waker();
                         }
                     };
-                    // A zero throttle never holds a run back, and still never waits for the lock.
-                    let throttle = if forcing.swap(false, Ordering::Relaxed) {
-                        Duration::ZERO
-                    } else {
-                        Duration::from_secs(u64::from(config.summary.refresh_minutes).max(1) * 60)
-                    };
+                    // A press on the star rereads every note from scratch, so a judgment the
+                    // summary got wrong earlier is made again, not kept.
+                    let forced = forcing.swap(false, Ordering::Relaxed);
+                    let throttle =
+                        Duration::from_secs(u64::from(config.summary.refresh_minutes).max(1) * 60);
                     let ask = |prompt| {
                         let (completed, wait) = mpsc::channel();
                         {
@@ -248,15 +248,15 @@ impl Worker {
                         drop(completed);
                         Some(answer)
                     };
-                    let ran = run(
-                        &paths,
-                        &sigil_hooks::overview::clock(),
-                        Run::Advance {
-                            throttle: Some(throttle),
-                        },
-                        ask,
-                        &publish,
-                    );
+                    let now = sigil_hooks::overview::clock();
+                    let ran = if forced {
+                        // The rebuild starts from an empty state, so its batches stay off screen
+                        // and the Summary changes once, when it lands.
+                        run(&paths, &now, Run::Rebuild, ask, |_: &Published| {})
+                    } else {
+                        let throttle = Some(throttle);
+                        run(&paths, &now, Run::Advance { throttle }, ask, &publish)
+                    };
                     if asked.swap(false, Ordering::Relaxed) {
                         wake();
                     }

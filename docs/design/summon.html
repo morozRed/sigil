@@ -224,7 +224,7 @@ body {
 #panel[data-stage="field"] .r-input > *, #panel[data-stage="full"] .r-input > * { transition-delay: calc(140ms * var(--k)); }
 
 /* ---------- the sigil ---------- */
-/* Settled, the star is a button: a click runs the Summary now, ignoring summary.refresh_minutes, and keeps
+/* Settled, the star is a button: a click rebuilds the Summary from every note now, ignoring summary.refresh_minutes, and keeps
    the field focused. It spins a sixth at a time while Sigil works (the summary agent, or a hook the user
    started), so every rest looks like the star at rest. No summary agent: it is not a button. */
 #badge {
@@ -861,7 +861,7 @@ body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); i
   if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
 document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
 $('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
-/* The star refreshes the Summary. A press keeps the field focused, and a run already going is not doubled. */
+/* The star rebuilds the Summary from every note. A press keeps the field focused, and a run already going is not doubled. */
 badge.addEventListener('pointerdown', e => e.preventDefault());
 badge.addEventListener('click', () => {
   if (badge.classList.contains('busy')) return input.focus();
