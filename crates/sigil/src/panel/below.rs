@@ -7,7 +7,7 @@ use crate::summary::Tone;
 
 use super::tabs::settings::Row;
 use super::tabs::{Tab, View, agents_view, hooks, notes, settings_view};
-use super::{Host, glare, summary_view};
+use super::{Host, summary_view};
 use sigil::ui::tokens::{FONT_FEATURES, FOOT_ROW, HAIR, INK, INK_2, INK_3, ORANGE, TABS_ROW};
 
 pub use super::tabs::TabsState;
@@ -78,18 +78,12 @@ impl Foot {
 
 /// `settings` is the Settings tab's rows, which need the config and so are built by the caller,
 /// and `highlight` the row it highlights.
-/// `glare` is the time in seconds a waiting line's glare is at, or `None` to keep it still.
-pub fn view(
-    state: &TabsState,
-    settings: &[Row],
-    highlight: Option<&str>,
-    glare: Option<f32>,
-) -> Option<El> {
+pub fn view(state: &TabsState, settings: &[Row], highlight: Option<&str>) -> Option<El> {
     Some(
         col()
             .key("below")
             .child(tabs_row(state))
-            .child(body(state, settings, highlight, glare))
+            .child(body(state, settings, highlight))
             .child(footer(Foot::of(state))),
     )
 }
@@ -208,13 +202,13 @@ fn view_control(selected: View) -> El {
         .child(button(View::List, "view-list", "List"))
 }
 
-fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>, glare: Option<f32>) -> El {
+fn body(state: &TabsState, settings: &[Row], highlight: Option<&str>) -> El {
     let shown = match (state.effective_view(), state.tab) {
         (_, Tab::Settings) => settings_view::body(state, settings, highlight),
         (View::List, Tab::Today) => notes::body(state),
         (View::List, Tab::Agents) => agents_view::body(state),
         (View::List, Tab::Hooks) => hooks::body(state),
-        (View::Summary, Tab::Today) => summary_view::body(state, glare),
+        (View::Summary, Tab::Today) => summary_view::body(state),
         (View::Summary, tab) => summary_body(state, tab),
     };
     col()
@@ -286,14 +280,6 @@ pub fn section_label(key: &str, words: &str) -> El {
 
 pub fn empty_line(words: &str) -> El {
     text(words)
-        .key("empty")
-        .font(LABEL_TYPE)
-        .color(INK_3.into())
-}
-
-/// An empty line that is still waiting, with the glare across it.
-pub fn glaring_line(words: &str, seconds: f32) -> El {
-    rich(words, glare::spans(words, seconds))
         .key("empty")
         .font(LABEL_TYPE)
         .color(INK_3.into())

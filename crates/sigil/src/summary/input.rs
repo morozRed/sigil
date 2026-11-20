@@ -48,7 +48,8 @@ pub struct Record {
     at: Timestamp,
     /// A capture edited after the state already read it.
     edited: bool,
-    label: &'static str,
+    /// Written by the user, not an agent session.
+    captured: bool,
     text: String,
 }
 
@@ -147,7 +148,11 @@ impl Input {
                 "[n{}] {} {}{note}: {}",
                 at + 1,
                 when.strftime("%a %-d %b %H:%M"),
-                record.label,
+                if record.captured {
+                    "captured"
+                } else {
+                    "agent session"
+                },
                 record.text
             );
         }
@@ -163,6 +168,7 @@ impl Input {
                             at: record.at,
                         },
                         stamp: record.stamp,
+                        captured: record.captured,
                     })
                     .collect(),
                 zone: self.zone.clone(),
@@ -289,7 +295,7 @@ fn record(hit: &Hit, key: NoteKey, known: Option<Timestamp>, until: Timestamp) -
             stamp: at,
             at,
             edited: false,
-            label: "agent session",
+            captured: false,
             text: session(body),
         });
     }
@@ -309,7 +315,7 @@ fn record(hit: &Hit, key: NoteKey, known: Option<Timestamp>, until: Timestamp) -
         stamp,
         at: created,
         edited: edited.is_some() && known.is_some(),
-        label: "captured",
+        captured: true,
         text: cut(&one_line(body), MAX_RECORD),
     })
 }

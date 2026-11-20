@@ -66,6 +66,26 @@ impl TodaySummary {
         self.worker.is_some()
     }
 
+    /// Runs the Summary now, whatever `summary.refresh_minutes` says. A run already asking the
+    /// agent is left to finish, and the lock keeps a run from the CLI from being doubled.
+    pub fn refresh_now(&self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        if self.busy() {
+            return;
+        }
+        worker.forced.store(true, Ordering::Relaxed);
+        self.request();
+    }
+
+    /// The agent is reading new notes.
+    pub fn busy(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.asking.load(Ordering::Relaxed))
+    }
+
     pub fn request(&self) {
         if let Some(worker) = &self.worker
             && let Err(TrySendError::Disconnected(_)) = worker.requests.try_send(self.waker.clone())
@@ -89,11 +109,6 @@ impl TodaySummary {
         }
         self.shown = Shown::Ready(published);
         true
-    }
-
-    /// Still reading the notes for the first time, so the panel says so.
-    pub fn pending(&self) -> bool {
-        self.enabled() && !self.failed && matches!(self.shown, Shown::Pending)
     }
 
     /// Has a section to show, so the Today tab opens on its Summary.
@@ -124,6 +139,10 @@ struct Worker {
     phase: Arc<Mutex<Phase>>,
     /// Whether the agent's last recorded run failed. Written by the worker after each job.
     failed: Arc<AtomicBool>,
+    /// A job is asking the agent. Set at its first prompt and cleared when it ends.
+    asking: Arc<AtomicBool>,
+    /// The next job skips the refresh throttle.
+    forced: Arc<AtomicBool>,
     #[cfg(test)]
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -148,6 +167,9 @@ impl Worker {
         let running = phase.clone();
         let failed = Arc::new(AtomicBool::new(false));
         let failing = failed.clone();
+        let asking = Arc::new(AtomicBool::new(false));
+        let forced = Arc::new(AtomicBool::new(false));
+        let (asked, forcing) = (asking.clone(), forced.clone());
         let thread = std::thread::Builder::new()
             .name("sigil-today-summary".into())
             .spawn(move || {
@@ -165,8 +187,17 @@ impl Worker {
                             waker();
                         }
                     };
-                    let throttle =
-                        Duration::from_secs(u64::from(config.summary.refresh_minutes).max(1) * 60);
+                    let wake = || {
+                        if let Some(waker) = &waker {
+                            waker();
+                        }
+                    };
+                    // A zero throttle never holds a run back, and still never waits for the lock.
+                    let throttle = if forcing.swap(false, Ordering::Relaxed) {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(u64::from(config.summary.refresh_minutes).max(1) * 60)
+                    };
                     let ask = |prompt| {
                         let (completed, wait) = mpsc::channel();
                         {
@@ -175,6 +206,9 @@ impl Worker {
                                 return None;
                             }
                             *phase = Phase::Agent(wait);
+                        }
+                        if !asked.swap(true, Ordering::Relaxed) {
+                            wake();
                         }
                         let answer = super::ask_agent(&paths, &config, &agent, prompt, async {
                             let _ = (&mut cancelled).await;
@@ -195,6 +229,9 @@ impl Worker {
                         ask,
                         &publish,
                     );
+                    if asked.swap(false, Ordering::Relaxed) {
+                        wake();
+                    }
                     // The status reads the agent's record and may probe the login PATH, so it is
                     // asked here and never on the UI thread.
                     let now_failed = match ran {
@@ -228,6 +265,8 @@ impl Worker {
             stop: Some(stop),
             phase,
             failed,
+            asking,
+            forced,
             #[cfg(test)]
             thread: Some(thread),
         })

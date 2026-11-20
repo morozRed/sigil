@@ -13,7 +13,6 @@ use super::state::{State, Status, Thread, ThreadId};
 const QUIET_AFTER_DAYS: i64 = 7;
 /// Done recently is today and the days before it, up to this many.
 const DONE_DAYS: i64 = 2;
-const MAX_OPEN: usize = 6;
 const MAX_DONE: usize = 5;
 const MAX_QUIET: usize = 3;
 
@@ -68,7 +67,7 @@ pub struct Row {
     pub mark: Mark,
     pub title: String,
     pub detail: Option<String>,
-    /// Drawn faint: a finished plan item, or the count of rows left out.
+    /// Drawn faint: a finished plan item.
     pub dim: bool,
 }
 
@@ -168,6 +167,8 @@ impl Sections {
             .flat_map(|plan| plan.items.iter().filter_map(|id| state.thread(*id)))
             .filter(|t| !matches!(t.status, Status::Dropped { .. }))
             .collect();
+        // A single item has no order to give, so only a plan of two or more is numbered.
+        let numbered = planned.len() > 1;
         let plan_rows = planned
             .iter()
             .enumerate()
@@ -176,7 +177,8 @@ impl Sections {
                     dim: true,
                     ..Row::of(Mark::Check, t.title.as_str(), None)
                 },
-                _ => Row::of(Mark::Number(at + 1), t.title.as_str(), None),
+                _ if numbered => Row::of(Mark::Number(at + 1), t.title.as_str(), None),
+                _ => Row::of(Mark::None, t.title.as_str(), None),
             })
             .collect();
         let plan_label = match plan {
@@ -211,17 +213,9 @@ impl Sections {
                 Reverse((t.cites.last(), t.id)),
             )
         });
-        let mut open_rows: Vec<Row> = open.iter().take(MAX_OPEN).map(|t| thread_row(t)).collect();
-        if open.len() > MAX_OPEN {
-            open_rows.push(Row {
-                dim: true,
-                ..Row::of(
-                    Mark::None,
-                    format!("and {} more", open.len() - MAX_OPEN),
-                    None,
-                )
-            });
-        }
+        // Every open thread shows: the panel scrolls, and a thread left out is one the user
+        // cannot see is still open.
+        let open_rows = open.iter().map(|t| thread_row(t)).collect();
         push(Section::Open, Section::Open.label().into(), open_rows);
 
         let done_from = days_before(DONE_DAYS);

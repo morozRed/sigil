@@ -355,6 +355,15 @@ impl Pose {
         }
     }
 
+    /// The settled star turned a further `turn` whole turns, as the star does while Sigil works.
+    /// The opening's own turn is left alone.
+    pub fn spun(mut self, turn: f32) -> Pose {
+        if self.extended && turn != 0.0 {
+            self.star.turn += turn;
+        }
+        self
+    }
+
     /// `elapsed` into the close. While the rows fold the plate keeps its settled layout, and the
     /// caller drops the rows. Then the opening runs backwards to its first frame.
     fn closing(elapsed: f32) -> Pose {
@@ -372,7 +381,10 @@ impl Pose {
     ///
     /// The tree is the same shape in every pose, so the field keeps its focus through the snap
     /// and no element mounts or leaves when the plate lands.
-    pub fn apply(self, plate: El) -> El {
+    ///
+    /// `button` makes the settled star a control. Until the panel settles, and without one, the
+    /// star lets presses through to whatever is under it.
+    pub fn apply(self, plate: El, button: Option<fn(El) -> El>) -> El {
         let owned = |e: El| e.transition(Transition::none()).motion(Spring::NONE);
         let s = self.shell;
         let left = (WIDTH - s.width) / 2.0;
@@ -415,17 +427,19 @@ impl Pose {
                 .child(plate)
         };
 
-        let star = owned(
-            el().key("star")
-                .absolute(self.star.left, MARK_TOP)
-                .size(badge::SIZE, badge::SIZE)
-                .opacity(self.star.opacity)
-                .opacity_motion(Anim::INSTANT)
-                .scale(self.star.scale)
-                .scale_motion(Anim::INSTANT)
-                .inert(),
-        )
-        .child(badge::star(self.star.drawn, self.star.turn));
+        let star = el()
+            .key("star")
+            .absolute(self.star.left, MARK_TOP)
+            .size(badge::SIZE, badge::SIZE)
+            .opacity(self.star.opacity)
+            .opacity_motion(Anim::INSTANT)
+            .scale(self.star.scale)
+            .scale_motion(Anim::INSTANT);
+        let star = match button {
+            Some(button) if self.extended => button(star),
+            _ => star.inert(),
+        };
+        let star = owned(star).child(badge::star(self.star.drawn, self.star.turn));
 
         // The window is as tall as the root's in-flow children, and the shell is out of flow
         // until it lands, so a strut keeps the window at the settled field row meanwhile.

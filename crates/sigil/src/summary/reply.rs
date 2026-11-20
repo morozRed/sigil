@@ -26,6 +26,7 @@ Reply with one JSON object and nothing else:
 - Each thread item cites at least one nK from the new notes. An item without a cite is ignored.
 - A new thread ("+k") needs "title" and "status". An existing thread ("tN") takes only the keys that change.
 - A key you leave out keeps its value. null clears "next", "due", "now" or "plan".
+- "now" names a thread that this reply updates or opens with a cite of a captured note. A "now" backed only by agent sessions is ignored.
 - "plan" replaces the whole plan. Leave it out to keep the plan as it is. A plan with no items keeps it too.
 - When the new notes change nothing, reply {"threads": []}."#;
 
@@ -47,6 +48,8 @@ pub struct NewNote {
     /// When it became new: a capture's `created` or later `edited`, a session's mtime. A status
     /// change it carries happened then.
     pub stamp: Timestamp,
+    /// A note the user wrote, not an agent session. Only these can say what the user is on.
+    pub captured: bool,
 }
 
 /// A reply checked against what its prompt showed: every id resolved, every cite a note of this
@@ -147,7 +150,8 @@ impl Delta {
     /// still parses. A bad item is dropped, not the reply: one citing a note outside this batch
     /// or none, naming a thread the prompt did not show, repeating a `+k`, opening a thread
     /// without a title or status, or carrying a string that cannot show. A `now` or plan item
-    /// naming a dropped or unknown thread loses just that name. A plan whose day does not parse
+    /// naming a dropped or unknown thread loses just that name, and so does a `now` whose thread
+    /// cites none of the batch's captures in this reply. A plan whose day does not parse
     /// or that names no thread it may is kept as it was. Fails when there is no JSON object, or
     /// when the reply said something and none of it was usable, so the batch is asked again
     /// rather than counted as read.
@@ -177,11 +181,29 @@ impl Delta {
             Handle::New(key) => opened.contains(key),
         };
         let named = |value: &Value| value.as_str().and_then(handle).filter(known);
+        let captured: Vec<Handle> = delta
+            .ops
+            .iter()
+            .filter(|op| {
+                seen.notes
+                    .iter()
+                    .any(|note| note.captured && op.cites().contains(&note.cite.key))
+            })
+            .map(Op::handle)
+            .collect();
+        // An agent session moves threads along but never says what the user is on, so a
+        // `now` the reply does not back with one of the user's own notes keeps the old one.
+        // It is not counted against the reply, or a batch of sessions would be asked forever.
+        let mut unbacked = None;
         delta.focus = match object.get("now") {
             None => Change::Keep,
             Some(Value::Null) => Change::Clear,
             Some(value) => match named(value) {
-                Some(handle) => Change::Set(handle),
+                Some(handle) if captured.contains(&handle) => Change::Set(handle),
+                Some(_) => {
+                    unbacked = Some(format!("now: {value} cites no capture in this reply"));
+                    Change::Keep
+                }
                 None => {
                     delta
                         .dropped
@@ -222,7 +244,23 @@ impl Delta {
                 delta.dropped.join("; ")
             ));
         }
+        delta.dropped.extend(unbacked);
         Ok(delta)
+    }
+}
+
+impl Op {
+    fn handle(&self) -> Handle {
+        match self {
+            Op::Open { key, .. } => Handle::New(*key),
+            Op::Update { id, .. } => Handle::Existing(*id),
+        }
+    }
+
+    fn cites(&self) -> &Cites {
+        match self {
+            Op::Open { cites, .. } | Op::Update { cites, .. } => cites,
+        }
     }
 }
 

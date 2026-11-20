@@ -4,8 +4,8 @@
 use rune::{El, ScrollSpec, Span, TextStyle, col, rich, row, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_2, INK_3, ORANGE};
 
-use super::below::{empty_line, glaring_line, label};
-use super::tabs::TabsState;
+use super::below::{empty_line, label};
+use super::tabs::{TabsState, notes};
 use crate::summary::view::{Block, Mark, Published, Row};
 
 /// The design's `grid-template-columns: 104px 1fr` with a 12 pt gap.
@@ -15,13 +15,19 @@ const SECTION_GAP: f32 = 12.0;
 const ROW_GAP: f32 = 4.0;
 /// The plan's numbers and ticks sit in this column, so the titles line up.
 const MARK_WIDTH: f32 = 20.0;
-/// As tall as the Today list, so the panel stops growing and the rest scrolls.
-const MAX_HEIGHT: f32 = 272.0;
+/// As tall as the Notes list, so the panel stops growing and the rest scrolls.
+const MAX_HEIGHT: f32 = notes::MAX_ROWS as f32 * notes::ROW_HEIGHT;
+/// Rows scrolled under the viewport's edge fade out over this much, so a cut row reads as more
+/// to scroll to rather than as covered by the footer.
+const EDGE_FADE: f32 = 32.0;
 const SECTION_TYPE: TextStyle = TextStyle::new(13.5, 400.0).lh(22.0).features(FONT_FEATURES);
 const ROW_TYPE: TextStyle = TextStyle::new(15.0, 400.0).lh(22.0).features(FONT_FEATURES);
+/// The design's `.n`: tabular figures, so the plan's numbers sit in one column.
+const MARK_TYPE: TextStyle = TextStyle::new(15.0, 400.0)
+    .lh(22.0)
+    .features("'cv11' 1, 'ss01' 1, 'tnum' 1");
 
-/// `glare` is the time in seconds the waiting line's glare is at, or `None` to keep it still.
-pub fn body(state: &TabsState, glare: Option<f32>) -> El {
+pub fn body(state: &TabsState) -> El {
     let summary = &state.today_summary;
     let published = summary.published();
     let title = match published.and_then(|published| published.as_of.as_deref()) {
@@ -34,12 +40,10 @@ pub fn body(state: &TabsState, glare: Option<f32>) -> El {
         Some(published) if !published.sections.is_empty() => return shown.child(grid(published)),
         _ if summary.failed() => "The summary agent failed · Settings shows why",
         Some(_) => "Nothing open",
-        None => "Reading your notes…",
+        // The first state is still building. The star turning says Sigil is at it.
+        None => "Nothing yet",
     };
-    shown.child(match glare.filter(|_| state.summing_up()) {
-        Some(seconds) => glaring_line(words, seconds),
-        None => empty_line(words),
-    })
+    shown.child(empty_line(words))
 }
 
 fn grid(published: &Published) -> El {
@@ -49,6 +53,7 @@ fn grid(published: &Published) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_edge_fade(EDGE_FADE)
         .gap(SECTION_GAP)
         .children(published.sections.iter().map(block))
 }
@@ -76,8 +81,8 @@ fn block(block: &Block) -> El {
         )
 }
 
-/// One row on one line: the title bright, then its detail. A finished plan item is faint
-/// throughout, and a waiting agent's words are orange.
+/// One row: the title bright, then its detail, wrapping under the title so all of it reads. A
+/// finished plan item is faint throughout, and a waiting agent's words are orange.
 fn line(key: &str, at: usize, item: &Row) -> El {
     let (title_ink, tail_ink) = match (item.dim, item.mark) {
         (true, _) => (INK_3, INK_3),
@@ -94,7 +99,7 @@ fn line(key: &str, at: usize, item: &Row) -> El {
         .key(format!("summary-{key}-{at}"))
         .font(ROW_TYPE)
         .color(INK_2.into())
-        .max_lines(1)
+        .wrap()
         .grow(1.0)
         .shrink();
     let mark = match item.mark {
@@ -104,6 +109,6 @@ fn line(key: &str, at: usize, item: &Row) -> El {
     };
     row()
         .items_start()
-        .child(text(mark).font(ROW_TYPE).color(INK_3.into()).w(MARK_WIDTH))
+        .child(text(mark).font(MARK_TYPE).color(INK_3.into()).w(MARK_WIDTH))
         .child(words)
 }

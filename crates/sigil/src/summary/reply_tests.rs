@@ -111,6 +111,7 @@ fn a_close_dates_from_when_the_note_changed_not_when_it_was_made() {
     let notes = [NewNote {
         cite: made.clone(),
         stamp: "2026-11-12T16:00:00Z".parse().unwrap(),
+        captured: true,
     }];
     let reply = r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#;
     let mut shown = seen(&[1], &[]);
@@ -212,4 +213,61 @@ fn next_and_due_tell_null_from_a_missing_key() {
     let export = state.thread(t(2)).unwrap();
     assert_eq!(export.next.as_ref().unwrap().as_str(), "send the draft");
     assert_eq!(state.updated, Some(notes[0].at));
+}
+
+/// A batch of one capture (`n1`) and one agent session (`n2`).
+fn capture_and_session() -> Seen {
+    let mut shown = seen(&[1, 2], &[]);
+    shown.notes = vec![
+        NewNote {
+            cite: note("on-it", "2026-11-12T08:00:00Z"),
+            stamp: "2026-11-12T08:00:00Z".parse().unwrap(),
+            captured: true,
+        },
+        NewNote {
+            cite: note("session", "2026-11-12T09:00:00Z"),
+            stamp: "2026-11-12T09:00:00Z".parse().unwrap(),
+            captured: false,
+        },
+    ];
+    shown
+}
+
+#[test]
+fn now_needs_a_capture_the_reply_cites_on_that_thread() {
+    let shown = capture_and_session();
+    let backed = r#"{"threads": [{"id": "t1", "status": "doing", "cite": ["n1"]}], "now": "t1"}"#;
+    let delta = Delta::parse(backed, &shown).unwrap();
+    assert_eq!(delta.focus, Change::Set(Handle::Existing(t(1))));
+    assert!(delta.dropped.is_empty(), "{:?}", delta.dropped);
+
+    let opened = r#"{"threads": [{"id": "+1", "title": "Pair on the cache", "status": "doing", "cite": ["n2", "n1"]}], "now": "+1"}"#;
+    let delta = Delta::parse(opened, &shown).unwrap();
+    assert_eq!(delta.focus, Change::Set(Handle::New(1)));
+}
+
+#[test]
+fn an_agent_session_alone_cannot_set_now_but_still_moves_its_thread() {
+    let shown = capture_and_session();
+    let session = r#"{"threads": [
+        {"id": "t1", "status": "doing", "cite": ["n2"]},
+        {"id": "t2", "next": "send the draft", "cite": ["n1"]}
+    ], "now": "t1"}"#;
+    let delta = Delta::parse(session, &shown).unwrap();
+    assert_eq!(delta.focus, Change::Keep, "the old focus stays");
+    assert_eq!(delta.ops.len(), 2, "the session still updates its thread");
+    assert!(
+        delta.dropped[0].contains("cites no capture"),
+        "{:?}",
+        delta.dropped
+    );
+
+    let uncited = r#"{"threads": [], "now": "t2"}"#;
+    let delta = Delta::parse(uncited, &shown).unwrap();
+    assert_eq!(
+        delta.focus,
+        Change::Keep,
+        "a thread the reply does not touch has no capture behind it"
+    );
+    assert_eq!(delta.read.len(), 2, "the batch still counts as read");
 }

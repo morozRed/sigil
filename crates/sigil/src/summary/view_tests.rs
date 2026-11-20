@@ -177,7 +177,7 @@ fn now_shows_on_its_day_while_its_thread_is_open_and_leaves_open() {
 }
 
 #[test]
-fn open_is_capped_and_says_how_many_more() {
+fn every_open_thread_shows_since_the_panel_scrolls() {
     let mut state = State::default();
     for n in 0..8 {
         open(
@@ -187,9 +187,30 @@ fn open_is_capped_and_says_how_many_more() {
         );
     }
     let open = titles(&Sections::derive(&state, &zoned(NOW), &[]), Section::Open);
-    assert_eq!(open.len(), 7);
+    assert_eq!(open.len(), 8);
     assert_eq!(open[0], "Thread 7");
-    assert_eq!(open[6], "and 2 more");
+    assert_eq!(open[7], "Thread 0");
+}
+
+#[test]
+fn a_plan_of_one_item_has_no_number() {
+    let mut state = State::default();
+    reduce(
+        &mut state,
+        r#"{"threads": [
+            {"id": "+1", "title": "Benchmark the plugin", "status": "open", "cite": ["n1"]},
+            {"id": "+2", "title": "Skip the offsite deck", "status": "dropped", "cite": ["n1"]}
+        ], "plan": {"day": "2026-11-20", "items": ["+1", "+2"]}}"#,
+        &["2026-11-20T09:00:00Z"],
+    );
+    let sections = Sections::derive(&state, &zoned(NOW), &[]);
+    let plan = sections
+        .iter()
+        .find(|b| b.section == Section::Plan)
+        .unwrap();
+    let marks: Vec<Mark> = plan.rows.iter().map(|row| row.mark).collect();
+    assert_eq!(marks, [Mark::None], "a dropped item does not count");
+    assert_eq!(sections.to_text(), "Plan\n  Benchmark the plugin\n");
 }
 
 #[test]

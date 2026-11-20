@@ -30,6 +30,7 @@ pub(super) fn host(home: &std::path::Path) -> Host {
         frame_now: origin,
         arrival: Default::default(),
         modifiers: None,
+        spin: Default::default(),
     }
 }
 

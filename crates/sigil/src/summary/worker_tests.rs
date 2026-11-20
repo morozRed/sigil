@@ -29,16 +29,25 @@ fn an_empty_notes_folder_publishes_ready_so_the_panel_stops_waiting() {
     let home = home();
     let mut summary = TodaySummary::default();
     summary.attach(home.paths.clone(), config());
-    assert!(summary.pending(), "nothing read yet");
+    assert!(summary.published().is_none(), "nothing read yet");
     summary.request();
     landed(&mut summary);
-    assert!(!summary.pending());
+    assert!(summary.published().is_some());
     assert!(
         !summary.ready(),
         "nothing open, so the tab opens on its list"
     );
     assert!(summary.published().unwrap().sections.is_empty());
     assert!(!summary.failed());
+}
+
+#[test]
+fn refresh_now_without_a_summary_agent_does_nothing() {
+    let home = home();
+    let mut summary = TodaySummary::default();
+    summary.attach(home.paths.clone(), Config::default());
+    summary.refresh_now();
+    assert!(!summary.busy() && !summary.enabled());
 }
 
 #[test]
@@ -90,7 +99,6 @@ fn a_swapped_config_keeps_the_worker_and_naming_no_agent_stops_it() {
     assert!(!summary.enabled(), "nothing to spawn before attach");
     summary.attach(home.paths.clone(), Config::default());
     assert!(!summary.enabled(), "no agent named");
-    assert!(!summary.pending(), "no agent, nothing to wait for");
 
     summary.set_config(config());
     assert!(summary.enabled(), "naming an agent starts it");
