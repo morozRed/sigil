@@ -1,7 +1,12 @@
 //! What the Summary shows: the state's threads sorted into sections at a given time. Every rule
 //! about age lives here, so a summon with no new notes still ages the view without the agent.
+//!
+//! Now, Plan, Open, Done recently and Gone quiet hold the threads the user wrote about. A thread
+//! only agent sessions cite is the agents' account of their work, which may be stale or wrong,
+//! so it shows apart under From agents, while it is recent, and never as what the user is on.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use jiff::civil::Date;
@@ -22,6 +27,7 @@ pub enum Section {
     Plan,
     Waiting,
     Open,
+    Agents,
     Done,
     Quiet,
 }
@@ -33,6 +39,7 @@ impl Section {
             Section::Plan => "Plan",
             Section::Waiting => "Waiting",
             Section::Open => "Open",
+            Section::Agents => "From agents",
             Section::Done => "Done recently",
             Section::Quiet => "Gone quiet",
         }
@@ -44,6 +51,7 @@ impl Section {
             Section::Plan => "plan",
             Section::Waiting => "waiting",
             Section::Open => "open",
+            Section::Agents => "agents",
             Section::Done => "done",
             Section::Quiet => "quiet",
         }
@@ -69,6 +77,8 @@ pub struct Row {
     pub detail: Option<String>,
     /// Drawn faint: a finished plan item.
     pub dim: bool,
+    /// The live thread the row stands for, which the user can pick and close.
+    pub thread: Option<ThreadId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +96,8 @@ pub struct Published {
     pub sections: Sections,
     /// When a run last brought the state up to date: "16:05", or "Tue 16:05" on an earlier day.
     pub as_of: Option<String>,
+    /// The same moment, so the panel knows a run that started after a close it showed.
+    pub updated: Option<Timestamp>,
 }
 
 impl Published {
@@ -103,6 +115,7 @@ impl Published {
         Published {
             sections: Sections::derive(state, now, waiting),
             as_of,
+            updated: state.updated,
         }
     }
 }
@@ -114,6 +127,15 @@ impl Row {
             title: title.into(),
             detail,
             dim: false,
+            thread: None,
+        }
+    }
+
+    /// A live thread's row, which the user can pick.
+    fn thread(thread: &Thread, mark: Mark, detail: Option<String>) -> Row {
+        Row {
+            thread: Some(thread.id),
+            ..Row::of(mark, thread.title.as_str(), detail)
         }
     }
 
@@ -154,7 +176,7 @@ impl Sections {
             .as_ref()
             .filter(|focus| focus.on == today)
             .and_then(|focus| live(focus.thread));
-        let now_rows = focus.map(|t| Row::of(Mark::None, t.title.as_str(), None));
+        let now_rows = focus.map(|t| Row::thread(t, Mark::None, None));
         push(
             Section::Now,
             Section::Now.label().into(),
@@ -177,8 +199,8 @@ impl Sections {
                     dim: true,
                     ..Row::of(Mark::Check, t.title.as_str(), None)
                 },
-                _ if numbered => Row::of(Mark::Number(at + 1), t.title.as_str(), None),
-                _ => Row::of(Mark::None, t.title.as_str(), None),
+                _ if numbered => Row::thread(t, Mark::Number(at + 1), None),
+                _ => Row::thread(t, Mark::None, None),
             })
             .collect();
         let plan_label = match plan {
@@ -200,12 +222,14 @@ impl Sections {
         let elsewhere = |t: &&Thread| {
             focus.is_some_and(|f| f.id == t.id) || planned.iter().any(|p| p.id == t.id)
         };
-        let mut open: Vec<&Thread> = state
+        let recent: Vec<&Thread> = state
             .threads()
             .iter()
             .filter(|t| t.status.live() && day(t.cites.last()) >= quiet_from)
             .filter(|t| !elsewhere(t))
             .collect();
+        let (mut open, mut agents): (Vec<&Thread>, Vec<&Thread>) =
+            recent.into_iter().partition(|t| t.cites.has_capture());
         open.sort_by_key(|t| {
             (
                 t.status != Status::Doing,
@@ -218,12 +242,20 @@ impl Sections {
         let open_rows = open.iter().map(|t| thread_row(t)).collect();
         push(Section::Open, Section::Open.label().into(), open_rows);
 
+        agents.sort_by_key(|t| Reverse((t.cites.last(), t.id)));
+        let agent_rows = agents
+            .iter()
+            .map(|t| Row::thread(t, Mark::None, None))
+            .collect();
+        push(Section::Agents, Section::Agents.label().into(), agent_rows);
+
         let done_from = days_before(DONE_DAYS);
         let mut done: Vec<(Date, &Thread)> = state
             .threads()
             .iter()
+            .filter(|t| t.cites.has_capture())
             .filter_map(|t| match t.status {
-                Status::Done { on } if on >= done_from && on <= today => Some((on, t)),
+                Status::Done { on, .. } if on >= done_from && on <= today => Some((on, t)),
                 _ => None,
             })
             .filter(|(_, t)| !elsewhere(t))
@@ -247,7 +279,7 @@ impl Sections {
             .threads()
             .iter()
             .filter(|t| t.status.live() && day(t.cites.last()) < quiet_from)
-            .filter(|t| !elsewhere(t))
+            .filter(|t| t.cites.has_capture() && !elsewhere(t))
             .collect();
         quiet.sort_by_key(|t| Reverse((t.cites.last(), t.id)));
         let quiet_rows = quiet
@@ -255,7 +287,7 @@ impl Sections {
             .take(MAX_QUIET)
             .map(|t| {
                 let days = today.since(day(t.cites.last())).map_or(0, |s| s.get_days());
-                Row::of(Mark::None, t.title.as_str(), Some(format!("{days} days")))
+                Row::thread(t, Mark::None, Some(format!("{days} days")))
             })
             .collect();
         push(Section::Quiet, Section::Quiet.label().into(), quiet_rows);
@@ -264,6 +296,15 @@ impl Sections {
 
     pub fn iter(&self) -> impl Iterator<Item = &Block> {
         self.0.iter()
+    }
+
+    /// Each live thread's row where it first shows, in display order: the rows ↑ and ↓ pick.
+    /// Now's thread is often in the plan too, and the pick steps over it once.
+    pub fn threads(&self) -> impl Iterator<Item = &Row> {
+        let mut seen = BTreeSet::new();
+        self.iter()
+            .flat_map(|block| &block.rows)
+            .filter(move |row| row.thread.is_some_and(|id| seen.insert(id)))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -300,7 +341,7 @@ fn thread_row(thread: &Thread) -> Row {
         (None, Some(due)) => Some(format!("due {}", due.as_str())),
         (None, None) => None,
     };
-    Row::of(Mark::None, thread.title.as_str(), detail)
+    Row::thread(thread, Mark::None, detail)
 }
 
 #[cfg(test)]

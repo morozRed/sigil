@@ -58,6 +58,8 @@ enum Foot {
     Hooks,
     /// An action row on the Hooks list, which Enter starts.
     Acts,
+    /// A thread picked in the Notes tab's Summary, which ⌘D closes.
+    Thread,
 }
 
 impl Foot {
@@ -70,6 +72,7 @@ impl Foot {
                 _ => Foot::Acts,
             },
             Tab::Today if state.effective_view() == View::List => Foot::Notes,
+            Tab::Today if state.picked_line().is_some() => Foot::Thread,
             _ if state.effective_view() == View::List => Foot::Opens,
             _ => Foot::Plain,
         }
@@ -325,6 +328,7 @@ fn footer(foot: Foot) -> El {
             keys.push(key("← →", "day").px(4.0));
         }
         Foot::Acts => keys.push(act("↵", "start", bare(Key::Enter))),
+        Foot::Thread => keys.push(act("⌘D", "done", cmd(Key::Command('d')))),
         Foot::Hooks => {
             keys.push(act("␣", "on/off", bare(Key::Text(" ".into()))));
             keys.push(act("⌘R", "run", cmd(Key::Command('r'))));

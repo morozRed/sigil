@@ -56,7 +56,7 @@ fn shutdown_does_not_wait_for_a_blocked_index_update() {
     let paths = home.paths.clone();
     let dir = paths.state.join("summary");
     std::fs::create_dir_all(&dir).unwrap();
-    let reduced = r#"{"format": 2, "updated": "2026-11-12T09:00:00Z", "reduced": [], "attempted": null,
+    let reduced = r#"{"format": 3, "updated": "2026-11-12T09:00:00Z", "reduced": [], "attempted": null,
         "next_thread": 1, "focus": null, "plan": null, "threads": []}"#;
     std::fs::write(dir.join("state.json"), reduced).unwrap();
     drop(Index::open(&paths).unwrap());
@@ -122,4 +122,38 @@ fn a_swapped_config_keeps_the_worker_and_naming_no_agent_stops_it() {
     summary.set_config(Config::default());
     assert!(!summary.enabled());
     assert!(summary.published().is_none());
+}
+
+#[test]
+fn a_closed_thread_shows_done_until_a_run_that_started_after_it_lands() {
+    let home = home();
+    let dir = home.paths.state.join("summary");
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = |updated: &str| {
+        let state = format!(
+            r#"{{"format": 3, "updated": "{updated}", "reduced": [], "attempted": null,
+            "next_thread": 2, "focus": null, "plan": null, "threads": [{{"id": 1,
+            "title": "Parser docs", "status": "open", "next": null, "due": null,
+            "cites": [{{"key": {{"path": "a.md"}}, "at": "{updated}", "author": "user"}}]}}]}}"#
+        );
+        std::fs::write(dir.join("state.json"), state).unwrap();
+    };
+    saved("2026-11-20T09:00:00Z");
+    let mut summary = TodaySummary::default();
+    summary.attach(home.paths.clone(), config());
+    summary.request();
+    landed(&mut summary);
+    let parser = ThreadId::parse("t1").unwrap();
+    summary.close(parser, "2026-11-20T10:00:00Z".parse().unwrap());
+    assert!(summary.closed(parser));
+
+    saved("2026-11-20T09:30:00Z");
+    summary.request();
+    landed(&mut summary);
+    assert!(summary.closed(parser), "that run started before the close");
+
+    saved("2026-11-20T10:30:00Z");
+    summary.request();
+    landed(&mut summary);
+    assert!(!summary.closed(parser), "a later run speaks for itself");
 }

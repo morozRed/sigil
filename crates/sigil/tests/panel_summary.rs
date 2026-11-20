@@ -126,7 +126,7 @@ fn rect(tree: &Value, key: &str) -> [f64; 4] {
 /// has to wrap and scroll. Every thread is invented. The notes folder is empty, so a summon
 /// shows the state without asking the agent.
 fn seed_long_state(home: &Path) {
-    let cite = |name: &str, at: &str| json!([{"key": {"path": format!("{name}.md")}, "at": at}]);
+    let cite = |name: &str, at: &str| json!([{"key": {"path": format!("{name}.md")}, "at": at, "author": "user"}]);
     let mut threads: Vec<Value> = (1..=8)
         .map(|n| {
             json!({
@@ -145,11 +145,11 @@ fn seed_long_state(home: &Path) {
     }));
     threads.push(json!({
         "id": 10, "title": "Sent the contract redlines back to legal",
-        "status": {"done": {"on": "2026-11-13"}}, "next": null, "due": null,
+        "status": {"done": {"on": "2026-11-13", "by": "user"}}, "next": null, "due": null,
         "cites": cite("done", "2026-11-13T07:00:00Z"),
     }));
     let state = json!({
-        "format": 2, "updated": "2026-11-13T08:30:00Z", "reduced": [],
+        "format": 3, "updated": "2026-11-13T08:30:00Z", "reduced": [],
         "attempted": "2026-11-13T08:30:00Z", "next_thread": 11, "focus": null,
         "plan": {"day": "2026-11-13", "items": [9]}, "threads": threads,
     });
@@ -311,4 +311,86 @@ fn an_empty_notes_folder_says_nothing_is_open_instead_of_waiting() {
     let pick_summary = json!({"t": 1.0, "type": "tap", "key": "view-summary"});
     let tree = panel(home.path(), summon(), &[pick_summary]);
     assert_eq!(text(&tree, "empty").as_deref(), Some("Nothing open"));
+}
+
+/// A home whose summary agent is the fake one, answering every batch with `reply`.
+fn with_fake_agent(home: &Path, reply: &str) {
+    let paths = Paths::new(home.into(), &Config::default());
+    paths.ensure().unwrap();
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--reply\", {}]\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+        serde_json::to_string(reply).unwrap()
+    );
+    fs::write(paths.config_file(), yaml).unwrap();
+}
+
+/// Every note body under the notes folder.
+fn bodies(home: &Path) -> Vec<String> {
+    fn walk(dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                let text = fs::read_to_string(&path).unwrap();
+                out.push(text.rsplit("---\n").next().unwrap().trim().to_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&home.join("notes"), &mut out);
+    out
+}
+
+/// The tree at `mark` of a lane in `scripts/lanes`.
+fn run_lane(home: &Path, lane: &str, mark: &str) -> Value {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("scripts/lanes/{lane}.json"));
+    let tree = home.join(format!("{lane}-{mark}.json"));
+    let output = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .env("SIGIL_LOGIN_PATH", "off")
+        .env("SIGIL_HOME", home)
+        .env("SIGIL_NOW", NOW)
+        .env("TZ", "UTC")
+        .env("SIGIL_REDUCE_MOTION", "1")
+        .env_remove("SIGIL_PERF")
+        .args(["panel", "--script"])
+        .arg(script)
+        .args(["--realtime", "--tree"])
+        .arg(&tree)
+        .args(["--at", &format!("mark:{mark}")])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&fs::read(tree).unwrap()).unwrap()
+}
+
+#[test]
+fn a_picked_thread_closes_with_cmd_d_into_a_done_capture() {
+    let home = tempfile::tempdir().unwrap();
+    with_fake_agent(
+        home.path(),
+        r#"{"threads": [{"id": "+1", "title": "Parser docs", "status": "open", "cite": ["n1"]}]}"#,
+    );
+    let mut note = Note::new("Parser docs need a section on errors.", Source::Cli);
+    note.created = NOW.parse().unwrap();
+    let paths = Paths::new(home.path().into(), &Config::default());
+    Store::new(paths).commit(&note).unwrap();
+    let closed = run_lane(home.path(), "summary_close", "closed");
+    assert_eq!(
+        text(&closed, "summary-open-0").as_deref(),
+        Some("Parser docs · done"),
+        "done at once"
+    );
+    assert_eq!(element(&closed, "field")["focused"], true);
+    element(&closed, "key-done");
+    assert!(
+        bodies(home.path()).contains(&"Done: Parser docs".to_owned()),
+        "{:?}",
+        bodies(home.path())
+    );
 }

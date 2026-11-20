@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, Mods};
 use sigil_index::Toward;
 
+use crate::summary::ThreadId;
 use crate::summary::worker::TodaySummary;
 pub use agents::Agents;
 pub use hooks::HookList;
@@ -97,6 +98,13 @@ pub enum Keyed {
     RefreshSummary,
     RefreshTracking,
     Picked(String),
+    /// A thread line of the Summary was picked, by its element key.
+    PickedLine(String),
+    /// The user closed the picked thread of the Summary.
+    Close {
+        thread: ThreadId,
+        title: String,
+    },
     Open(PathBuf),
     /// Edit the picked note, or with `None` the note saved last.
     Edit(Option<PathBuf>),
@@ -112,6 +120,9 @@ pub struct TabsState {
     pub mods_held: bool,
     /// The picked note, by path, so a refresh that shifts the rows keeps the highlight on it.
     pub picked: Option<PathBuf>,
+    /// The picked thread of the Notes tab's Summary, by id, so a run that moves it keeps the
+    /// highlight on it.
+    pub picked_thread: Option<ThreadId>,
     /// When ⌘ went down alone, until the numbers show or ⌘ is let go.
     hold: Option<Instant>,
     pub notes: Notes,
@@ -129,6 +140,7 @@ impl TabsState {
         self.summary_on_summon = true;
         self.notes.back_to_today();
         self.picked = None;
+        self.picked_thread = None;
         self.hooks.reset_view();
         self.hold = None;
         self.mods_held = false;
@@ -138,6 +150,7 @@ impl TabsState {
         let changed = self.tab != tab;
         if changed {
             self.picked = None;
+            self.picked_thread = None;
             self.hooks.reset_view();
         }
         self.tab = tab;
@@ -201,6 +214,7 @@ impl TabsState {
         if self.view != Some(view) {
             self.view = Some(view);
             self.picked = None;
+            self.picked_thread = None;
             self.hooks.reset_view();
         }
     }
@@ -249,10 +263,14 @@ impl TabsState {
             ctrl,
             ..
         } = event.mods;
-        let list_keys =
-            field_empty && !(shift || cmd || alt || ctrl) && self.effective_view() == View::List;
+        let bare = field_empty && !(shift || cmd || alt || ctrl);
+        let list_keys = bare && self.effective_view() == View::List;
+        let summary = self.tab == Tab::Today && self.effective_view() == View::Summary;
         let cmd_alone = cmd && !(shift || alt || ctrl);
         match &event.key {
+            Key::Command('d') if cmd_alone && summary => self.close_picked(),
+            Key::Down if bare && summary => self.pick_thread(false),
+            Key::Up if bare && summary => self.pick_thread(true),
             Key::Command(',') if cmd => self.select(Tab::Settings),
             // The Hooks list has its own ⌘E, which opens the hook's file.
             Key::Command('e') if cmd_alone && self.tab != Tab::Hooks => {
@@ -274,6 +292,67 @@ impl TabsState {
             Key::Left if list_keys && self.tab == Tab::Today => self.step_day(Toward::Earlier),
             Key::Right if list_keys && self.tab == Tab::Today => self.step_day(Toward::Later),
             _ => Keyed::Ignored,
+        }
+    }
+
+    /// The live threads the Summary shows, in display order, as ↑ and ↓ step through them.
+    fn thread_rows(&self) -> Vec<(ThreadId, &str)> {
+        let Some(published) = self.today_summary.published() else {
+            return Vec::new();
+        };
+        published
+            .sections
+            .threads()
+            .filter_map(|row| Some((row.thread?, row.title.as_str())))
+            .collect()
+    }
+
+    /// The thread picked in the Summary, while it still shows.
+    pub fn picked_line(&self) -> Option<ThreadId> {
+        let picked = self.picked_thread?;
+        self.thread_rows()
+            .iter()
+            .any(|(id, _)| *id == picked)
+            .then_some(picked)
+    }
+
+    /// Moves the Summary's pick one thread, wrapping at both ends, as the lists do.
+    fn pick_thread(&mut self, backwards: bool) -> Keyed {
+        let rows = self.thread_rows();
+        let count = rows.len();
+        if count == 0 {
+            return Keyed::Ignored;
+        }
+        let at = self
+            .picked_line()
+            .and_then(|picked| rows.iter().position(|(id, _)| *id == picked));
+        let next = match (at, backwards) {
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+        };
+        let thread = rows[next].0;
+        self.picked_thread = Some(thread);
+        Keyed::PickedLine(line_key(thread))
+    }
+
+    /// ⌘D on a picked thread that is not closed yet.
+    fn close_picked(&self) -> Keyed {
+        let Some(picked) = self.picked_line() else {
+            return Keyed::Ignored;
+        };
+        if self.today_summary.closed(picked) {
+            return Keyed::Taken;
+        }
+        let title = self
+            .thread_rows()
+            .into_iter()
+            .find_map(|(id, title)| (id == picked).then(|| title.to_owned()))
+            .expect("a picked line shows");
+        Keyed::Close {
+            thread: picked,
+            title,
         }
     }
 
@@ -449,6 +528,11 @@ impl TabsState {
         let settings = self.settings.take();
         self.today_summary.take() || notes || agents || hooks || settings
     }
+}
+
+/// The key of a thread's line in the Summary, which a pick scrolls into view.
+pub fn line_key(thread: ThreadId) -> String {
+    format!("thread-{thread}")
 }
 
 #[cfg(test)]

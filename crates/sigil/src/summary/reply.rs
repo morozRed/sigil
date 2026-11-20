@@ -2,7 +2,7 @@
 //! a `Delta` the state can apply. The contract text and its parser live together, so a prompt
 //! override can change the agent's judgment but never what the parser accepts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::state::{Cites, NoteRef, Short, Status, ThreadId, number};
+use super::state::{Author, Cites, NoteRef, Short, Status, Thread, ThreadId, number};
 
 /// Appended after the user's prompt. Placeholders only, so there is no sample to copy.
 pub const CONTRACT: &str = r#"# Reply
@@ -28,16 +28,39 @@ Reply with one JSON object and nothing else:
 - A key you leave out keeps its value. null clears "next", "due", "now" or "plan".
 - "now" names a thread that this reply updates or opens with a cite of a captured note. A "now" backed only by agent sessions is ignored.
 - "plan" replaces the whole plan. Leave it out to keep the plan as it is. A plan with no items keeps it too.
+- An item that cites only agent sessions never sets "doing" or "next", and never changes the status of a thread the user closed.
 - When the new notes change nothing, reply {"threads": []}."#;
 
 /// What one prompt showed the agent: the only threads and notes its reply may name.
 pub struct Seen {
-    pub threads: BTreeSet<ThreadId>,
+    pub threads: BTreeMap<ThreadId, Standing>,
     /// `n1` is the first.
     pub notes: Vec<NewNote>,
     pub zone: TimeZone,
     /// The local day of the batch's newest note, the day a new focus is set on.
     pub day: Date,
+}
+
+/// What a reply needs to know of a thread its prompt showed.
+#[derive(Clone, Debug)]
+pub struct Standing {
+    pub title: String,
+    pub live: bool,
+    /// Some capture cites it, so it is the user's work and not only an agent's account of it.
+    pub from_user: bool,
+    /// The user closed it, so only another capture changes its status.
+    pub closed_by_user: bool,
+}
+
+impl Standing {
+    pub fn of(thread: &Thread) -> Standing {
+        Standing {
+            title: thread.title.as_str().to_owned(),
+            live: thread.status.live(),
+            from_user: thread.cites.has_capture(),
+            closed_by_user: thread.status.closed_by_user(),
+        }
+    }
 }
 
 /// A note one prompt showed as new.
@@ -48,8 +71,8 @@ pub struct NewNote {
     /// When it became new: a capture's `created` or later `edited`, a session's mtime. A status
     /// change it carries happened then.
     pub stamp: Timestamp,
-    /// A note the user wrote, not an agent session. Only these can say what the user is on.
-    pub captured: bool,
+    /// The title a capture that reads "Done: <title>" closes, as ⌘D in the Summary writes it.
+    pub closes: Option<String>,
 }
 
 /// A reply checked against what its prompt showed: every id resolved, every cite a note of this
@@ -113,7 +136,7 @@ impl<T> Change<T> {
 }
 
 /// A thread a reply names: one from the state (`t4`) or one it opens (`+1`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Handle {
     Existing(ThreadId),
     New(u32),
@@ -155,6 +178,11 @@ impl Delta {
     /// or that names no thread it may is kept as it was. Fails when there is no JSON object, or
     /// when the reply said something and none of it was usable, so the batch is asked again
     /// rather than counted as read.
+    ///
+    /// Captures outrank sessions here, whatever the reply says. An item that cites only
+    /// sessions loses what only the user can say (`Author::heed`), a plan needs a capture in
+    /// the batch and keeps only threads the user wrote about, and a "Done: <title>" capture
+    /// closes the live thread of that title.
     pub fn parse(text: &str, seen: &Seen) -> Result<Delta, String> {
         let object = outermost(text)
             .and_then(|json| serde_json::from_str::<Value>(json).ok())
@@ -169,39 +197,40 @@ impl Delta {
             dropped: Vec::new(),
         };
         let mut opened = BTreeSet::new();
+        let mut heard = BTreeSet::new();
         let items = object.get("threads").and_then(Value::as_array);
         for item in items.into_iter().flatten() {
             match op(item, seen, &mut opened) {
-                Ok(op) => delta.ops.push(op),
+                Ok((handle, mut op, author)) => {
+                    if author == Author::User {
+                        heard.insert(handle);
+                    }
+                    author.heed(&mut op, seen, &mut delta.dropped);
+                    delta.ops.push(op);
+                }
                 Err(why) => delta.dropped.push(why),
             }
         }
         let known = |handle: &Handle| match handle {
-            Handle::Existing(id) => seen.threads.contains(id),
+            Handle::Existing(id) => seen.threads.contains_key(id),
             Handle::New(key) => opened.contains(key),
         };
         let named = |value: &Value| value.as_str().and_then(handle).filter(known);
-        let captured: Vec<Handle> = delta
-            .ops
-            .iter()
-            .filter(|op| {
-                seen.notes
-                    .iter()
-                    .any(|note| note.captured && op.cites().contains(&note.cite.key))
-            })
-            .map(Op::handle)
-            .collect();
-        // An agent session moves threads along but never says what the user is on, so a
-        // `now` the reply does not back with one of the user's own notes keeps the old one.
-        // It is not counted against the reply, or a batch of sessions would be asked forever.
-        let mut unbacked = None;
+        let from_user = |handle: &Handle| {
+            heard.contains(handle)
+                || matches!(handle, Handle::Existing(id) if seen.threads[id].from_user)
+        };
+        // An agent session moves threads along but never says what the user is on or plans,
+        // so a `now` or plan only sessions back keeps the old one. It is not counted against
+        // the reply, or a batch of sessions would be asked forever.
+        let mut unbacked = Vec::new();
         delta.focus = match object.get("now") {
             None => Change::Keep,
             Some(Value::Null) => Change::Clear,
             Some(value) => match named(value) {
-                Some(handle) if captured.contains(&handle) => Change::Set(handle),
+                Some(handle) if heard.contains(&handle) => Change::Set(handle),
                 Some(_) => {
-                    unbacked = Some(format!("now: {value} cites no capture in this reply"));
+                    unbacked.push(format!("now: {value} cites no capture in this reply"));
                     Change::Keep
                 }
                 None => {
@@ -212,12 +241,17 @@ impl Delta {
                 }
             },
         };
+        let captured = seen.notes.iter().any(|n| n.cite.author == Author::User);
         delta.plan = match object.get("plan") {
             None => Change::Keep,
             Some(Value::Null) => Change::Clear,
+            Some(plan) if !captured => {
+                unbacked.push(format!("plan: only agent sessions are new, in {plan}"));
+                Change::Keep
+            }
             Some(plan) => {
                 let wire = plan["items"].as_array().map_or(&[][..], Vec::as_slice);
-                let items: Vec<Handle> = wire.iter().filter_map(named).collect();
+                let items: Vec<Handle> = wire.iter().filter_map(named).filter(from_user).collect();
                 match plan["day"].as_str().and_then(|day| day.parse().ok()) {
                     None => {
                         delta.dropped.push(format!("plan: no day in {plan}"));
@@ -235,6 +269,7 @@ impl Delta {
                 }
             }
         };
+        delta.ops.extend(closes(seen));
         let nothing_kept = delta.ops.is_empty()
             && matches!(delta.focus, Change::Keep)
             && matches!(delta.plan, Change::Keep);
@@ -249,22 +284,13 @@ impl Delta {
     }
 }
 
-impl Op {
-    fn handle(&self) -> Handle {
-        match self {
-            Op::Open { key, .. } => Handle::New(*key),
-            Op::Update { id, .. } => Handle::Existing(*id),
-        }
-    }
-
-    fn cites(&self) -> &Cites {
-        match self {
-            Op::Open { cites, .. } | Op::Update { cites, .. } => cites,
-        }
-    }
-}
-
-fn op(item: &Value, seen: &Seen, opened: &mut BTreeSet<u32>) -> Result<Op, String> {
+/// What one item asks, the thread it names, and who wrote the notes it cites: the user when
+/// any of them is a capture.
+fn op(
+    item: &Value,
+    seen: &Seen,
+    opened: &mut BTreeSet<u32>,
+) -> Result<(Handle, Op, Author), String> {
     let wire: WireThread =
         serde_json::from_value(item.clone()).map_err(|error| format!("{item}: {error}"))?;
     let id = &wire.id;
@@ -281,11 +307,15 @@ fn op(item: &Value, seen: &Seen, opened: &mut BTreeSet<u32>) -> Result<Op, Strin
         changed = changed.max(cite.stamp);
         refs.push(cite.cite.clone());
     }
+    let author = refs.iter().map(|cite| cite.author).max();
     let cites = Cites::try_from(refs).map_err(|_| format!("{id}: cites no note"))?;
+    let author = author.expect("cites hold a note");
     let closed = changed.to_zoned(seen.zone.clone()).date();
     let status = match wire.status.as_deref().map(str::trim) {
         None => None,
-        Some(name) => Some(status(name, closed).ok_or_else(|| format!("{id}: status {name}"))?),
+        Some(name) => {
+            Some(status(name, closed, author).ok_or_else(|| format!("{id}: status {name}"))?)
+        }
     };
     let title = match &wire.title {
         None => None,
@@ -301,23 +331,27 @@ fn op(item: &Value, seen: &Seen, opened: &mut BTreeSet<u32>) -> Result<Op, Strin
             let (Some(title), Some(status)) = (title, status) else {
                 return Err(format!("{id}: a new thread needs a title and a status"));
             };
-            Ok(Op::Open {
+            let op = Op::Open {
                 key,
                 title,
                 status,
                 next: next.set(),
                 due: due.set(),
                 cites,
-            })
+            };
+            Ok((Handle::New(key), op, author))
         }
-        Some(Handle::Existing(thread)) if seen.threads.contains(&thread) => Ok(Op::Update {
-            id: thread,
-            title,
-            status,
-            next,
-            due,
-            cites,
-        }),
+        Some(Handle::Existing(thread)) if seen.threads.contains_key(&thread) => {
+            let op = Op::Update {
+                id: thread,
+                title,
+                status,
+                next,
+                due,
+                cites,
+            };
+            Ok((Handle::Existing(thread), op, author))
+        }
         _ => Err(format!("{id}: not a thread the prompt showed")),
     }
 }
@@ -330,14 +364,80 @@ fn handle(text: &str) -> Option<Handle> {
     }
 }
 
-fn status(name: &str, on: Date) -> Option<Status> {
+fn status(name: &str, on: Date, by: Author) -> Option<Status> {
     match name.to_ascii_lowercase().as_str() {
         "open" => Some(Status::Open),
         "doing" => Some(Status::Doing),
-        "done" => Some(Status::Done { on }),
-        "dropped" => Some(Status::Dropped { on }),
+        "done" => Some(Status::Done { on, by }),
+        "dropped" => Some(Status::Dropped { on, by }),
         _ => None,
     }
+}
+
+impl Author {
+    /// Takes back from `op` what the notes it cites cannot say. A session note is the agent's
+    /// account of its own turn: it never shows the user on the work (`doing`), never names the
+    /// user's next step, and never changes a thread the user closed. Each part taken back is
+    /// said in `dropped`.
+    fn heed(self, op: &mut Op, seen: &Seen, dropped: &mut Vec<String>) {
+        if self == Author::User {
+            return;
+        }
+        match op {
+            Op::Open {
+                key, status, next, ..
+            } => {
+                if *status == Status::Doing {
+                    *status = Status::Open;
+                    dropped.push(format!("+{key}: doing on a session alone, kept open"));
+                }
+                if next.take().is_some() {
+                    dropped.push(format!("+{key}: next from a session alone"));
+                }
+            }
+            Op::Update {
+                id, status, next, ..
+            } => {
+                let closed = seen.threads[id].closed_by_user;
+                if status.is_some_and(|status| closed || status == Status::Doing) {
+                    *status = None;
+                    dropped.push(format!("{id}: status from a session alone"));
+                }
+                if matches!(next, Change::Set(_)) || (closed && *next != Change::Keep) {
+                    *next = Change::Keep;
+                    dropped.push(format!("{id}: next from a session alone"));
+                }
+            }
+        }
+    }
+}
+
+/// Closes each live thread a new "Done: <title>" capture names, as the user asked from the
+/// Summary. It goes last, so it stands over what the reply said of the thread.
+fn closes(seen: &Seen) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for note in &seen.notes {
+        let Some(title) = &note.closes else { continue };
+        let on = note.stamp.to_zoned(seen.zone.clone()).date();
+        let named = seen
+            .threads
+            .iter()
+            .filter(|(_, standing)| standing.live && standing.title == *title);
+        for (id, _) in named {
+            ops.push(Op::Update {
+                id: *id,
+                title: None,
+                status: Some(Status::Done {
+                    on,
+                    by: Author::User,
+                }),
+                next: Change::Keep,
+                due: Change::Keep,
+                cites: Cites::new(note.cite.clone()),
+            });
+        }
+    }
+    ops
 }
 
 /// `None` when the agent set a string that cannot show.

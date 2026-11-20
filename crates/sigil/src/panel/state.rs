@@ -41,6 +41,10 @@ pub enum Effect {
     Commit(Draft),
     ClearDraft(Draft),
     RevealRow(String),
+    /// Scrolls a thread's line of the Summary into view.
+    RevealLine(String),
+    /// Shows a thread the user closed as done until a run confirms it from their capture.
+    MarkDone(crate::summary::ThreadId),
     RefreshAgents,
     RefreshHooks,
     RefreshSummary,
@@ -319,6 +323,16 @@ impl Panel {
             Keyed::RefreshHooks => Some(vec![Effect::RefreshHooks]),
             Keyed::RefreshTracking => Some(vec![Effect::RefreshTracking]),
             Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
+            Keyed::PickedLine(key) => Some(vec![Effect::RevealLine(key)]),
+            // A capture in the user's words, through the writer like any other, so the notes
+            // stay the source of truth and the next run closes the thread from it.
+            Keyed::Close { thread, title } => Some(vec![
+                Effect::Commit(Draft {
+                    context: self.context.clone(),
+                    ..Draft::new(crate::summary::done_note(&title))
+                }),
+                Effect::MarkDone(thread),
+            ]),
             Keyed::Open(path) => Some(vec![Effect::Open(path)]),
             Keyed::Edit(picked) => Some(self.note_to_edit(picked).into_iter().collect()),
         }

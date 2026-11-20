@@ -122,6 +122,11 @@ impl Host {
                 Effect::Commit(draft) => self.store.commit(draft),
                 Effect::ClearDraft(draft) => self.store.clear_draft(draft),
                 Effect::RevealRow(key) => tx.scroll_into_view_in("list", key),
+                Effect::RevealLine(key) => tx.scroll_into_view_in("sections", key),
+                Effect::MarkDone(thread) => {
+                    let at = sigil_hooks::overview::clock().timestamp();
+                    self.panel.tabs.today_summary.close(thread, at);
+                }
                 Effect::RefreshAgents => self.panel.tabs.agents.request(),
                 Effect::RefreshHooks => self.panel.tabs.hooks.request(),
                 Effect::RefreshSummary => self.panel.tabs.request_summary(),

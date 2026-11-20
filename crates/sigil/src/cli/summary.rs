@@ -7,9 +7,9 @@ use sigil_core::Paths;
 
 use crate::summary::run::{self, Run, RunError};
 
-/// Print where things stand across all notes: Now, Plan, Waiting, Open, Done recently and Gone
-/// quiet. Reads the notes that are new since the last run first. This sends note text to the
-/// summary agent.
+/// Print where things stand across all notes: Now, Plan, Waiting, Open, From agents, Done
+/// recently and Gone quiet. Reads the notes that are new since the last run first. This sends note
+/// text to the summary agent.
 #[derive(Args)]
 pub struct Summary {
     /// Replay every note made by this time from scratch, in memory, and print the Summary as it

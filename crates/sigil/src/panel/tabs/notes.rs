@@ -28,7 +28,7 @@ pub(crate) const MAX_ROWS: usize = 8;
 pub(super) const TIME_WIDTH: f32 = 56.0;
 pub(super) const COLUMN_GAP: f32 = 12.0;
 /// The pick's highlight reaches this far past the text, so the text keeps its 20 pt inset.
-pub(super) const PICK_PAD: f32 = 8.0;
+pub(crate) const PICK_PAD: f32 = 8.0;
 pub(super) const ROW_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(20.0).features(FONT_FEATURES);
 pub(super) const TIME_TYPE: TextStyle = TextStyle::new(14.5, 400.0)
     .lh(20.0)

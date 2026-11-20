@@ -505,3 +505,80 @@ fn a_picked_summary_shows_even_before_it_has_lines() {
     tabs.set_view(View::List);
     assert_eq!(tabs.effective_view(), View::List);
 }
+
+/// The Notes tab on its Summary with two open threads, t2 "Parser docs" listed first.
+fn summary_with_two_threads() -> TabsState {
+    use crate::summary::fixtures;
+    let published = fixtures::published(
+        r#"{"threads": [
+            {"id": "+1", "title": "Answer Dana", "status": "open", "cite": ["n1"]},
+            {"id": "+2", "title": "Parser docs", "status": "open", "cite": ["n1"]}
+        ]}"#,
+        &[fixtures::note("plan", "2026-11-20T09:00:00Z")],
+        "2026-11-20T12:00:00Z",
+    );
+    TabsState {
+        today_summary: TodaySummary::showing(published),
+        view: Some(View::Summary),
+        ..TabsState::default()
+    }
+}
+
+fn thread(n: u32) -> ThreadId {
+    ThreadId::parse(&format!("t{n}")).unwrap()
+}
+
+#[test]
+fn up_and_down_pick_the_summarys_threads_and_wrap() {
+    let mut tabs = summary_with_two_threads();
+    assert_eq!(
+        tabs.on_key(&plain(Key::Up), true),
+        Keyed::PickedLine("thread-t1".into()),
+        "up from nothing picks the last"
+    );
+    assert_eq!(
+        tabs.on_key(&plain(Key::Down), true),
+        Keyed::PickedLine("thread-t2".into()),
+        "down wraps to the first"
+    );
+    assert_eq!(tabs.picked_line(), Some(thread(2)));
+    assert_eq!(
+        tabs.on_key(&plain(Key::Down), false),
+        Keyed::Ignored,
+        "a typed line keeps its arrows"
+    );
+}
+
+#[test]
+fn cmd_d_closes_the_picked_thread_once() {
+    let mut tabs = summary_with_two_threads();
+    let cmd_d = cmd('d');
+    assert_eq!(tabs.on_key(&cmd_d, true), Keyed::Ignored, "nothing picked");
+    tabs.on_key(&plain(Key::Down), true);
+    assert_eq!(
+        tabs.on_key(&cmd_d, true),
+        Keyed::Close {
+            thread: thread(2),
+            title: "Parser docs".into()
+        }
+    );
+    tabs.today_summary
+        .close(thread(2), "2026-11-20T12:00:00Z".parse().unwrap());
+    assert_eq!(tabs.on_key(&cmd_d, true), Keyed::Taken, "already closed");
+}
+
+#[test]
+fn cmd_d_captures_done_and_marks_the_thread_without_touching_the_draft() {
+    let mut panel = Panel::new(Instant::now(), None, HintState::default());
+    panel.tabs = summary_with_two_threads();
+    panel.edit.replace_text("half a thought".to_owned());
+    panel.on_tab_key(&plain(Key::Down), true);
+    let effects = panel.on_field_key(&cmd('d')).unwrap();
+    let [Effect::Commit(done), Effect::MarkDone(closed)] = effects.as_slice() else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(done.text, "Done: Parser docs");
+    assert_ne!(done.id, panel.draft.id, "a note of its own");
+    assert_eq!(*closed, thread(2));
+    assert_eq!(panel.edit.text, "half a thought");
+}

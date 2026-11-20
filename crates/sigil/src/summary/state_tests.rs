@@ -1,5 +1,5 @@
 use super::*;
-use crate::summary::fixtures::{note, reduce};
+use crate::summary::fixtures::{note, reduce, session_note};
 
 fn t(n: u32) -> ThreadId {
     ThreadId(n)
@@ -38,7 +38,8 @@ fn a_delta_changes_only_the_threads_it_names() {
     assert_eq!(
         export.status,
         Status::Done {
-            on: "2026-11-11".parse().unwrap()
+            on: "2026-11-11".parse().unwrap(),
+            by: Author::User,
         }
     );
     assert_eq!(export.next.as_ref().unwrap().as_str(), "send the draft");
@@ -107,7 +108,7 @@ fn a_state_file_from_another_format_or_with_a_broken_invariant_loads_as_none() {
     let state = three_threads();
     let json = state.to_json();
     assert_eq!(State::from_json(&json), Some(state.clone()));
-    let other = json.replacen("\"format\": 2", "\"format\": 1", 1);
+    let other = json.replacen("\"format\": 3", "\"format\": 2", 1);
     assert_eq!(State::from_json(&other), None);
     assert_eq!(State::from_json("format: 3\nlines: []\n"), None);
 
@@ -138,4 +139,18 @@ fn short_text_is_one_line_and_cut_at_a_word() {
     let long = Short::<20>::parse("Answer Priya about the retry policy today").unwrap();
     assert_eq!(long.as_str(), "Answer Priya about…");
     assert!(long.as_str().chars().count() <= 20);
+}
+
+#[test]
+fn a_full_thread_drops_old_sessions_before_the_users_capture() {
+    let mut cites = Cites::new(session_note("first", "2026-01-01T00:00:00Z"));
+    cites.add(note("mine", "2026-01-02T00:00:00Z"));
+    for day in 1..=60 {
+        cites.add(session_note(
+            &format!("s{day}"),
+            &format!("2026-03-{:02}T00:00:00Z", day % 28 + 1),
+        ));
+    }
+    assert_eq!(Vec::from(cites.clone()).len(), MAX_CITES);
+    assert!(cites.has_capture(), "the capture stays");
 }
