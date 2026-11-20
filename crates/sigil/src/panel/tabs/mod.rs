@@ -219,11 +219,10 @@ impl TabsState {
         }
     }
 
-    /// The Today Summary is on screen and still reading the notes for the first time.
-    pub fn summing_up(&self) -> bool {
-        self.tab == Tab::Today
-            && self.effective_view() == View::Summary
-            && self.today_summary.pending()
+    /// Sigil is at work in the background: the summary agent is reading new notes, or a hook
+    /// the user started is running. The star turns meanwhile.
+    pub fn busy(&self) -> bool {
+        self.today_summary.busy() || !self.hooks.running.is_empty()
     }
 
     /// Whether the tab's Summary has something to show.

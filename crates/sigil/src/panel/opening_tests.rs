@@ -128,6 +128,19 @@ fn settled_pose_is_720_by_48_with_14_corners() {
 }
 
 #[test]
+fn only_the_settled_star_spins() {
+    let spun = Pose::SETTLED.spun(1.0 / 12.0);
+    assert_eq!(spun.star.turn, Pose::SETTLED.star.turn + 1.0 / 12.0);
+    assert_eq!(spun.shell, Pose::SETTLED.shell);
+    let rolling = Pose::at(REST_AT / 2.0);
+    assert_eq!(
+        rolling.spun(0.5),
+        rolling,
+        "the opening's own turn is left alone"
+    );
+}
+
+#[test]
 fn reduced_motion_is_settled_at_0() {
     let t0 = Instant::now();
     let state = OpeningState::new(t0, true);
@@ -373,6 +386,7 @@ fn host(home: &std::path::Path) -> Host {
         frame_now: origin,
         arrival: Default::default(),
         modifiers: None,
+        spin: Default::default(),
     }
 }
 

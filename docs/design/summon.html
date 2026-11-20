@@ -109,14 +109,21 @@ body {
 /* The Today Summary is a running state (summary_view.rs): each section's name in a narrow column,
    its items beside it, one per line. Sections in order: Now, Plan, Waiting, Open, Done recently,
    Gone quiet. An empty section is left out. Waiting is drawn from the live agent sessions. */
-.sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0; }
+.sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0;
+  max-height: 272px; overflow-y: auto;   /* the Notes list's height, so the body scrolls and the footer never covers it */
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+/* An item wraps instead of ending in "…": the title, then its dim tail running on under the title column. */
 .sections dt { font-size: 13.5px; line-height: 22px; color: var(--ink-3); }
 .sections dd { margin: 0; min-width: 0; font-size: 15px; line-height: 22px; color: var(--ink-2); }
-.sections dd > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sections dd > span { display: block; overflow-wrap: anywhere; }
+.sections dd > span.np { display: grid; grid-template-columns: 20px 1fr; }
 .sections dd > span + span { margin-top: 4px; }
 .sections .hi { color: var(--ink); }
 .sections .warn { color: var(--orange); }
-.sections .n { display: inline-block; width: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+/* A plan of two or more items is numbered. A single item has no number and lines up with the other sections. */
+.sections .n { width: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+/* While the first state builds, one still line. The star spinning says Sigil is working. */
+.sections-empty { margin: 0; font-size: 13.5px; color: var(--ink-3); }
 .sections .off, .sections .off .hi { color: var(--ink-3); }
 .list { margin: 0; padding: 0; list-style: none; }
 .list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
@@ -196,6 +203,9 @@ body {
 #panel[data-stage="field"] .r-input > *, #panel[data-stage="full"] .r-input > * { transition-delay: calc(140ms * var(--k)); }
 
 /* ---------- the sigil ---------- */
+/* Settled, the star is a button: a click runs the Summary now, ignoring summary.refresh_minutes, and keeps
+   the field focused. It spins a sixth at a time while Sigil works (the summary agent, or a hook the user
+   started), so every rest looks like the star at rest. No summary agent: it is not a button. */
 #badge {
   position: absolute; top: 10px; left: 14px; width: 28px; height: 28px; pointer-events: none;
   translate: calc(var(--w) / 2 - 28px) 0; rotate: 0deg; scale: .7; opacity: 0;
@@ -209,6 +219,12 @@ body {
 #badge .star { fill: none; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
   transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1); }
 #badge.drawn .star { stroke-dashoffset: 0; }
+#panel[data-stage="full"] #badge.button { pointer-events: auto; cursor: pointer; }
+#badge.busy svg { animation: spin-sixth calc(900ms * var(--k)) infinite; }
+@keyframes spin-sixth {
+  0% { rotate: 0deg; animation-timing-function: cubic-bezier(.32,.72,0,1); }
+  66.67%, 100% { rotate: -60deg; }
+}
 #panel:not([data-stage="off"]) #badge { opacity: 1; scale: 1; }
 #panel[data-stage="field"] #badge, #panel[data-stage="full"] #badge { translate: 0 0; rotate: -360deg; }
 #panel[data-stage="field"] #shell, #panel[data-stage="full"] #shell {
@@ -277,7 +293,7 @@ body {
       </div>
     </div>
   </div>
-  <div id="badge" aria-hidden="true">
+  <div id="badge" class="button" role="button" aria-label="Refresh summary">
     <svg viewBox="0 0 26 26">
       <path class="star" pathLength="1" stroke-linejoin="round" d="M10.70 9.02 L10.70 1.40 A2.3 2.3 0 0 1 15.30 1.40 L15.30 9.02 L21.90 5.21 A2.3 2.3 0 0 1 24.20 9.19 L17.60 13.00 L24.20 16.81 A2.3 2.3 0 0 1 21.90 20.79 L15.30 16.98 L15.30 24.60 A2.3 2.3 0 0 1 10.70 24.60 L10.70 16.98 L4.10 20.79 A2.3 2.3 0 0 1 1.80 16.81 L8.40 13.00 L1.80 9.19 A2.3 2.3 0 0 1 4.10 5.21 Z"/>
     </svg>
@@ -306,9 +322,9 @@ const tabs = {
     // Every item is invented. Waiting comes from the live agent sessions, never from the summary agent.
     sections: [
       ['Now', [S('hi', 'Benchmarking virtual_rows')]],
-      ['Plan', [S('n', '1') + S('hi', 'Benchmark virtual_rows'), S('off', S('n', '✓') + 'Answer Dana on the retry policy'), S('n', '3') + S('hi', 'Review the focus-return PR')]],
+      ['Plan', [S('np', S('n', '1') + S('hi', 'Benchmark virtual_rows')), S('np off', S('n', '✓') + '<span>Answer Dana on the retry policy</span>'), S('np', S('n', '3') + S('hi', 'Review the focus-return PR'))]],
       ['Waiting', [S('hi', 'claude-code in rune/docs ') + S('warn', 'is waiting on you.')]],
-      ['Open', [S('hi', 'Draft restore loses the cursor') + ' · next: a failing test', S('hi', 'Atlas for rune/docs') + ' · due Friday']],
+      ['Open', [S('hi', 'Draft restore loses the cursor') + ' · next: a failing test that types, hides the panel mid-word and checks the caret lands where it was', S('hi', 'Atlas for rune/docs') + ' · due Friday']],
       ['Done recently', [S('hi', 'Router race fixed') + ' · today', S('hi', 'Focus return shipped') + ' · Tue']],
       ['Gone quiet', [S('hi', 'Pricing page copy') + ' · 9 days']],
     ],
@@ -352,7 +368,7 @@ function nextPrompt() {
 /* st.pick is a row id, kept across renders as the panel keeps it by row id.
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
-const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false };
+const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false, firstRun: false };
 let draft = '';
 
 /* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
@@ -481,6 +497,8 @@ function renderBody() {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
       ? (st.tab === 'today' && st.summaryFailed
         ? `<p class="label" style="color:var(--ink-3);margin:0">The summary agent failed · Settings shows why</p>`   // one dim line, in place of nothing
+        : st.tab === 'today' && st.firstRun
+        ? `<p class="sections-empty">Nothing yet</p>`
         : t.sections
           ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(i => `<span>${i}</span>`).join('')}</dd>`).join('')}</dl>`
           : `<p class="summary">${t.summary.join('<br>')}</p>`)
@@ -781,6 +799,13 @@ body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); i
   if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
 document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
 $('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
+/* The star refreshes the Summary. A press keeps the field focused, and a run already going is not doubled. */
+badge.addEventListener('pointerdown', e => e.preventDefault());
+badge.addEventListener('click', () => {
+  if (badge.classList.contains('busy')) return input.focus();
+  badge.classList.add('busy'); input.focus();
+  setTimeout(() => badge.classList.remove('busy'), 2700);
+});
 $('#t-slow').addEventListener('change', e => document.documentElement.style.setProperty('--k', e.target.checked ? 7 : 1.4));
 window.addEventListener('resize', () => { document.documentElement.style.setProperty('--w', W() + 'px'); fit(); });
 
@@ -790,6 +815,8 @@ const mocks = {
   'Notes: yesterday': () => { st.view = 'list'; st.day = 1; goTab('today'); },
   'Notes: editing a note': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); enterRow(); },
   'Notes: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
+  'Notes: the first summary is building': () => { st.firstRun = true; badge.classList.add('busy'); goTab('today'); },
+  'Notes: refreshing the summary': () => { badge.classList.add('busy'); goTab('today'); },
   'Agents': () => { st.view = 'list'; goTab('agents'); },
   'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
   'Settings: choosing an agent': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); },
@@ -805,7 +832,8 @@ const mocks = {
   'Hooks: a hook expanded': () => { st.view = 'list'; st.pick = 'hook-standup'; st.open = 'standup'; goTab('hooks'); },
 };
 function applyMock(name) {
-  leaveMode(); st.day = 0; st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false;
+  leaveMode(); st.day = 0; st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false; st.firstRun = false;
+  badge.classList.remove('busy');
   mocks[name]();
 }
 const sel = $('#mock');

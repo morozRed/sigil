@@ -30,15 +30,30 @@ pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let below = if panel.opening.closing() {
         None
     } else {
-        let glare = glaring(s).then(|| now.saturating_duration_since(s.origin).as_secs_f32());
-        below::view(&panel.tabs, &settings, highlight.as_deref(), glare)
+        below::view(&panel.tabs, &settings, highlight.as_deref())
     };
-    opening::pose(&panel.opening, now).apply(plate(row, below))
+    let button = panel
+        .tabs
+        .today_summary
+        .enabled()
+        .then_some(refresh_button as fn(El) -> El);
+    opening::pose(&panel.opening, now)
+        .spun(s.spin.turn(now))
+        .apply(plate(row, below), button)
 }
 
-/// Whether a waiting line plays its glare: on screen, not closing, and motion allowed.
-pub fn glaring(s: &Host) -> bool {
-    s.panel.shown && !s.panel.opening.closing() && s.panel.tabs.summing_up() && opening::animates()
+/// The star as the button that runs the Summary now. Like the plate, a press leaves the field
+/// focused.
+fn refresh_button(star: El) -> El {
+    star.role("button")
+        .label("Refresh summary")
+        .focusable(false)
+        .preserve_focus_on_press(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+            s.panel.tabs.today_summary.refresh_now();
+            tx.focus("field", false);
+        })
 }
 
 /// A column, so rows below the field extend it, where `ui::plate::plate` is a single 48 pt row.

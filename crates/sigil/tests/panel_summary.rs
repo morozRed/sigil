@@ -112,6 +112,143 @@ fn today_is_opt_in_and_shows_the_sections_from_a_fake_reply() {
     );
 }
 
+fn rect(tree: &Value, key: &str) -> [f64; 4] {
+    let element = tree["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|element| element["key"] == key)
+        .unwrap_or_else(|| panic!("{key} is in the tree"));
+    serde_json::from_value(element["rect"].clone()).unwrap()
+}
+
+/// A saved state with more open threads than fit, each with a long next step, so the Summary
+/// has to wrap and scroll. Every thread is invented. The notes folder is empty, so a summon
+/// shows the state without asking the agent.
+fn seed_long_state(home: &Path) {
+    let cite = |name: &str, at: &str| json!([{"key": {"path": format!("{name}.md")}, "at": at}]);
+    let mut threads: Vec<Value> = (1..=8)
+        .map(|n| {
+            json!({
+                "id": n,
+                "title": format!("Move export job {n} to the new storage bucket"),
+                "status": "open",
+                "next": "ask the platform team which bucket policy covers the archive and whether retention needs a ticket first",
+                "due": null,
+                "cites": cite(&format!("open-{n}"), "2026-11-12T10:00:00Z"),
+            })
+        })
+        .collect();
+    threads.push(json!({
+        "id": 9, "title": "Draft the migration plan for the billing tables", "status": "doing",
+        "next": null, "due": null, "cites": cite("plan", "2026-11-13T08:00:00Z"),
+    }));
+    threads.push(json!({
+        "id": 10, "title": "Sent the contract redlines back to legal",
+        "status": {"done": {"on": "2026-11-13"}}, "next": null, "due": null,
+        "cites": cite("done", "2026-11-13T07:00:00Z"),
+    }));
+    let state = json!({
+        "format": 2, "updated": "2026-11-13T08:30:00Z", "reduced": [],
+        "attempted": "2026-11-13T08:30:00Z", "next_thread": 11, "focus": null,
+        "plan": {"day": "2026-11-13", "items": [9]}, "threads": threads,
+    });
+    let dir = home.join("state/summary");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn long_lines_wrap_and_the_last_section_scrolls_clear_of_the_footer() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::new(home.path().into(), &Config::default());
+    paths.ensure().unwrap();
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+    );
+    fs::write(paths.config_file(), &yaml).unwrap();
+    seed_long_state(home.path());
+    let tree = panel(home.path(), summon(), &[]);
+
+    let line = 22.0;
+    let open = rect(&tree, "summary-open-0");
+    assert!(
+        open[3] >= 2.0 * line,
+        "the next step wraps onto a second line: {open:?}"
+    );
+    assert_eq!(
+        rect(&tree, "summary-plan-0")[0],
+        open[0],
+        "a plan of one item has no number column"
+    );
+    assert!(
+        text(&tree, "summary-open-7").is_some(),
+        "every open thread shows"
+    );
+
+    let foot = rect(&tree, "foot");
+    let sections = rect(&tree, "sections");
+    assert!(
+        sections[1] + sections[3] <= foot[1],
+        "the scrolling body ends above the footer: {sections:?}, {foot:?}"
+    );
+    assert!(
+        rect(&tree, "summary-done-0")[1] > sections[1] + sections[3],
+        "before scrolling, the last section is below the fold"
+    );
+
+    let to_the_end = json!({"t": 1.5, "type": "wheel", "key": "sections", "dy": -4000});
+    let scrolled = panel(home.path(), summon(), &[to_the_end]);
+    let sections = rect(&scrolled, "sections");
+    let done = rect(&scrolled, "summary-done-0");
+    assert!(
+        done[1] >= sections[1] && done[1] + done[3] <= sections[1] + sections[3],
+        "scrolled to the end, the last section shows whole: {done:?} in {sections:?}"
+    );
+    assert!(done[1] + done[3] <= rect(&scrolled, "foot")[1]);
+}
+
+fn element<'a>(tree: &'a Value, key: &str) -> &'a Value {
+    tree["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|element| element["key"] == key)
+        .unwrap_or_else(|| panic!("{key} is in the tree"))
+}
+
+#[test]
+fn the_star_is_a_refresh_button_that_leaves_the_field_focused_and_the_first_run_says_nothing_yet() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::new(home.path().into(), &Config::default());
+    paths.ensure().unwrap();
+    let mut note = Note::new("The router race is back.", Source::Cli);
+    note.created = NOW.parse().unwrap();
+    Store::new(paths.clone()).commit(&note).unwrap();
+    let off = panel(home.path(), summon(), &[]);
+    assert_eq!(
+        element(&off, "star")["inert"],
+        true,
+        "no summary agent, no button"
+    );
+
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--delay-ms\", \"10000\", \"--reply\", {}]\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+        serde_json::to_string(REPLY).unwrap()
+    );
+    fs::write(paths.config_file(), &yaml).unwrap();
+    let pick_summary = json!({"t": 1.0, "type": "tap", "key": "view-summary"});
+    let press = json!({"t": 1.5, "type": "tap", "key": "star"});
+    let tree = panel(home.path(), summon(), &[pick_summary, press]);
+    let star = element(&tree, "star");
+    assert_eq!(star["role"], "button");
+    assert_eq!(star["inert"], false);
+    assert_eq!(element(&tree, "field")["focused"], true);
+    assert_eq!(text(&tree, "empty").as_deref(), Some("Nothing yet"));
+}
+
 #[test]
 fn an_empty_notes_folder_says_nothing_is_open_instead_of_waiting() {
     let home = tempfile::tempdir().unwrap();

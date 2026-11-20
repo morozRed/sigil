@@ -17,13 +17,13 @@ use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
 
 /// 7 pt above and below a 20 pt line, as the design's `.list li`.
-pub(super) const ROW_HEIGHT: f32 = 34.0;
+pub(crate) const ROW_HEIGHT: f32 = 34.0;
 const ROW_PAD: f32 = 7.0;
 /// A long capture wraps to this many lines before it ends in "…".
 const ROW_WRAP: usize = 3;
 /// A longer list scrolls inside the height of this many one-line rows, so the panel stops
 /// growing.
-pub(super) const MAX_ROWS: usize = 8;
+pub(crate) const MAX_ROWS: usize = 8;
 /// The design's `.list li` grid, `56px 1fr` with a 12 pt gap.
 pub(super) const TIME_WIDTH: f32 = 56.0;
 pub(super) const COLUMN_GAP: f32 = 12.0;

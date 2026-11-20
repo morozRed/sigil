@@ -4,7 +4,6 @@ mod agent_pick;
 mod below;
 mod context;
 mod editing;
-mod glare;
 mod hint;
 mod hook_actions;
 mod hooks_host;
@@ -19,6 +18,7 @@ mod perf;
 mod reload;
 mod settings_host;
 mod settings_io;
+mod spin;
 mod state;
 mod summary_view;
 mod tabs;
@@ -62,6 +62,8 @@ struct Host {
     arrival: opening::Arrival,
     /// Hears ⌘ while the panel shows. The panel never activates Sigil, so its window does not.
     modifiers: Option<sigil_mac::ModifierMonitor>,
+    /// The star's turn while Sigil works in the background.
+    spin: spin::Spin,
 }
 
 impl Host {
@@ -266,6 +268,7 @@ impl Setup {
             frame_now: origin,
             arrival,
             modifiers: None,
+            spin: spin::Spin::default(),
         };
         host.panel.config = reload::ConfigState::new(self.config.clone(), self.stamp);
         host.panel.tabs.attach(paths.clone());
@@ -313,14 +316,16 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
         | tabs_changed
         | closing(s, now, tx)
         | (s.panel.shown && opening::tick(&mut s.panel.opening, now, tx))
-        | glare_tick(s, tx)
+        | spin_tick(s, now, tx)
 }
 
-/// Asks for the next frame while a waiting line glares. Nothing polls once its lines land.
-fn glare_tick(s: &Host, tx: &mut Tx) -> bool {
-    let on = view::glaring(s);
+/// Turns the star while the summary agent reads or a hook the user started runs, and asks for
+/// frames only until it rests again.
+fn spin_tick(s: &mut Host, now: Instant, tx: &mut Tx) -> bool {
+    let busy = s.panel.shown && opening::animates() && s.panel.tabs.busy();
+    let on = s.spin.update(busy, now);
     if on {
-        tx.wake_after(glare::FRAME);
+        tx.wake_after(spin::FRAME);
     }
     on
 }

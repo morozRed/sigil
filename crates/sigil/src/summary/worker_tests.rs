@@ -29,16 +29,101 @@ fn an_empty_notes_folder_publishes_ready_so_the_panel_stops_waiting() {
     let home = home();
     let mut summary = TodaySummary::default();
     summary.attach(home.paths.clone(), config());
-    assert!(summary.pending(), "nothing read yet");
+    assert!(summary.published().is_none(), "nothing read yet");
     summary.request();
     landed(&mut summary);
-    assert!(!summary.pending());
+    assert!(summary.published().is_some());
     assert!(
         !summary.ready(),
         "nothing open, so the tab opens on its list"
     );
     assert!(summary.published().unwrap().sections.is_empty());
     assert!(!summary.failed());
+}
+
+/// The fake ACP agent as the summary agent, slow enough that a run can be seen in flight. Each
+/// prompt it gets is a line of `record`.
+fn slow_fake(record: &std::path::Path) -> Config {
+    let reply =
+        r#"{"threads": [{"id": "+1", "title": "Router race", "status": "open", "cite": ["n1"]}]}"#;
+    Config::parse(&format!(
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--delay-ms\", \"400\", \"--record\", {:?}, \"--reply\", {}]\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+        record.display().to_string(),
+        serde_json::to_string(reply).unwrap(),
+    ))
+    .unwrap()
+}
+
+fn prompts(record: &std::path::Path) -> usize {
+    std::fs::read_to_string(record)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("session/prompt"))
+        .count()
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn refresh_now_skips_the_throttle_is_busy_meanwhile_and_is_not_doubled() {
+    let home = home();
+    let record = home.paths.state.join("acp.jsonl");
+    let mut summary = TodaySummary::default();
+    summary.attach(home.paths.clone(), slow_fake(&record));
+    assert!(!summary.busy());
+    capture(
+        &home.paths,
+        1,
+        "2026-11-12T09:00:00Z",
+        "The router race is back.",
+    );
+    summary.request();
+    wait_for("the first run asks", || summary.busy());
+    wait_for("the first run ends", || !summary.busy());
+    assert_eq!(prompts(&record), 1);
+
+    capture(
+        &home.paths,
+        2,
+        "2026-11-12T09:30:00Z",
+        "Still on the router race.",
+    );
+    summary.request();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!summary.busy());
+    assert_eq!(
+        prompts(&record),
+        1,
+        "a summon inside the throttle asks nothing"
+    );
+
+    summary.refresh_now();
+    wait_for("the forced run asks", || summary.busy());
+    summary.refresh_now();
+    wait_for("the forced run ends", || !summary.busy());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        prompts(&record),
+        2,
+        "a press while it runs is not a second run"
+    );
+    landed(&mut summary);
+}
+
+#[test]
+fn refresh_now_without_a_summary_agent_does_nothing() {
+    let home = home();
+    let mut summary = TodaySummary::default();
+    summary.attach(home.paths.clone(), Config::default());
+    summary.refresh_now();
+    assert!(!summary.busy() && !summary.enabled());
 }
 
 #[test]
@@ -90,7 +175,6 @@ fn a_swapped_config_keeps_the_worker_and_naming_no_agent_stops_it() {
     assert!(!summary.enabled(), "nothing to spawn before attach");
     summary.attach(home.paths.clone(), Config::default());
     assert!(!summary.enabled(), "no agent named");
-    assert!(!summary.pending(), "no agent, nothing to wait for");
 
     summary.set_config(config());
     assert!(summary.enabled(), "naming an agent starts it");
