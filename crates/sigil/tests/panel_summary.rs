@@ -209,6 +209,54 @@ fn long_lines_wrap_and_the_last_section_scrolls_clear_of_the_footer() {
     assert!(done[1] + done[3] <= rect(&scrolled, "foot")[1]);
 }
 
+fn prompts(record: &Path) -> usize {
+    fs::read_to_string(record)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("session/prompt"))
+        .count()
+}
+
+#[test]
+fn a_press_on_the_star_runs_the_summary_inside_the_refresh_interval_once() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::new(home.path().into(), &Config::default());
+    paths.ensure().unwrap();
+    let store = Store::new(paths.clone());
+    let capture = |words: &str| {
+        let mut note = Note::new(words, Source::Cli);
+        note.created = NOW.parse().unwrap();
+        store.commit(&note).unwrap();
+    };
+    capture("The router race is back.");
+    let record = home.path().join("acp.jsonl");
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--delay-ms\", \"600\", \"--record\", {:?}, \"--reply\", {}]\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+        record.display().to_string(),
+        serde_json::to_string(REPLY).unwrap()
+    );
+    fs::write(paths.config_file(), &yaml).unwrap();
+    panel(home.path(), summon(), &[]);
+    assert_eq!(prompts(&record), 1, "the first summon reads the note");
+
+    capture("Still on the router race.");
+    panel(home.path(), summon(), &[]);
+    assert_eq!(
+        prompts(&record),
+        1,
+        "a summon inside summary.refresh_minutes asks nothing"
+    );
+
+    let press = |t: f64| json!({"t": t, "type": "tap", "key": "star"});
+    panel(home.path(), summon(), &[press(1.2), press(1.4)]);
+    assert_eq!(
+        prompts(&record),
+        2,
+        "a press runs it now, and a second press while it runs adds nothing"
+    );
+}
+
 fn element<'a>(tree: &'a Value, key: &str) -> &'a Value {
     tree["elements"]
         .as_array()
