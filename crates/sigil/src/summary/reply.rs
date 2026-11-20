@@ -10,14 +10,14 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::state::{Author, Cites, NoteRef, Short, Status, Thread, ThreadId, number};
+use super::state::{Author, Cites, Next, NoteRef, Short, Status, Thread, ThreadId, number};
 
 /// Appended after the user's prompt. Placeholders only, so there is no sample to copy.
 pub const CONTRACT: &str = r#"# Reply
 Reply with one JSON object and nothing else:
 {
   "threads": [
-    {"id": "<tN of a thread you track, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "next": "<the next step, or null to clear it>", "due": "<when it is due, in the notes' words, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
+    {"id": "<tN of a thread you track, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "next": "<the next step in a few words, or null to clear it>", "due": "<when it is due, in the notes' words, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
   ],
   "now": "<tN or +k the user is working on now, or null when nothing is>",
   "plan": {"day": "<YYYY-MM-DD>", "items": ["<tN or +k, in the order the user means to do them>"]}
@@ -95,7 +95,7 @@ pub enum Op {
         key: u32,
         title: Short<100>,
         status: Status,
-        next: Option<Short<120>>,
+        next: Option<Next>,
         due: Option<Short<40>>,
         cites: Cites,
     },
@@ -103,7 +103,7 @@ pub enum Op {
         id: ThreadId,
         title: Option<Short<100>>,
         status: Option<Status>,
-        next: Change<Short<120>>,
+        next: Change<Next>,
         due: Change<Short<40>>,
         cites: Cites,
     },

@@ -555,17 +555,65 @@ fn seed_day(home: &Path, days_ago: i64, words: &str) -> jiff::civil::Date {
     day
 }
 
+/// The element keyed `key` inside `row`.
+fn row_part<'a>(tree: &'a Value, row: &Value, key: &str) -> Option<&'a Value> {
+    let inside = format!("{}/", row["path"].as_str()?);
+    elements(tree)
+        .iter()
+        .find(|e| e["key"] == key && e["path"].as_str().is_some_and(|p| p.starts_with(&inside)))
+}
+
 /// The rows on screen, leaving out the previous day's rows while they fade out.
 fn row_texts(tree: &Value) -> Vec<String> {
     list_rows(tree)
         .iter()
         .filter(|row| row["opacity"].as_f64().unwrap_or(1.0) > 0.5)
-        .filter_map(|row| {
-            let path = format!("{}/#1", row["path"].as_str()?);
-            let text = elements(tree).iter().find(|e| e["path"] == path.as_str())?;
-            Some(text["text"].as_str()?.to_owned())
-        })
+        .filter_map(|row| Some(row_part(tree, row, "title")?["text"].as_str()?.to_owned()))
         .collect()
+}
+
+fn seed_note(home: &Path, hour: i8, n: u32, body: &str) {
+    let folder = home.join("notes/inbox/seeded");
+    fs::create_dir_all(&folder).expect("folder");
+    let day = jiff::Zoned::now().date().at(hour, 0, 0, 0);
+    let created = day.to_zoned(jiff::tz::TimeZone::system()).expect("a time");
+    let created = created.timestamp().strftime("%Y-%m-%dT%H:%M:%SZ");
+    let id = format!("01M78Y0QEGVXSKR6J0SG77{n:04}");
+    let note = format!(
+        "---\nschema: 1\nid: {id}\ncreated: {created}\nkind: scrap\nsource: cli\n---\n{body}\n"
+    );
+    fs::write(folder.join(format!("{n:04}-note.md")), note).expect("note");
+}
+
+const LONG_LINE: &str = "went through the whole import pipeline with the new parser and every stage still copies the buffer twice before it reaches the writer";
+const LONG_NOTE: &str = "retro on the sync rewrite, batching halved the write time but the retry path still counts a failed chunk twice\nask the storage owners about the quota alert\nwrite the empty-batch test first";
+
+#[test]
+fn a_long_note_is_one_line_until_picked_and_then_opens_in_full() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lanes/tabs.json");
+    let dir = scratch("panel-tree-notes-one-line");
+    let home = dir.join("home");
+    seed_note(&home, 11, 1, LONG_LINE);
+    seed_note(&home, 10, 2, LONG_NOTE);
+    let height = |row: &&Value| row["rect"][3].as_f64().unwrap();
+
+    let today = tree(&script, &home, "today", &dir.join("today.json"));
+    let heights: Vec<f64> = list_rows(&today).iter().map(height).collect();
+    assert_eq!(heights, [34.0, 34.0], "an unpicked row is one line tall");
+    let first = LONG_NOTE.lines().next().unwrap();
+    assert_eq!(
+        row_texts(&today),
+        [LONG_LINE, first],
+        "a note shows its first line"
+    );
+
+    let picked = tree(&script, &home, "picked", &dir.join("picked.json"));
+    let rows = list_rows(&picked);
+    assert_eq!(height(&rows[0]), 34.0, "the long line above stays one line");
+    assert_eq!(rows[1]["fill"], "#242424ff", "two Downs pick the second");
+    let opened = row_part(&picked, rows[1], "title").unwrap();
+    assert_eq!(opened["text"], LONG_NOTE, "the picked note opens in full");
+    assert!(height(&rows[1]) >= 94.0, "its lines wrap under the time");
 }
 
 #[test]
@@ -858,28 +906,29 @@ fn seed_agent(home: &Path, tool: &str, session: &str, state: Value, minutes_ago:
     fs::write(dir.join(format!("{tool}-{session}.json")), live.to_string()).expect("live file");
 }
 
-/// Each row's tool, headline and detail line, and the detail line's colour.
-fn agent_lines(tree: &Value) -> Vec<(String, String, String, String)> {
+/// Each row's tool, headline and the tail after it, the tail's colour, and the row's height.
+fn agent_lines(tree: &Value) -> Vec<(String, String, String, String, f64)> {
     list_rows(tree)
         .iter()
         .map(|row| {
-            let path = row["path"].as_str().expect("path");
-            let part = |at: &str| {
-                elements(tree)
-                    .iter()
-                    .find(|e| e["path"].as_str() == Some(&format!("{path}/{at}")))
-                    .map(|e| {
-                        (
-                            e["text"].as_str().unwrap_or_default().to_owned(),
-                            e["color"].as_str().unwrap_or_default().to_owned(),
-                        )
-                    })
-                    .expect("row part")
+            let part = |key: &str| {
+                let e = row_part(tree, row, key).expect("row part");
+                (
+                    e["text"].as_str().unwrap_or_default().to_owned(),
+                    e["color"].as_str().unwrap_or_default().to_owned(),
+                )
             };
-            let (tool, _) = part("#0");
-            let (headline, _) = part("#1/headline");
-            let (detail, color) = part("#1/detail");
-            (tool, headline, detail, color)
+            let path = format!("{}/#0", row["path"].as_str().expect("path"));
+            let tool = elements(tree)
+                .iter()
+                .find(|e| e["path"] == path.as_str())
+                .and_then(|e| e["text"].as_str())
+                .expect("the tool column")
+                .to_owned();
+            let (headline, _) = part("headline");
+            let (tail, color) = part("tail");
+            let height = row["rect"][3].as_f64().expect("height");
+            (tool, headline, tail, color, height)
         })
         .collect()
 }
@@ -929,28 +978,19 @@ fn the_agents_tab_lists_the_live_sessions_in_state_order() {
     let lines = agent_lines(&shown);
     let texts: Vec<(&str, &str, &str)> = lines
         .iter()
-        .map(|(a, b, c, _)| (a.as_str(), b.as_str(), c.as_str()))
+        .map(|(a, b, c, _, _)| (a.as_str(), b.as_str(), c.as_str()))
         .collect();
     assert_eq!(
         texts,
         [
-            (
-                "codex",
-                "Fix router race",
-                "needs you · Bash: cargo test · rune/router"
-            ),
-            (
-                "claude",
-                "rune/router",
-                "running 12m · “make the summary say more”"
-            ),
-            (
-                "claude",
-                "rune/router",
-                "finished turn 3m ago · last reply: “Found two slow queries”"
-            ),
-        ]
+            ("codex", "Fix router race", " · needs you"),
+            ("claude", "rune/router", " · running 12m"),
+            ("claude", "rune/router", " · finished turn 3m ago"),
+        ],
+        "each session is one line: its headline and where it stands"
     );
-    let colors: Vec<&str> = lines.iter().map(|(_, _, _, c)| c.as_str()).collect();
+    let colors: Vec<&str> = lines.iter().map(|(_, _, _, c, _)| c.as_str()).collect();
     assert_eq!(colors, ["#ff6a1fff", "#8e8e8eff", "#5f5f5fff"]);
+    let heights: Vec<f64> = lines.iter().map(|(.., h)| *h).collect();
+    assert_eq!(heights, [34.0, 34.0, 34.0]);
 }

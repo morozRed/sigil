@@ -26,7 +26,7 @@ fn titles(sections: &Sections, section: Section) -> Vec<String> {
             block
                 .rows
                 .iter()
-                .map(|row| format!("{}{}", row.title, row.tail().unwrap_or_default()))
+                .map(|row| format!("{}{}", row.title, row.after_title().unwrap_or_default()))
                 .collect()
         })
         .unwrap_or_default()
@@ -156,10 +156,18 @@ fn now_shows_on_its_day_while_its_thread_is_open_and_leaves_open() {
     assert_eq!(titles(&sections, Section::Now), ["Benchmark the plugin"]);
     assert_eq!(
         titles(&sections, Section::Open),
-        [
-            "Answer Priya · due Friday",
-            "Northwind export · next: send the draft"
-        ]
+        ["Answer Priya · due Friday", "Northwind export"],
+        "a line holds the title and a short tail, never the next step"
+    );
+    let open = sections
+        .iter()
+        .find(|block| block.section == Section::Open)
+        .unwrap();
+    let details: Vec<Option<&str>> = open.rows.iter().map(|r| r.detail.as_deref()).collect();
+    assert_eq!(
+        details,
+        [None, Some("next: send the draft")],
+        "the next step is what a picked line opens to"
     );
     let tomorrow = Sections::derive(&state, &zoned("2026-11-21T08:00:00Z"), &[]);
     assert!(titles(&tomorrow, Section::Now).is_empty());

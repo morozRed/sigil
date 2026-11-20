@@ -89,7 +89,7 @@ fn texts(tree: &Value) -> Vec<String> {
 const FRIDAY_EVENING: &str = "2026-11-13T19:00:00-06:00";
 
 #[test]
-fn the_hooks_tab_lists_next_runs_and_last_results() {
+fn the_hooks_tab_lists_next_runs_on_one_line_and_the_picked_hook_opens_to_its_last_result() {
     let dir = scratch("panel-hooks-design");
     let home = dir.join("home");
     hook(&home, "standup", "Standup", STANDUP);
@@ -109,12 +109,10 @@ fn the_hooks_tab_lists_next_runs_and_last_results() {
         [
             "18:00",
             "End-of-day changelog",
-            "tomorrow",
-            "not run yet",
+            " · tomorrow",
             "08:30",
             "Standup",
-            "Monday",
-            "ran 41 s, today 08:30",
+            " · Monday",
         ]
         .map(str::to_owned),
         "the changelog is next at 18:00 tomorrow, and the weekday standup skips the weekend"
@@ -126,11 +124,26 @@ fn the_hooks_tab_lists_next_runs_and_last_results() {
             .map(|e| e["text"].clone()),
         Some(Value::from("Next runs"))
     );
-    let (_, _, grey) = lines(&tree)
+    let picked = self::tree(
+        &home,
+        FRIDAY_EVENING,
+        "America/Chicago",
+        "picked",
+        &dir.join("picked.json"),
+    );
+    let results: Vec<_> = lines(&picked)
         .into_iter()
-        .find(|(k, _, _)| k == "result")
-        .unwrap();
-    assert_eq!(grey, "#5f5f5fff", "a result is INK_3");
+        .filter(|(k, _, _)| k == "detail")
+        .collect();
+    assert_eq!(
+        results,
+        [(
+            "detail".to_owned(),
+            "ran 41 s, today 08:30".to_owned(),
+            "#5f5f5fff".to_owned()
+        )],
+        "only the picked hook opens to its result, in INK_3"
+    );
 }
 
 #[test]
@@ -158,22 +171,37 @@ fn a_failed_run_and_a_bad_file_show_in_orange() {
         &dir.join("t.json"),
     );
 
-    let results: Vec<_> = lines(&tree)
+    let tails: Vec<_> = lines(&tree)
         .into_iter()
-        .filter(|(k, _, _)| k == "result")
+        .filter(|(k, _, _)| k == "tail" || k == "detail")
         .collect();
-    assert_eq!(results.len(), 2);
     assert_eq!(
-        results[0].1,
-        "failed today 08:30, unknown variable {{nope}}"
+        tails,
+        [(
+            "tail".to_owned(),
+            " · Monday · failed".to_owned(),
+            "#ff6a1fff".to_owned()
+        )],
+        "a failed run says so on its line, and nothing is open"
     );
-    assert_eq!(results[0].2, "#ff6a1fff");
-    assert!(results[1].1.contains("line 2"), "{}", results[1].1);
-    assert_eq!(results[1].2, "#ff6a1fff");
     assert!(
         texts(&tree).contains(&"broken.yaml".to_owned()),
         "the row names the bad file"
     );
+    let result = |mark: &str| {
+        let out = dir.join(format!("{mark}.json"));
+        let tree = self::tree(&home, FRIDAY_EVENING, "America/Chicago", mark, &out);
+        lines(&tree)
+            .into_iter()
+            .find(|(k, _, _)| k == "detail")
+            .expect("the picked row opens")
+    };
+    let (_, failed, ink) = result("first");
+    assert_eq!(failed, "failed today 08:30, unknown variable {{nope}}");
+    assert_eq!(ink, "#ff6a1fff");
+    let (_, broken, ink) = result("picked");
+    assert!(broken.contains("line 2"), "{broken}");
+    assert_eq!(ink, "#ff6a1fff");
 }
 
 #[test]
@@ -189,12 +217,12 @@ fn next_runs_follow_the_local_time_zone() {
 
     assert_eq!(
         next("Asia/Tokyo"),
-        ["08:30", "Standup", "Monday", "not run yet"].map(str::to_owned),
+        ["08:30", "Standup", " · Monday"].map(str::to_owned),
         "Friday 19:00 in Tokyo"
     );
     assert_eq!(
         next("America/Chicago"),
-        ["08:30", "Standup", "not run yet"].map(str::to_owned),
+        ["08:30", "Standup"].map(str::to_owned),
         "Friday 04:00 in Chicago, so this morning"
     );
 }

@@ -7,32 +7,15 @@ use std::borrow::Cow;
 
 use jiff::Zoned;
 use jiff::civil::Date;
-use rune::{Color, El, GrowthSpec, Latest, ScrollSpec, TextStyle, col, row, text};
-use sigil::ui::tokens::{FONT_FEATURES, INK, INK_3, SEG};
-use sigil_core::{NoteKind, Paths};
+use rune::{El, GrowthSpec, Latest, ScrollSpec, col};
+use sigil::ui::tokens::{INK, INK_3};
+use sigil_core::{NoteKind, Paths, frontmatter};
 use sigil_index::{Hit, Index, Query, Toward};
 
 use super::TabsState;
 use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
-
-/// 7 pt above and below a 20 pt line, as the design's `.list li`.
-pub(crate) const ROW_HEIGHT: f32 = 34.0;
-const ROW_PAD: f32 = 7.0;
-/// A long capture wraps to this many lines before it ends in "…".
-const ROW_WRAP: usize = 3;
-/// A longer list scrolls inside the height of this many one-line rows, so the panel stops
-/// growing.
-pub(crate) const MAX_ROWS: usize = 8;
-/// The design's `.list li` grid, `56px 1fr` with a 12 pt gap.
-pub(super) const TIME_WIDTH: f32 = 56.0;
-pub(super) const COLUMN_GAP: f32 = 12.0;
-/// The pick's highlight reaches this far past the text, so the text keeps its 20 pt inset.
-pub(crate) const PICK_PAD: f32 = 8.0;
-pub(super) const ROW_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(20.0).features(FONT_FEATURES);
-pub(super) const TIME_TYPE: TextStyle = TextStyle::new(14.5, 400.0)
-    .lh(20.0)
-    .features("'cv11' 1, 'ss01' 1, 'tnum' 1");
+use crate::panel::list_row::{LIST, Line, MAX_HEIGHT, PICK_PAD, ROW_HEIGHT};
 
 /// What the list shows. Agent sessions have the Agents tab, so a day with only those is skipped.
 const LISTED: [NoteKind; 2] = [NoteKind::Scrap, NoteKind::HookOutput];
@@ -45,18 +28,35 @@ pub struct Row {
     /// reads as a key path.
     pub key: String,
     pub time: String,
+    /// The note's text in full, which the picked row opens to.
     pub text: String,
 }
 
 impl Row {
+    /// Reads the note's text off its file, on the list's worker. A file that cannot be read
+    /// shows the line the index kept.
     fn new(hit: Hit) -> Row {
         let local = hit.local_created();
+        let body = std::fs::read_to_string(&hit.path)
+            .ok()
+            .and_then(|text| frontmatter::parse(&hit.path, &text).ok())
+            .map(|parsed| parsed.body().trim().to_owned())
+            .filter(|body| !body.is_empty());
         Row {
             key: hit.path.to_string_lossy().replace('/', "\u{2215}"),
             time: format!("{:02}:{:02}", local.hour(), local.minute()),
-            text: hit.first_line.trim().to_owned(),
+            text: body.unwrap_or_else(|| hit.first_line.trim().to_owned()),
             path: hit.path,
         }
+    }
+
+    /// The first line with text on it, which the row shows on one line.
+    pub fn first_line(&self) -> &str {
+        self.text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
     }
 }
 
@@ -232,7 +232,7 @@ fn rows(count: usize, generation: u64) -> El {
         .virtual_rows(count, ROW_HEIGHT, key, row_at);
     col()
         .key("list")
-        .max_h(MAX_ROWS as f32 * ROW_HEIGHT)
+        .max_h(MAX_HEIGHT)
         .ml(-PICK_PAD)
         .mr(-PICK_PAD)
         .scroll(ScrollSpec {
@@ -245,37 +245,20 @@ fn key(s: &Host, at: usize) -> Cow<'_, str> {
     Cow::Borrowed(&s.panel.tabs.notes.rows[at].key)
 }
 
+/// One line, the note's first, and the picked note opened to all of its text.
 fn row_at(s: &Host, at: usize) -> El {
     let tabs = &s.panel.tabs;
     let line = &tabs.notes.rows[at];
-    let fill = if tabs.picked.as_ref() == Some(&line.path) {
-        SEG.into()
+    let picked = tabs.picked.as_ref() == Some(&line.path);
+    let words = if picked {
+        line.text.clone()
     } else {
-        Color::TRANSPARENT
+        line.first_line().to_owned()
     };
-    // A wrapped capture grows its row; the time stays beside its first line.
-    row()
-        .w_full()
-        .min_h(ROW_HEIGHT)
-        .px(PICK_PAD)
-        .py(ROW_PAD)
-        .gap(COLUMN_GAP)
-        .items_start()
-        .radius(7.0)
-        .fill(fill)
-        .child(
-            text(line.time.clone())
-                .font(TIME_TYPE)
-                .color(INK_3.into())
-                .w(TIME_WIDTH),
-        )
-        .child(
-            text(line.text.clone())
-                .font(ROW_TYPE)
-                .color(INK.into())
-                .max_lines(ROW_WRAP)
-                .grow(1.0),
-        )
+    Line::new(words, INK)
+        .lead(line.time.clone(), INK_3)
+        .picked(picked)
+        .el(&LIST)
 }
 
 #[cfg(test)]

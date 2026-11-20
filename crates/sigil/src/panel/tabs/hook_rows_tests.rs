@@ -85,9 +85,6 @@ fn an_expanded_hook_lists_its_fields_under_it_and_only_one_expands() {
         ],
         "opening b closes a"
     );
-    let heights: Vec<f32> = list.items().iter().map(Item::height).collect();
-    assert_eq!(heights[0], 52.0);
-    assert_eq!(heights[2], 32.0);
 }
 
 #[test]

@@ -8,6 +8,7 @@ mod hint;
 mod hook_actions;
 mod hooks_host;
 mod keys;
+mod list_row;
 #[cfg(test)]
 mod mod_tests;
 #[cfg(test)]

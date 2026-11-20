@@ -636,7 +636,7 @@ fn closing_a_thread_by_editing_an_old_note_shows_in_done_recently() {
         .iter()
         .find(|b| b.section == Section::Done)
         .expect("the close shows in Done recently");
-    assert_eq!(done.rows[0].detail.as_deref(), Some("today"));
+    assert_eq!(done.rows[0].tail.as_deref(), Some("today"));
 }
 
 #[test]

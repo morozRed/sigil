@@ -5,7 +5,8 @@
   {"t": 1.40, "type": "tap", "key": "view-list"},
   {"t": 1.60, "type": "mark", "name": "hooks"},
   {"t": 1.80, "type": "key", "name": "Down"},
-  {"t": 1.90, "type": "key", "name": "Down"},
-  {"t": 2.60, "type": "mark", "name": "picked"},
-  {"t": 2.80, "type": "mark", "name": "end"}
+  {"t": 2.30, "type": "mark", "name": "first"},
+  {"t": 2.40, "type": "key", "name": "Down"},
+  {"t": 3.20, "type": "mark", "name": "picked"},
+  {"t": 3.40, "type": "mark", "name": "end"}
 ]}

@@ -1,6 +1,6 @@
-//! The Hooks tab: one row per hook with its next run (or Off) and its last result, then a row
-//! for each hook file that did not load, then the action rows. What a key does with a row lives
-//! in `hook_rows` and `panel::hook_actions`.
+//! The Hooks tab: one line per hook with its next run (or Off), the picked hook opened to its
+//! last result, then a row for each hook file that did not load, then the action rows. What a
+//! key does with a row lives in `hook_rows` and `panel::hook_actions`.
 //!
 //! Reading the hooks folder and the run records, and every string a row shows, happen in the
 //! `Latest` job, so the view only lays out finished text and a keystroke never reads a file.
@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use rune::{Color, El, Latest, ScrollSpec, TextStyle, Tx, col, row, text};
-use sigil::ui::tokens::{FONT_FEATURES, INK, INK_2, INK_3, ORANGE, SEG};
+use rune::{Color, El, GrowthSpec, Latest, ScrollSpec, Tx, col, row, text};
+use sigil::ui::tokens::{INK, INK_2, INK_3, ORANGE, SEG};
 use sigil_core::Paths;
 use sigil_hooks::edit::{self, Field};
 use sigil_hooks::hook as files;
@@ -20,27 +20,12 @@ use super::TabsState;
 use super::hook_rows::{Item, RowKind};
 use crate::panel::Host;
 use crate::panel::below::{empty_line, label};
+use crate::panel::list_row::{self, LIST, MAX_HEIGHT, PICK_PAD};
 use crate::summary::{Line, templates};
 
-/// 7 pt above and below a 20 pt title and an 18 pt result line.
-pub(super) const ROW_HEIGHT: f32 = 52.0;
-const ROW_PAD: f32 = 7.0;
-/// A longer list scrolls inside this height, so the panel stops growing.
-const MAX_HEIGHT: f32 = 5.0 * ROW_HEIGHT;
-/// The design's `.list li` grid, `56px 1fr` with a 12 pt gap.
-const TIME_WIDTH: f32 = 56.0;
-const COLUMN_GAP: f32 = 12.0;
-const DAY_GAP: f32 = 8.0;
-/// The pick's highlight reaches this far past the text, so the text keeps its 20 pt inset.
-const PICK_PAD: f32 = 8.0;
 /// An expanded hook's field and the action rows after the list.
-pub(super) const FIELD_HEIGHT: f32 = 32.0;
-pub(super) const ACTION_HEIGHT: f32 = 36.0;
-const ROW_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(20.0).features(FONT_FEATURES);
-const TIME_TYPE: TextStyle = TextStyle::new(14.5, 400.0)
-    .lh(20.0)
-    .features("'cv11' 1, 'ss01' 1, 'tnum' 1");
-const RESULT_TYPE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features(FONT_FEATURES);
+const FIELD_HEIGHT: f32 = 32.0;
+const ACTION_HEIGHT: f32 = 36.0;
 
 /// One row, cut to what it draws.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -255,7 +240,6 @@ pub fn body(state: &TabsState) -> El {
 
 fn list(state: &TabsState, items: &[Item]) -> El {
     let hooks = &state.hooks;
-    let height: f32 = items.iter().map(|item| item.height()).sum();
     let line = |item: &Item| {
         let picked = hooks.picked.as_deref() == Some(item.id.as_str());
         let line = match (&item.kind, item.hook) {
@@ -276,13 +260,18 @@ fn list(state: &TabsState, items: &[Item]) -> El {
         items.iter().partition(|item| item.hook.is_some());
     col()
         .key("list")
-        .h(height.min(MAX_HEIGHT))
+        .max_h(MAX_HEIGHT)
         .ml(-PICK_PAD)
         .mr(-PICK_PAD)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(col().key("rows").children(own.into_iter().map(line)))
+        .child(
+            col()
+                .key("rows")
+                .growth(GrowthSpec::default())
+                .children(own.into_iter().map(line)),
+        )
         .child(col().key("actions").children(actions.into_iter().map(line)))
 }
 
@@ -316,7 +305,7 @@ fn small_line(id: &str, left: &str, right: &str, picked: bool, indented: bool) -
         ACTION_HEIGHT
     };
     let inset = if indented {
-        PICK_PAD + TIME_WIDTH + COLUMN_GAP
+        PICK_PAD + LIST.lead_width + LIST.gap
     } else {
         PICK_PAD
     };
@@ -327,14 +316,14 @@ fn small_line(id: &str, left: &str, right: &str, picked: bool, indented: bool) -
         .h(height)
         .pl(inset)
         .pr(PICK_PAD)
-        .gap(COLUMN_GAP)
+        .gap(LIST.gap)
         .center_y()
         .radius(7.0)
         .fill(fill(picked))
         .child(
             text(left.to_owned())
                 .key("left")
-                .font(ROW_TYPE)
+                .font(LIST.text)
                 .color(ink.into())
                 .truncate()
                 .grow(1.0),
@@ -343,7 +332,7 @@ fn small_line(id: &str, left: &str, right: &str, picked: bool, indented: bool) -
         line = line.child(
             text(right.to_owned())
                 .key("right")
-                .font(ROW_TYPE)
+                .font(LIST.text)
                 .color(INK_3.into())
                 .truncate(),
         );
@@ -351,48 +340,26 @@ fn small_line(id: &str, left: &str, right: &str, picked: bool, indented: bool) -
     line
 }
 
+/// The hook's title and when it next runs, or that its last run failed, on one line. Picked, it
+/// opens to the last result.
 fn hook_line(line: &Row, picked: bool) -> El {
     let title_ink = if line.off { INK_2 } else { INK };
-    let title = row()
-        .child(
-            text(line.title.clone())
-                .font(ROW_TYPE)
-                .color(title_ink.into())
-                .truncate(),
-        )
-        .children(line.day.as_ref().map(|day| {
-            text(day.clone())
-                .key("day")
-                .font(ROW_TYPE)
-                .color(INK_3.into())
-                .ml(DAY_GAP)
-        }));
-    let result_color: Color = if line.failed { ORANGE } else { INK_3 }.into();
-    row()
+    // A file that did not load says so in its time column already.
+    let failed = (line.failed && line.id.is_some()).then(|| "failed".to_owned());
+    let tail: String = line
+        .day
+        .iter()
+        .chain(&failed)
+        .map(|words| format!(" · {words}"))
+        .collect();
+    let ink = if line.failed { ORANGE } else { INK_3 };
+    list_row::Line::new(line.title.clone(), title_ink)
+        .lead(line.time.clone(), INK_3)
+        .tail(Some(tail), ink)
+        .detail(Some(line.result.clone()), ink)
+        .picked(picked)
+        .el(&LIST)
         .key(line.key.clone())
-        .w_full()
-        .h(ROW_HEIGHT)
-        .px(PICK_PAD)
-        .py(ROW_PAD)
-        .gap(COLUMN_GAP)
-        .items_start()
-        .radius(7.0)
-        .fill(fill(picked))
-        .child(
-            text(line.time.clone())
-                .font(TIME_TYPE)
-                .color(INK_3.into())
-                .w(TIME_WIDTH),
-        )
-        .child(
-            col().grow(1.0).child(title).child(
-                text(line.result.clone())
-                    .key("result")
-                    .font(RESULT_TYPE)
-                    .color(result_color)
-                    .truncate(),
-            ),
-        )
 }
 
 #[cfg(test)]
