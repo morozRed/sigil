@@ -21,12 +21,14 @@ const ogImage = new URL("/og.png", Astro.site).href;
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     {
       scene && (
         <script is:inline>
-          // Decide the layout before first paint, so wide screens never flash the flowing layout.
-          if (matchMedia("(min-width: 900px) and (min-aspect-ratio: 5/4)").matches) document.documentElement.classList.add("stage");
+          // Decide the layout before first paint, so neither desktop nor mobile flashes a fallback.
+          document.documentElement.classList.add(
+            matchMedia("(min-width: 960px) and (min-height: 580px) and (min-aspect-ratio: 5/4)").matches ? "stage" : "compact"
+          );
         </script>
       )
     }

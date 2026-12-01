@@ -1,15 +1,17 @@
 /*
-  The landing page is one 1440 × 900 scene (Pencil "Landing", ported from sigil-landing.html).
-  - Default (no JS, phones, portrait tablets): the pitch flows as a normal page with a still of the panel.
-  - html.stage (set by the script on wide, landscape viewports): the animated scene, scaled to fit.
+  The landing page has two live modes plus a zero-JS fallback:
+  - Default (no JS): the pitch flows as a normal page with a still of the panel.
+  - html.compact (phones, Surface Duo, portrait tablets, landscape phones): the same live interactive story,
+    re-composed for touch, narrow widths, safe areas, and crisp mobile typography.
+  - html.stage (wide landscape desktop >= 960×580): the 1440 × 900 Pencil "Landing" scene, scaled to fit.
 */
 @property --load { syntax: '<number>'; inherits: true; initial-value: 0; }
 
-/* ── Appearance shared by both layouts. */
-.copy h1 { margin: 0; font-size: 92px; line-height: 0.98; font-weight: 600; letter-spacing: -0.045em; }
+/* ── Appearance shared by all layouts. */
+.copy h1 { margin: 0; font-size: 92px; line-height: 0.98; font-weight: 600; letter-spacing: -0.04em; text-wrap: balance; }
 .copy p { margin: 28px 0 0; font-size: 19px; line-height: 1.5; color: var(--dim); }
 
-/* Why it is worth having, in three beats. Each one lights up while the panel on the right is doing it. */
+/* Why it is worth having, in three beats. Each one lights up while the panel is doing it. */
 .beats { list-style: none; margin: 30px 0 0; padding: 0; }
 .beats li { display: flex; align-items: center; min-height: 38px; font-size: 15px; color: var(--dim); transition: color 360ms var(--ease-out); }
 .beats .k { width: 118px; flex: none; display: flex; gap: 4px; }
@@ -23,27 +25,172 @@
 
 .cta { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 24px; margin-top: 32px; }
 .cta .ghost { color: var(--dim); font-size: 15px; }
-.fine { margin-top: 24px; font: 400 13px var(--mono); color: var(--faint); letter-spacing: 0; }
+.fine { margin-top: 24px; font: 400 13px var(--mono); color: var(--faint); letter-spacing: 0; line-height: 1.5; }
 .fine code { font: inherit; }
 
-/* ── Default layout: a plain, readable page. */
-.scene { max-width: 680px; margin: 0 auto; padding: 24px 20px 56px; }
-.scene .topbar { margin-bottom: 64px; }
-.copy h1 { font-size: clamp(48px, 12.5vw, 92px); }
-.copy p { max-width: 500px; font-size: clamp(17px, 4.4vw, 19px); }
-.beats li { padding: 6px 0; }
-.shot { margin: 56px 0 0; }
+/* ── Flowing base layout (used by no-JS fallback and html.compact). */
+.scene {
+  max-width: 660px;
+  margin: 0 auto;
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(clamp(16px, 4.8vw, 32px), env(safe-area-inset-right))
+    max(52px, env(safe-area-inset-bottom))
+    max(clamp(16px, 4.8vw, 32px), env(safe-area-inset-left));
+}
+.scene .topbar { margin-bottom: clamp(22px, 5.5vw, 44px); }
+.copy h1 { font-size: clamp(40px, 11vw, 72px); line-height: 0.99; letter-spacing: -0.038em; }
+.copy p { margin-top: clamp(16px, 4vw, 24px); max-width: 520px; font-size: clamp(16px, 4.2vw, 19px); }
+.beats { margin-top: clamp(20px, 5vw, 28px); display: flex; flex-direction: column; gap: 10px; }
+.beats li { display: grid; grid-template-columns: 120px 1fr; align-items: start; gap: 14px; min-height: 0; padding: 2px 0; line-height: 1.45; }
+.beats .k { width: auto; padding-top: 1px; }
+.cta { margin-top: clamp(24px, 5.5vw, 30px); gap: 12px 20px; }
+.fine { margin-top: 18px; font-size: 12.5px; }
+.shot { margin: 40px 0 0; }
 .shot img { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line-2); box-shadow: 0 30px 70px #000000a8; }
-html:not(.stage) :is(.glow, #asks, #panel, #relief, #keys, #replay, #count) { display: none; }
 
-@media (max-width: 420px) {
-  .beats li { flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px 0; }
-  .beats .k { width: auto; }
+/* No-JS fallback hides the interactive theater; JS modes hide the static screenshot. */
+html:not(.stage):not(.compact) :is(.glow, .demo, #count) { display: none; }
+html.compact :is(.glow, .shot, #count, #relief) { display: none; }
+
+@media (max-width: 450px) {
+  .beats { gap: 14px; }
+  .beats li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0; }
+  .beats .k { padding-top: 0; }
+  .cta { flex-direction: column; align-items: stretch; gap: 12px; }
+  .cta .btn { width: 100%; justify-content: center; height: 50px; }
+  .cta .ghost { font-size: 14px; }
 }
 
-/* ── Stage layout. */
+@media (max-height: 560px) and (min-width: 540px) {
+  .scene .topbar { margin-bottom: 18px; }
+  .copy h1 { font-size: clamp(38px, 8vw, 56px); }
+}
+
+/* ── Compact / mobile interactive theater (iPhone, Surface Duo, portrait tablet, landscape phone). */
+html.compact .demo {
+  margin-top: clamp(28px, 6.5vw, 44px);
+  position: relative;
+}
+
+html.compact .demo-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin-bottom: 4px;
+}
+html.compact .demo-head .sp { flex: 1; }
+html.compact .demo-status {
+  font-size: 13.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  transition: color 260ms var(--ease-out), opacity 220ms var(--ease-out);
+}
+html.compact .demo-status[data-tone="off"] { opacity: 0; }
+html.compact .demo-status[data-tone="alert"] { color: var(--alert); opacity: 1; }
+html.compact .demo-status[data-tone="calm"] { color: var(--text); opacity: 1; }
+html.compact .demo-status[data-tone="hint"] { color: var(--dim); opacity: 1; }
+
+html.compact .demo-canvas {
+  position: relative;
+  width: 100%;
+  min-height: 320px;
+}
+
+html.compact .demo-glow {
+  position: absolute;
+  inset: -64px -16px;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.94);
+  transition: opacity 650ms var(--ease-out), transform 850ms var(--ease-out);
+  background: radial-gradient(
+    closest-side at 50% 48%,
+    rgba(255, 106, 31, 0.21) 0%,
+    rgba(255, 106, 31, 0.085) 44%,
+    rgba(255, 106, 31, 0.02) 74%,
+    transparent 100%
+  );
+}
+html.compact.calm .demo-glow {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 1600ms cubic-bezier(0.22, 1, 0.36, 1), transform 2000ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.compact #panel {
+  position: relative;
+  left: auto;
+  top: auto;
+  width: 100%;
+  container-type: inline-size;
+  container-name: panel;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.65);
+}
+
+html.compact #asks {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 45%;
+}
+
+html.compact .ask {
+  max-width: calc(100% - 8px);
+  height: 2.85em;
+  padding: 0 0.78em 0 0.55em;
+}
+html.compact .ask .tile { margin-right: 0.48em; }
+html.compact .ask .ch { flex: none; margin-right: 0.45em; }
+html.compact .ask .tx { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+html.compact .ask.kept { font-size: 13.5px; height: 28px; padding: 0; }
+html.compact .ask.kept .tile,
+html.compact .ask.kept .ch { margin-right: 0; }
+html.compact .ask.kept time { width: 48px; max-width: 48px; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+html.compact #keys {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  margin-top: 14px;
+  width: 100%;
+  min-height: 50px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  justify-content: space-between;
+  gap: 10px;
+  box-sizing: border-box;
+  transition: border-color 220ms ease, background-color 220ms ease, transform 140ms var(--ease-out);
+}
+html.compact #keys span#keyhint { margin-left: 0; font-size: 13.5px; text-align: right; color: var(--dim); }
+html.compact .peak #keys { border-color: rgba(255, 106, 31, 0.45); }
+html.compact .peak #keys span#keyhint { color: var(--text); }
+html.compact #keys:active { transform: scale(0.99); border-color: var(--ember); }
+
+html.compact #replay {
+  position: static;
+  right: auto;
+  bottom: auto;
+  min-height: 44px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  color: var(--dim);
+}
+html.compact #replay:active { color: var(--text); }
+
+/* ── Desktop stage layout (>= 960×580 landscape). */
 html.stage, html.stage body { height: 100%; overflow: hidden; }
 html.stage body { position: relative; }
+html.stage .demo,
+html.stage .demo-head,
+html.stage .demo-canvas { display: contents; }
+html.stage .demo-status,
+html.stage .demo-glow { display: none; }
 
 /* Full-viewport ambient glow so it never clips at the 1440 × 900 stage boundary. */
 html.stage .glow {
@@ -89,12 +236,19 @@ html.stage:not(.ready) .scene { opacity: 0; }
 html.stage .shot { display: none; }
 
 html.stage .topbar { position: absolute; left: 72px; right: 72px; top: 38px; margin: 0; z-index: 2; }
+html.stage .topbar .brand,
+html.stage .topbar a.link { min-height: 0; padding: 0; }
 
 /* The pitch. The page itself is what gets buried. */
 html.stage .copy { position: absolute; left: 96px; top: 150px; width: 600px; z-index: 1; opacity: calc(1 - var(--load) * 0.62); }
-html.stage .copy h1 { font-size: 92px; }
-html.stage .copy p { width: 500px; font-size: 19px; }
-html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
+html.stage .copy h1 { font-size: 92px; line-height: 0.98; letter-spacing: -0.04em; text-wrap: initial; }
+html.stage .copy p { margin-top: 28px; width: 500px; max-width: none; font-size: 19px; }
+html.stage .beats { margin-top: 30px; display: block; gap: 0; }
+html.stage .beats li { display: flex; align-items: center; gap: 0; height: 38px; min-height: 0; padding: 0; line-height: normal; }
+html.stage .beats .k { width: 118px; padding-top: 0; }
+html.stage .cta { flex-direction: row; align-items: center; margin-top: 32px; gap: 16px 24px; }
+html.stage .cta .btn { width: auto; height: 48px; }
+html.stage .fine { margin-top: 24px; font-size: 13px; }
 
 /* ── Things asking to be remembered. Each one is a single element for its whole life:
       it arrives as a notification and ends as a line in Sigil. */
@@ -217,6 +371,7 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   font-size: 13px;
   color: var(--faint);
   letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
   transition: max-width 380ms var(--ease-drawer), opacity 220ms var(--ease-out) 150ms;
 }
 .ask.head { border-style: dashed; border-color: #4a4a4a; background: #121211; }
@@ -251,7 +406,7 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
 }
 .ask.gone { opacity: 0; filter: blur(2px); }
 
-/* ── Sigil. */
+/* ── Sigil panel. */
 #panel {
   position: absolute;
   left: 780px;
@@ -299,11 +454,11 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   0% { color: var(--ember); transform: scale(1.06); }
   100% { color: var(--faint); transform: scale(1); }
 }
-.ph { display: flex; align-items: center; gap: 2px; }
-.caret { width: 1.5px; height: 20px; background: var(--ember); animation: blink 1s steps(2) infinite; }
+.ph { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.caret { width: 1.5px; height: 20px; background: var(--ember); flex: none; animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .bar .sp { flex: 1; }
-.bar .hint { font-size: 12px; display: inline-block; transition: color 180ms ease; }
+.bar .hint { font-size: 12px; display: inline-block; flex: none; transition: color 180ms ease; }
 
 .tabs { display: flex; align-items: center; gap: 20px; height: 44px; padding: 0 20px; font-size: 14px; font-weight: 500; color: var(--dim); }
 .tabs .on { color: var(--text); font-weight: 600; }
@@ -319,6 +474,7 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   border: 1px solid var(--line);
   border-radius: 8px;
   font-size: 13px;
+  flex: none;
 }
 .vs-pill {
   position: absolute;
@@ -333,7 +489,9 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   pointer-events: none;
 }
 .summary .vs-pill { transform: translateX(0%); }
-.vs span {
+.vs button {
+  all: unset;
+  box-sizing: border-box;
   position: relative;
   z-index: 1;
   padding: 4px 12px;
@@ -341,11 +499,13 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   border-radius: 6px;
   color: var(--dim);
   font-weight: 500;
+  cursor: pointer;
   transition: color 240ms var(--ease-out);
 }
+.vs button:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 .vs .l, .summary .vs .s { color: var(--text); font-weight: 600; }
 .summary .vs .l { color: var(--dim); font-weight: 500; }
-.tabs .gear { width: 15px; height: 15px; }
+.tabs .gear { width: 15px; height: 15px; flex: none; }
 
 #body { position: relative; }
 #list { height: 0; transition: height 420ms var(--ease-drawer); }
@@ -365,10 +525,16 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   filter: blur(0);
   transition-delay: var(--d, 180ms);
 }
-.shead { display: flex; align-items: center; height: 34px; font-size: 13px; color: var(--dim); }
+.shead { display: flex; align-items: center; height: 34px; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .shead .sp { flex: 1; }
 .shead span:last-child { color: var(--faint); }
 .srow {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  width: calc(100% + 16px);
   display: flex;
   align-items: center;
   height: 34px;
@@ -377,8 +543,10 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   border-radius: 7px;
   white-space: nowrap;
   cursor: pointer;
+  text-align: left;
   transition: background-color 160ms ease;
 }
+.srow:active { background-color: rgba(255, 255, 255, 0.06); }
 @media (hover: hover) and (pointer: fine) {
   .srow:hover { background-color: rgba(255, 255, 255, 0.04); }
 }
@@ -408,7 +576,7 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   transform: none;
   transition-delay: calc(var(--i, 0) * 45ms + 60ms);
 }
-.snote time { width: 52px; flex: none; font-size: 12px; color: var(--faint); letter-spacing: 0; }
+.snote time { width: 52px; flex: none; font-size: 12px; color: var(--faint); letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .stream.openx .sname i { transform: rotate(90deg); color: var(--ember); }
 .ribbon { display: flex; align-items: center; height: 32px; font-size: 13px; color: var(--faint); white-space: nowrap; }
 .ribbon span:first-child { width: 150px; flex: none; }
@@ -418,8 +586,72 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
 .pfoot span { display: flex; align-items: center; gap: 6px; }
 .pfoot kbd { font: 600 10px var(--sans); color: var(--dim); background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 4px; padding: 1px 5px; }
 
+/* ── Panel container adaptation: narrow panels (iPhones, Surface Duo portrait) reflow rows so nothing clips. */
+@container panel (max-width: 500px) {
+  .bar { height: 44px; padding: 0 14px 0 12px; gap: 10px; font-size: 15px; }
+  .bar svg { width: 20px; height: 20px; }
+  .caret { height: 18px; }
+  .tabs { height: 42px; padding: 0 14px; gap: 12px; font-size: 13.5px; }
+  .vs { font-size: 12.5px; }
+  .vs button { padding: 5px 10px; }
+  #summary { padding: 4px 14px 0; }
+  .shead { height: auto; min-height: 30px; padding: 4px 0; font-size: 12px; gap: 8px; }
+  .srow {
+    width: calc(100% + 16px);
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas: "name due" "stat stat";
+    row-gap: 3px;
+    column-gap: 10px;
+    height: auto;
+    min-height: 48px;
+    padding: 8px 8px;
+    margin: 2px -8px;
+    white-space: normal;
+    align-items: baseline;
+  }
+  .sname { grid-area: name; width: auto; font-size: 14.5px; font-weight: 500; }
+  .sdue { grid-area: due; margin-left: 0; font-size: 12.5px; color: var(--text-2); justify-self: end; }
+  .sstat { grid-area: stat; white-space: normal; overflow: visible; text-overflow: clip; font-size: 13.5px; line-height: 1.4; color: var(--dim); }
+  .snote {
+    height: auto;
+    min-height: 26px;
+    padding: 4px 0 4px 12px;
+    align-items: flex-start;
+    white-space: normal;
+    line-height: 1.4;
+  }
+  .snote:last-child { padding-bottom: 10px; }
+  .snote time { width: 44px; font-size: 12px; padding-top: 1px; }
+  .ribbon {
+    height: auto;
+    padding: 8px 0 4px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    white-space: normal;
+    line-height: 1.4;
+  }
+  .ribbon span:first-child { width: auto; color: var(--dim); font-weight: 500; font-size: 12px; }
+  .pfoot { padding: 0 14px; height: 34px; font-size: 11.5px; }
+}
+
+@container panel (max-width: 355px) {
+  .tabs { padding: 0 12px; gap: 8px; font-size: 12.5px; }
+  .tabs .gear { display: none; }
+  .vs { font-size: 11.5px; }
+  .vs button { padding: 4px 7px; }
+  .pfoot .pfoot-switch { display: none; }
+}
+
+@media (max-width: 360px) {
+  html.compact #keys { padding: 10px 12px; gap: 8px; }
+  html.compact #keys span#keyhint { font-size: 12.5px; white-space: nowrap; }
+}
+
 /* The way out is always in the same place, and it is the one thing that never dims. */
 #keys { all: unset; display: flex; position: absolute; left: 96px; bottom: 34px; align-items: center; gap: 6px; z-index: 8; cursor: pointer; font-size: 14px; color: var(--dim); }
+#keys .kbds { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 #keys:focus-visible { outline: 2px solid var(--ember); outline-offset: 6px; border-radius: 8px; }
 #keys kbd {
   font: 500 13px var(--sans);
@@ -431,9 +663,9 @@ html.stage .beats li { height: 38px; min-height: 0; padding: 0; }
   padding: 5px 10px;
   transition: transform 110ms var(--ease-out), border-color 180ms ease, box-shadow 220ms var(--ease-out);
 }
-#keys span { margin-left: 8px; transition: color 240ms ease; }
+#keys span#keyhint { margin-left: 8px; transition: color 240ms ease; }
 .peak #keys kbd { animation: invite 1400ms ease-in-out infinite; }
-.peak #keys span { color: var(--text); }
+.peak #keys span#keyhint { color: var(--text); }
 @keyframes invite {
   50% { border-color: var(--ember); box-shadow: 0 0 14px rgba(255, 106, 31, 0.22); }
 }
