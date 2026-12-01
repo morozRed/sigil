@@ -18,6 +18,7 @@ fn run(dir: &Path, events: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sigil"))
         .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", dir.join("home"))
+        .env("SIGIL_REDUCE_MOTION", "0")
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
         .arg(&script)

@@ -481,9 +481,27 @@ pub fn animates() -> bool {
     !reduces_motion()
 }
 
-/// `defaults` and the `SIGIL_REDUCE_MOTION=1` override, which is what a headless run has.
+fn env_reduce_motion(val: Option<&std::ffi::OsStr>) -> Option<bool> {
+    match val.and_then(|v| v.to_str()) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// `defaults` and the `SIGIL_REDUCE_MOTION` (`1` or `0`) override, which headless runs use.
 fn reduces_motion() -> bool {
-    std::env::var_os("SIGIL_REDUCE_MOTION").is_some_and(|v| v == "1") || sigil_mac::reduce_motion()
+    if let Some(override_on) = env_reduce_motion(std::env::var_os("SIGIL_REDUCE_MOTION").as_deref())
+    {
+        return override_on;
+    }
+    // Unit tests drive the animated opening directly and test reduced motion through
+    // `OpeningState::new(_, true)`, so they must not inherit the host Mac's Accessibility
+    // setting (for example, GitHub Actions macOS runners have Reduce Motion enabled).
+    if cfg!(test) {
+        return false;
+    }
+    sigil_mac::reduce_motion()
 }
 
 #[cfg(test)]

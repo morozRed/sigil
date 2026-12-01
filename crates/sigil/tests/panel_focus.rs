@@ -35,7 +35,7 @@ fn at(dir: &Path, mark: &str) -> (Value, PathBuf) {
         .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", &home)
         .env_remove("SIGIL_PERF")
-        .env_remove("SIGIL_REDUCE_MOTION")
+        .env("SIGIL_REDUCE_MOTION", "0")
         .args(["panel", "--script"])
         .arg(script)
         .args(["--realtime", "--tree"])

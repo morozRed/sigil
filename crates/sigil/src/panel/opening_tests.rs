@@ -712,3 +712,14 @@ fn motion_gate() {
         ALLOW,
     );
 }
+
+#[test]
+fn reduce_motion_env_override_parses_explicit_zero_and_one() {
+    use std::ffi::OsStr;
+
+    assert_eq!(env_reduce_motion(Some(OsStr::new("1"))), Some(true));
+    assert_eq!(env_reduce_motion(Some(OsStr::new("0"))), Some(false));
+    assert_eq!(env_reduce_motion(Some(OsStr::new(""))), None);
+    assert_eq!(env_reduce_motion(Some(OsStr::new("yes"))), None);
+    assert_eq!(env_reduce_motion(None), None);
+}
