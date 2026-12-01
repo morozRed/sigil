@@ -1,0 +1,22 @@
+[package]
+name = "sigil-agents"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+jiff = { version = "0.2.42", features = ["serde"] }
+libc = "0.2.191"
+serde = { version = "1.0.229", features = ["derive"] }
+# `preserve_order` keeps the user's key order when tracking.rs rewrites their settings file.
+serde_json = { workspace = true, features = ["preserve_order"] }
+serde_yaml_ng = "0.10.0"
+sigil-core = { path = "../sigil-core" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[[bench]]
+name = "load"
+harness = false

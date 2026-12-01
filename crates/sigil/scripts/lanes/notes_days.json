@@ -1,0 +1,20 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 1.20, "type": "mark", "name": "today"},
+  {"t": 1.30, "type": "key", "name": "Right"},
+  {"t": 1.60, "type": "mark", "name": "still-today"},
+  {"t": 1.70, "type": "key", "name": "Left"},
+  {"t": 2.00, "type": "mark", "name": "yesterday"},
+  {"t": 2.10, "type": "key", "name": "Left"},
+  {"t": 2.40, "type": "mark", "name": "earlier"},
+  {"t": 2.50, "type": "key", "name": "Left"},
+  {"t": 2.80, "type": "mark", "name": "first-day"},
+  {"t": 2.90, "type": "key", "name": "Right"},
+  {"t": 3.00, "type": "key", "name": "Right"},
+  {"t": 3.40, "type": "mark", "name": "back"},
+  {"t": 3.50, "type": "key", "name": "Left"},
+  {"t": 3.80, "type": "key", "name": "Escape"},
+  {"t": 4.40, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 5.20, "type": "mark", "name": "resummoned"}
+ ]}

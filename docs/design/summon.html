@@ -1,0 +1,911 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sigil Summon</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens follow the existing Pencil frame: graphite plate, one orange, two greys. */
+:root {
+  --k: 1.4;                     /* motion multiplier: 1.4 normal, 7 in slow motion */
+  --w: 720px;
+  --desk: #0c0c0c;
+  --plate: #1b1b1b;
+  --plate-edge: #3a3a3a;
+  --hair: #2a2a2a;
+  --seg: #242424;
+  --seg-on: #303030;
+  --ink: #f2f2f2;
+  --ink-2: #8e8e8e;
+  --ink-3: #5f5f5f;
+  --orange: #ff6a1f;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --roll: cubic-bezier(.55, 0, .15, 1);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: radial-gradient(90% 70% at 50% 30%, #1d1d1d, var(--desk));
+  color: var(--ink);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* the app you were in, dimmed */
+.window {
+  position: absolute; left: 50%; top: 10vh; transform: translateX(-50%);
+  width: min(1000px, calc(100vw - 40px)); height: 62vh; border-radius: 12px;
+  background: #151515; border: 1px solid #1f1f1f; padding: 48px 56px; opacity: .7;
+}
+.window i { display: block; height: 8px; border-radius: 4px; background: #222; margin-bottom: 16px; }
+
+/* ---------- panel ---------- */
+#panel { position: absolute; top: 20vh; left: 50%; width: var(--w); margin-left: calc(var(--w) / -2); }
+#panel[hidden] { display: none; }
+
+#shell {
+  position: absolute; left: 50%; top: 0; width: 28px; height: 48px;
+  transform: translateX(-50%);
+  background: var(--plate); border: 1px solid var(--plate-edge); border-radius: 14px;
+  box-shadow: 0 30px 80px -20px rgba(0,0,0,.7), 0 2px 10px rgba(0,0,0,.4);
+  overflow: hidden; opacity: 0;
+  transition:
+    width calc(320ms * var(--k)) var(--roll),
+    height calc(340ms * var(--k)) var(--ease),
+    opacity calc(90ms * var(--k)) linear;
+}
+.content { position: absolute; top: -1px; left: 50%; width: var(--w); transform: translateX(-50%); }
+
+.r-input { height: 48px; display: flex; align-items: center; gap: 16px; padding: 0 20px 0 54px; }
+#input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: none; padding: 0;
+  font: 400 17px/24px Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: -.01em;
+  color: var(--ink); caret-color: var(--orange);
+}
+#input::placeholder { color: var(--ink-3); }
+.hint { flex: none; font-size: 13px; color: var(--ink-3); white-space: nowrap; }
+.hint b { font-weight: 500; color: var(--ink-2); margin-left: 4px; }
+
+.r-tabs { height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0 20px; }
+.tabs { display: flex; gap: 6px; margin-left: -8px; }
+.tab {
+  font: 500 15px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
+  padding: 8px; border-radius: 7px; cursor: pointer; transition: color 120ms;
+}
+.tab[aria-selected="true"] { color: var(--ink); }
+.tab:hover { color: var(--ink); }
+.tab .num {
+  display: inline-block; max-width: 0; margin-left: 0; overflow: hidden; vertical-align: baseline;
+  font-size: 12px; font-weight: 400; color: var(--ink-3); opacity: 0;
+  transition: max-width 140ms var(--ease), margin-left 140ms var(--ease), opacity 120ms linear;
+}
+#panel.mods .tab .num { max-width: 28px; margin-left: 6px; opacity: 1; }
+.tabs-end { display: flex; align-items: center; gap: 6px; }
+/* Settings is a gear at the row's right end. Picked, it sits on the segment fill. */
+.tab.gear { display: inline-flex; align-items: center; }
+.tab.gear[aria-selected="true"] { background: var(--seg); }
+.seg { display: flex; gap: 2px; background: #161616; border: 1px solid #2a2a2a; border-radius: 9px; padding: 3px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.5); }   /* a recessed tray, the picked view a raised key */
+.seg button {
+  font: 500 13.5px/1 inherit; font-family: inherit; color: var(--ink-2); background: none; border: 0;
+  padding: 7px 12px; border-radius: 6px; cursor: pointer;
+}
+.seg button[aria-pressed="true"] { color: var(--ink); background: linear-gradient(#313131, #252525);
+  box-shadow: inset 0 0 0 1px #3c3c3c, inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55); }
+.tab.gear[aria-selected="true"] { background: linear-gradient(#313131, #252525);
+  box-shadow: inset 0 0 0 1px #3c3c3c, inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55); }
+
+.r-body { padding: 18px 20px 26px; min-height: 120px; }
+.label { font-size: 13.5px; color: var(--ink-2); margin: 0 0 12px; }
+/* Every tab's Summary reads in the capture field's size. An empty one is a dim line, as the lists say it. */
+.summary { margin: 0; font-size: 17px; line-height: 27px; font-weight: 450; letter-spacing: -.01em; color: var(--ink-2); }
+.summary .hi { color: var(--ink); }
+.summary .warn { color: var(--orange); }
+/* The Today Summary is a calm 3-column briefing (summary_view.rs): a deterministic headline + as-of bar,
+   live Waiting agents in orange, then work streams (172px name | flex gist | 116px right-aligned ball/due)
+   and compact Landed / Resting ribbons above the fold. Clicking a stream (or → / ↵) expands its threads
+   inline under the gist column; hovering a thread cross-fades its right column to edit · done · notes.
+   Notes → List rows also hover-reveal edit · open on the right; single click expands, second click or
+   double-click edits in place via Effect::EditNote. */
+.sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0;
+  max-height: 272px; overflow-y: auto;   /* the Notes list's height, so the body scrolls and the footer never covers it */
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+.sections dt { font-size: 13.5px; line-height: 22px; color: var(--ink-3); }
+.sections dd { margin: 0; min-width: 0; font-size: 15px; line-height: 22px; color: var(--ink-2); }
+.sections dd > span { display: block; min-width: 0; }
+.sections dd > span.np { display: grid; grid-template-columns: 20px 1fr; }
+.sections dd > span + span { margin-top: 4px; }
+.sections dd > span[data-thread] { margin-left: -8px; margin-right: -8px; padding: 0 8px; border-radius: 7px; }
+.sections dd .tl { color: var(--ink-2); }
+.sections dd .tl.off { color: var(--ink-3); }
+.sections dd .tl.warn { color: var(--orange); }
+.sections dd > span.pick .more { padding-bottom: 2px; }
+.sections dd > span.pick { background: var(--seg); }
+.sections .agent { color: var(--ink-2); }
+.sections .hi { color: var(--ink); }
+.sections .warn { color: var(--orange); }
+/* A plan of two or more items is numbered. A single item has no number and lines up with the other sections. */
+.sections .n { width: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+/* While the first state builds, one still line. The star spinning says Sigil is working. */
+.sections-empty { margin: 0; font-size: 13.5px; color: var(--ink-3); }
+.sections .off, .sections .off .hi { color: var(--ink-3); }
+/* list_row.rs, the same row in every list: one line, the title cut with "…" and at most a short dim tail
+   kept beside it (a time, "· today", "· due Fri", never a sentence). Nothing unpicked wraps. The picked row
+   opens: its title whole, then its detail wrapped under it, one row at a time. */
+.r1 { display: flex; min-width: 0; }
+.r1 > .ti { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r1 > .tl { flex: none; white-space: pre; color: var(--ink-3); }
+.r1 > .tl.warn { color: var(--orange); }
+.pick > .r1, .pick > * > .r1 { display: block; }   /* the whole title wraps, its tail running on after it */
+.pick > .r1 > .ti, .pick > * > .r1 > .ti { white-space: normal; overflow-wrap: anywhere; }
+.more { display: none; margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
+.more.warn { color: var(--orange); }
+.pick > .more, .pick > * > .more { display: block; }
+.list { margin: 0; padding: 0; list-style: none; max-height: 272px; overflow-y: auto; }
+.list li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 0; font-size: 14.5px; line-height: 20px; }
+.list li > span { min-width: 0; }
+.list li.pick { background: var(--seg); margin: 0 -8px; padding: 7px 8px; border-radius: 7px; }   /* notes.rs PICK_PAD */
+.list time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.list .warn { color: var(--orange); }
+/* The Agents tab's row (agents_view.rs): the headline, then where the session stands as its tail. Picked, what
+   it is doing or last said opens under it. */
+
+.r-foot {
+  height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 0 20px; border-top: 1px solid var(--hair); font-size: 12.5px; color: var(--ink-3); white-space: nowrap;
+}
+.keys { display: flex; gap: 8px; align-items: center; }
+.keys > span { padding: 2px 4px; border-radius: 8px; cursor: pointer; }
+.keys > span:hover { background: rgba(255,255,255,.04); }
+/* A key is a raised cap (ui/keycap.rs): lit top edge, darker base, soft drop shadow. */
+.cap, .keys b {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px;
+  margin-right: 7px; border-radius: 6px; font: 500 12px/1 inherit; font-family: inherit; color: var(--ink-2);
+  background: linear-gradient(#313131, #252525); border: 1px solid #3c3c3c;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.55);
+}
+/* What a mode edits, in front of the field, so it no longer reads as the capture field. */
+.chip { flex: none; height: 26px; padding: 0 9px; margin-right: 10px; display: inline-flex; align-items: center;
+  border-radius: 7px; background: var(--seg-on); border: 1px solid rgba(255,106,31,.45); font-size: 13.5px; font-weight: 500; color: var(--ink); }
+.chip[hidden] { display: none; }
+
+/* ---------- Settings and Hooks rows ----------
+   Rows reach 8 pt past the text so the pick's fill does not eat the 20 pt inset.
+   Settings: 36 pt rows (7 pt above and below a 22 pt line), 34 pt section labels, 8 rows visible.
+   Hooks: 34 pt rows (one 20 pt line: the title and when it next runs), 36 pt sub-rows. The picked hook opens
+   to show its last result. Longer lists scroll. */
+.rows { margin: 0 -8px; overflow: hidden; }
+#body[data-tab="settings"] .rows { height: 288px; }
+#body[data-tab="hooks"] .rows { max-height: 272px; overflow-y: auto; }
+.srow {
+  display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 8px; border-radius: 7px;
+  font-size: 14.5px; line-height: 20px; color: var(--ink);
+}
+.srow .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .r { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.srow, .hrow { cursor: pointer; }
+.srow:hover, .hrow:hover { background: rgba(255,255,255,.035); }
+.srow.pick, .hrow.pick { background: var(--seg); }
+.srow .chev { flex: none; color: var(--ink-3); }      /* opens an editor or a choice */
+.srow.pick .r, .srow.pick .chev { color: var(--ink-2); }
+.srow .r.warn, .srow.pick .r.warn { color: var(--orange); }   /* a failed agent's reason */
+.srow.warn .l { color: var(--orange); }
+.slabel { height: 34px; padding: 0 8px; display: flex; align-items: flex-end; }
+.slabel span { margin-bottom: 6px; font-size: 13.5px; line-height: 16px; color: var(--ink-2); }
+.slabel { justify-content: space-between; gap: 12px; }
+.slabel .about { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hrow { display: grid; grid-template-columns: 56px 1fr; gap: 12px; padding: 7px 8px; border-radius: 7px; }
+.hrow > span { min-width: 0; }
+.hrow time { font-size: 14.5px; line-height: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.hrow .ti { font-size: 14.5px; line-height: 20px; color: var(--ink); }
+.hrow .tl { font-size: 14.5px; line-height: 20px; }
+.hrow.off time, .hrow.off .ti { color: var(--ink-3); }   /* a disabled hook dims, and its time reads "Off" */
+.srow.sub { padding-left: 76px; }                         /* sub-rows line up under the title */
+.srow.sub .l { color: var(--ink-2); }
+.hint.warn, .hint.warn b { color: var(--orange); }
+.seg[hidden] { display: none; }
+
+/* everything below the input waits for the panel to extend */
+.r-tabs, .r-body, .r-foot { opacity: 0; transform: translateY(-4px); transition: opacity calc(160ms * var(--k)) ease-out, transform calc(220ms * var(--k)) var(--ease); }
+.r-input > * { opacity: 0; transition: opacity calc(150ms * var(--k)) ease-out; }
+
+#panel[data-stage="field"] .r-input > *,
+#panel[data-stage="full"] .r-input > * { opacity: 1; transition-delay: calc(140ms * var(--k)); }
+#panel[data-stage="full"] .r-tabs { opacity: 1; transform: none; transition-delay: calc(40ms * var(--k)); }
+#panel[data-stage="full"] .r-body { opacity: 1; transform: none; transition-delay: calc(90ms * var(--k)); }
+#panel[data-stage="full"] .r-foot { opacity: 1; transform: none; transition-delay: calc(170ms * var(--k)); }
+#panel[data-stage="field"] .r-input > *, #panel[data-stage="full"] .r-input > * { transition-delay: calc(140ms * var(--k)); }
+
+/* ---------- the sigil ---------- */
+/* Settled, the star is a button: a click reads the new notes into the Summary now (as ⌘R does), ignoring
+   summary.refresh_minutes, and Shift with the click (or ⌘⇧R) rebuilds it from every note. The field stays focused. It spins a sixth at a time while Sigil works (the summary agent, or a hook the user
+   started), so every rest looks like the star at rest. No summary agent: it is not a button. */
+#badge {
+  position: absolute; top: 10px; left: 14px; width: 28px; height: 28px; pointer-events: none;
+  translate: calc(var(--w) / 2 - 28px) 0; rotate: 0deg; scale: .7; opacity: 0;
+  transition:
+    translate calc(320ms * var(--k)) var(--roll),
+    rotate calc(320ms * var(--k)) var(--roll),
+    scale calc(160ms * var(--k)) var(--ease),
+    opacity calc(120ms * var(--k)) linear;
+}
+#badge svg { display: block; width: 28px; height: 28px; overflow: visible; }
+#badge .star { fill: none; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
+  transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1); }
+#badge.drawn .star { stroke-dashoffset: 0; }
+#panel[data-stage="full"] #badge.button { pointer-events: auto; cursor: pointer; }
+#badge.busy svg { animation: spin-sixth calc(900ms * var(--k)) infinite; }
+@keyframes spin-sixth {
+  0% { rotate: 0deg; animation-timing-function: cubic-bezier(.32,.72,0,1); }
+  66.67%, 100% { rotate: -60deg; }
+}
+#panel:not([data-stage="off"]) #badge { opacity: 1; scale: 1; }
+#panel[data-stage="field"] #badge, #panel[data-stage="full"] #badge { translate: 0 0; rotate: -360deg; }
+#panel[data-stage="field"] #shell, #panel[data-stage="full"] #shell {
+  top: 0; left: 50%; width: var(--w); height: 48px; border-radius: 14px; opacity: 1;
+}
+
+#toast {
+  position: absolute; top: 46px; left: 50%; transform: translateX(-50%);
+  font-size: 12.5px; color: var(--ink-2); white-space: nowrap; opacity: 0;
+  transition: opacity calc(150ms * var(--k)) linear;
+}
+#toast.on { opacity: 1; }
+
+/* ---------- review controls ---------- */
+.controls {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 18px; flex-wrap: wrap; justify-content: center;
+  width: max-content; max-width: calc(100vw - 32px); padding: 9px 14px;
+  border-radius: 12px; background: #161616; border: 1px solid #262626; font-size: 12.5px; color: var(--ink-2);
+}
+.controls button { font: inherit; color: var(--ink); background: #232323; border: 1px solid #2e2e2e; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+.controls select { font: inherit; color: var(--ink); background: #232323; border: 1px solid #2e2e2e; border-radius: 7px; padding: 4px 6px; }
+.controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.controls :focus-visible, .tab:focus-visible, .seg button:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.stages { display: flex; gap: 12px; margin: 0; padding: 0; list-style: none; color: var(--ink-3); }
+.stages li.lit { color: var(--ink); }
+
+@media (max-width: 560px) {
+  .seg, .keys, .stages { display: none; }
+  .summary { font-size: 22px; line-height: 31px; }
+}
+@media (prefers-reduced-motion: reduce) { :root { --k: 0.001; } }
+</style>
+</head>
+<body>
+<div class="window" aria-hidden="true">
+  <i style="width:34%"></i><i style="width:70%"></i><i style="width:58%"></i><i style="width:76%"></i><i style="width:46%"></i>
+</div>
+
+<div id="panel" data-stage="off" hidden role="dialog" aria-label="Sigil">
+  <div id="shell">
+    <div class="content" id="content">
+      <div class="r-input">
+        <span class="chip" id="chip" hidden></span>
+        <input id="input" autocomplete="off" spellcheck="false" aria-label="Note" placeholder="What just happened?">
+        <span class="hint" id="hint">↵ save</span>
+      </div>
+      <div class="r-tabs">
+        <div class="tabs" role="tablist" id="tabs">
+          <button class="tab" role="tab" data-tab="today" aria-selected="true" aria-keyshortcuts="Meta+1">Notes<span class="num">⌘1</span></button>
+          <button class="tab" role="tab" data-tab="agents" aria-selected="false" aria-keyshortcuts="Meta+2">Agents<span class="num">⌘2</span></button>
+          <button class="tab" role="tab" data-tab="hooks" aria-selected="false" aria-keyshortcuts="Meta+3">Hooks<span class="num">⌘3</span></button>
+        </div>
+        <div class="tabs-end">
+          <div class="seg" id="seg">
+            <button data-view="summary" aria-pressed="true">Summary</button>
+            <button data-view="list" aria-pressed="false">List</button>
+          </div>
+          <button class="tab gear" role="tab" data-tab="settings" aria-label="Settings" aria-selected="false" aria-keyshortcuts="Meta+4 Meta+Comma"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span class="num">⌘4</span></button>
+        </div>
+      </div>
+      <div class="r-body" id="body"></div>
+      <div class="r-foot">
+        <span>Saved locally the moment you type</span>
+        <span class="keys" id="keys"></span>
+      </div>
+    </div>
+  </div>
+  <div id="badge" class="button" role="button" aria-label="Refresh summary">
+    <svg viewBox="0 0 26 26">
+      <path class="star" pathLength="1" stroke-linejoin="round" d="M10.70 9.02 L10.70 1.40 A2.3 2.3 0 0 1 15.30 1.40 L15.30 9.02 L21.90 5.21 A2.3 2.3 0 0 1 24.20 9.19 L17.60 13.00 L24.20 16.81 A2.3 2.3 0 0 1 21.90 20.79 L15.30 16.98 L15.30 24.60 A2.3 2.3 0 0 1 10.70 24.60 L10.70 16.98 L4.10 20.79 A2.3 2.3 0 0 1 1.80 16.81 L8.40 13.00 L1.80 9.19 A2.3 2.3 0 0 1 4.10 5.21 Z"/>
+    </svg>
+  </div>
+  <div id="toast" role="status"></div>
+</div>
+
+<footer class="controls">
+  <ol class="stages" aria-label="Opening stages"><li data-s="1">1 Sigil</li><li data-s="2">2 Roll</li><li data-s="3">3 Field</li><li data-s="4">4 Extend</li></ol>
+  <button id="b-summon" type="button">Summon  ⌘⇧Space</button>
+  <label><input type="checkbox" id="t-slow" autocomplete="off"> Slow motion</label>
+  <label>State <select id="mock" autocomplete="off"></select></label>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const panel = $('#panel'), shell = $('#shell'), badge = $('#badge'), input = $('#input'),
+      hint = $('#hint'), body = $('#body'), toast = $('#toast'), content = $('#content');
+
+/* ---------- content, from the Pencil frame ---------- */
+const S = (cls, t) => `<span class="${cls}">${t}</span>`;
+// A live thread's line, which ↑ ↓ pick and ⌘D closes. `n` is its plan number, `cls` its title's ink, `more` the
+// next step the picked line opens to show. A line with no id is not a thread and is never picked.
+const T = (id, title, tail = '', cls = 'hi', n = '', more = '') => ({ id, title, tail, cls, n, more });
+const tabs = {
+  today: {
+    // "as of" is when a run last brought the summary up to date, not when the newest note was made.
+    label: 'Where things stand · as of 16:12',
+    // Every item is invented. Waiting comes from the live agent sessions, never from the summary agent.
+    sections: [
+      ['Now', [T('t1', 'Benchmarking virtual_rows', '', 'hi', '', 'next: compare 10k rows with the old list')]],
+      ['Plan', [T('t1', 'Benchmarking virtual_rows', '', 'hi', '1', 'next: compare 10k rows with the old list'), { ...T(null, 'Answer Dana on the retry policy', '', 'off', '✓'), off: true }, T('t3', 'Review the focus-return PR', '', 'hi', '3')]],
+      ['Waiting', [{ ...T(null, 'claude-code in rune/docs', ' is waiting on you.'), warn: true }]],
+      ['Open', [T('t4', 'Draft restore loses the cursor when the panel hides mid-word and the draft comes back on the next summon', '', 'hi', '', 'next: a failing test for the caret'), T('t5', 'Atlas for rune/docs', ' · due Friday', 'hi', '', 'next: get the outline reviewed')]],
+      ['From agents', [T('t6', 'Tidy the export module and split its tests', '', 'agent', '', 'next: split the export tests')]],
+      ['Done recently', [T(null, 'Router race fixed', ' · today'), T(null, 'Focus return shipped', ' · Tue')]],
+      ['Gone quiet', [T('t7', 'Pricing page copy', ' · 9 days', 'hi', '', 'next: send the draft to design')]],
+    ],
+    list: [['16:30', 'retro on the sync rewrite: batching halved the write time, but the retry path still counts a failed chunk twice\nask the storage owners about the quota alert\nwrite the empty-batch test first'], ['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
+    /* notes.rs: ⌘F searches every note from the field (not mocked here). The List shows one day at a time, newest day first. ← and → with the field empty step to the
+       nearest day that has notes, never past today, and a summon starts on today. */
+    days: [
+      ['Yesterday', [['18:10', 'for tomorrow: profile the summary cache'], ['10:02', 'paired on the hook scheduler tests']]],
+      ['Mon 16 Nov', [['17:45', 'shipped the search filters'], ['09:20', 'read through the index rebuild path']]],
+    ],
+  },
+  agents: {
+    label: '1 waiting on you · 1 agent running',
+    // agent_card.rs words both: a headline is the session's title, else project/branch.
+    summary: [S('hi', 'Fix router race ') + S('warn', 'needs you: Bash: cargo test') + S('', ' · 3m'), S('hi', 'Atlas on rune/docs ') + S('', 'has run 12m on “make the summary say what…”'), S('hi', 'Assess read models ') + S('', 'finished 5m ago')],
+    // agent_card.rs: the tail is where the session stands, and the picked row opens to what it is doing or said.
+    list: [
+      { tool: 'codex', title: 'Fix router race', tail: ' · needs you', warn: true, more: 'Bash: cargo test · rune/router' },
+      { tool: 'claude', title: 'Atlas on rune/docs, then the summary pages and the panel walkthrough', tail: ' · running 12m', more: '“make the summary say what each session is doing” · rune/docs' },
+      { tool: 'claude', title: 'Assess read models', tail: ' · finished turn 5m ago', more: 'last reply: “Found two slow queries”' },
+    ],
+  },
+  hooks: {
+    label: 'Next runs',
+    summary: [S('hi', 'Morning standup ') + S('', 'at 8:30.'), S('hi', 'End-of-day changelog ') + S('', 'at 18:00.')],
+  },
+  settings: { label: 'Settings' },
+};
+const order = Object.keys(tabs);
+/* plate.rs PROMPTS: the empty field asks one per summon, never the same twice running. The first summon after launch
+   asks the first. From 17:00 the last one is weighted up. In the panel the field is multi-line (Push list): Shift+Enter
+   adds a line, it grows to 5 lines and then scrolls, and the list under it gives up the height. This mock's <input>
+   stays one line. */
+const prompts = ['What just happened?', 'What are you on now?', 'What got done?', "What's next?", 'Anything blocking you?', "What's first tomorrow?"];
+let prompt = 0, summons = 0;
+function nextPrompt() {
+  if (summons++ === 0) return prompt = 0;
+  const weight = i => (i === 5 && new Date().getHours() >= 17 ? 4 : 1);
+  const others = prompts.map((_, i) => i).filter(i => i !== prompt);
+  let roll = Math.random() * others.reduce((sum, i) => sum + weight(i), 0);
+  return prompt = others.find(i => (roll -= weight(i)) < 0) ?? others[0];
+}
+/* st.pick is a row id, kept across renders as the panel keeps it by row id.
+   st.mode is the field's mode: null (the capture field), edit, confirm or record.
+   The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
+const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false, firstRun: false,
+  thread: null, closed: new Set() };
+let draft = '';
+
+/* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
+const cfg = [
+  ['hotkey', 'Summon hotkey', 'cmd+shift+space', 'chord'],
+  ['notes_dir', 'Notes folder', '~/Documents/Sigil', 'path'],
+  ['summary.agent', 'Summary agent', '', 'agent'],
+  ['summary.refresh_minutes', 'Summary refresh', '30', 'num', 'minutes', 'min'],
+  ['summary.timeout_seconds', 'Summary timeout', '90', 'num', 'seconds', 's'],
+  ['updates.check', 'Check for updates', 'true', 'bool'],
+  ['updates.interval_hours', 'Update interval', '24', 'num', 'hours', 'h'],
+  ['updates.install', 'Install updates', 'false', 'bool'],
+];
+/* config.known_agents(): the built-in Claude Code, then the agents config.yaml lists. `status` is what sigil_acp::status
+   read off the UI thread: ready, found · not tried yet, not found, or the reason the last run failed (orange). */
+const agentRows = [
+  { id: 'claude', label: 'Claude Code', about: 'uses your Claude Code login', provider: 'Anthropic', status: 'ready', builtIn: true },
+  { id: 'codex', label: 'codex', cmd: '/opt/homebrew/bin/codex-acp', policy: 'notes and cwd', status: 'not signed in', failed: true },
+];
+const agentWords = a => `${a.builtIn ? a.about : a.cmd} · ${a.status}`;
+const recipient = id => { const a = agentRows.find(x => x.id === id); return a && a.provider ? `${a.label} (${a.provider})` : `${id}'s provider`; };
+const track = { claude: 'Installed', codex: 'Not installed' };
+const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+/* agent_pick.rs: an agent row picks the agent, then a model it offers, then that model's effort, and saves all
+   three at once. The lists are what the agent itself offers (sigil_acp::discover), its own default as Default. */
+const tuning = { 'summary.agent': { model: 'haiku', effort: 'low' } };
+const claudeModels = [['opus', 'Opus 5.5'], ['fable', 'Fable 5.2'], ['sonnet', 'Sonnet 5.5'], ['haiku', 'Haiku 5.5'], ['claude-haiku-4-5-20251001', 'Haiku 4.5', []]];
+const claudeEfforts = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Xhigh'], ['max', 'Max']];
+const effortsOf = m => (claudeModels.find(x => x[0] === m) || [])[2] || claudeEfforts;
+const modelName = m => (claudeModels.find(x => x[0] === m) || [m, m])[1];
+const agentValue = c => { const a = agentRows.find(x => x.id === c[2]); const t = tuning[c[0]];
+  return [a ? a.label : c[2], t.model && modelName(t.model), t.effort && cap(t.effort)].filter(Boolean).join(' · '); };
+const fmt = c => { const [, , raw, kind, , unit] = c; return kind === 'bool' ? (raw === 'true' ? 'On' : 'Off') : !raw ? 'Not set' : kind === 'agent' && tuning[c[0]] ? agentValue(c) : raw + (unit ? ' ' + unit : ''); };
+const cfgRow = key => cfg.find(c => c[0] === key);
+
+const purpose = { 'summary.agent': "Tracks what is open, done and next across your notes" };
+const stepPurpose = { model: { 'summary.agent': 'Which model tracks your notes' },
+  effort: { 'summary.agent': 'How hard it thinks about the summary' } };
+function settingsItems() {
+  const it = [];
+  if (st.mode === 'choose') {                    // an agent setting: what it does, then the agents (editing.rs Choosing)
+    const c = st.target.cfg;
+    const step = st.target.step;
+    if (step === 'model' || step === 'effort') {
+      const who = c[0].split('.')[0];
+      it.push({ label: cap(who) + ' ' + step, about: stepPurpose[step][c[0]] });
+      it.push({ id: 'choice-0', left: 'Default', right: 'Claude Code picks', choice: '', value: true });
+      const list = step === 'model' ? claudeModels : effortsOf(st.target.model);
+      list.forEach(([v, name], i) => it.push({ id: 'choice-' + (i + 1), left: name, right: step === 'model' ? v : '', choice: v, value: true }));
+      return it;
+    }
+    it.push({ label: c[1], about: purpose[c[0]] });
+    agentRows.forEach((a, i) => it.push({ id: 'choice-' + i, left: a.label, right: agentWords(a), rwarn: a.failed, choice: a.id }));
+    it.push({ id: 'choice-custom', left: 'Custom agent…', right: 'any ACP agent, by its command', choice: '+' });
+    if (c[2]) it.push({ id: 'choice-off', left: 'None', right: 'turns it off', choice: '' });
+    return it;
+  }
+  if (st.notices) {
+    it.push({ id: 'notice-error', left: 'config.yaml has an error: line 9: mapping values are not allowed here', warn: true });
+    it.push({ id: 'notice-restart', left: 'Restart Sigil to apply: notes_dir', warn: true, nopick: true });
+  }
+  it.push({ label: 'General' });
+  cfg.forEach(c => it.push({ id: 'setting-' + c[0], left: c[1], right: fmt(c), cfg: c, opens: c[3] !== 'bool' }));
+  it.push({ label: 'Agents', about: 'ACP agents that write the Summary' });
+  agentRows.forEach(a => it.push({ id: 'agent-' + a.id, left: a.label, right: a.builtIn ? agentWords(a) : `${a.cmd} · ${a.policy} · ${a.status}`, rwarn: a.failed, agent: a }));
+  it.push({ id: 'add-agent', left: 'Custom agent…', opens: true });
+  it.push({ label: 'Tracking', about: 'Lists Claude Code and Codex sessions on the Agents tab' });
+  it.push({ id: 'track-claude-code', left: 'Claude Code', right: track.claude, tool: 'claude' });
+  it.push({ id: 'track-codex', left: 'Codex', right: track.codex + (track.codex === 'Installed' ? '' : ' · enable hooks in config.toml'), tool: 'codex' });
+  it.push({ id: 'open-context', left: 'Open context.md', right: 'People, projects & streams for Summary', opens: true });
+  it.push({ id: 'open-config', left: 'Open config.yaml', opens: true });
+  return it;
+}
+
+/* Hooks: the rows the tab's actions work on (Space on/off, → fields, New hook…) */
+const hookRows = [
+  { id: 'standup', time: '08:30', title: 'Morning standup', day: 'tomorrow', res: 'ran 41 s, today 08:30', on: true,
+    f: { Title: 'Morning standup', 'Time of day': '08:30', Days: 'weekdays', Agent: 'claude', 'If missed': '2h' } },
+  { id: 'changelog', time: '18:00', title: 'End-of-day changelog', day: '', res: 'ran 12 s, yesterday 18:00', on: true,
+    f: { Title: 'End-of-day changelog', 'Time of day': '18:00', Days: 'daily', Agent: 'codex', 'If missed': 'skip' } },
+  { id: 'review', time: '17:00', title: 'Weekly review', day: '', res: 'not run yet', on: false,
+    f: { Title: 'Weekly review', 'Time of day': '17:00', Days: 'fri', Agent: 'claude', 'If missed': 'skip' } },
+];
+function hooksItems() {
+  const it = [];
+  hookRows.forEach(h => {
+    it.push({ id: 'hook-' + h.id, hook: h });
+    if (st.open === h.id) {
+      it.push({ id: `hook-${h.id}-Enabled`, sub: true, left: 'Enabled', right: h.on ? 'On' : 'Off', h, field: 'Enabled' });
+      Object.entries(h.f).forEach(([k, v]) => it.push({ id: `hook-${h.id}-${k}`, sub: true, left: k, right: v, h, field: k }));
+    }
+  });
+  it.push({ id: 'new-hook', left: 'New hook…', plain: true });
+  return it;
+}
+/* The Notes list's rows, which ↑ ↓ pick. Enter edits the picked note in the field (note_edit.rs), ⌘O opens its file. */
+const dayRows = () => st.day ? tabs.today.days[st.day - 1][1] : tabs.today.list;
+const noteItems = () => dayRows().map((row, i) => ({ id: 'note-' + i, note: row }));
+const agentItems = () => tabs.agents.list.map((session, i) => ({ id: 'agent-' + i, session }));
+const items = () => st.tab === 'settings' ? settingsItems() : st.tab === 'hooks' ? hooksItems() : st.tab === 'today' && st.view === 'list' ? noteItems()
+  : st.tab === 'agents' && st.view === 'list' ? agentItems() : [];
+/* list_row.rs: a title on one line with its tail, and the detail the picked row opens to. */
+const oneRow = (title, tail = '', more = '', o = {}) =>
+  `<span class="r1"><span class="ti${o.cls ? ' ' + o.cls : ''}">${title}</span>${tail ? `<span class="tl${o.tcls ? ' ' + o.tcls : ''}">${tail}</span>` : ''}</span>`
+  + (more ? `<span class="more${o.mcls ? ' ' + o.mcls : ''}">${more}</span>` : '');
+const pickable = it => !it.label && !it.nopick;
+
+function rowHTML(it) {
+  if (it.label) return `<div class="slabel"><span>${it.label}</span>${it.about ? `<span class="about">${it.about}</span>` : ''}</div>`;
+  const pick = it.id === st.pick ? ' pick' : '';
+  if (it.hook) {
+    const h = it.hook;
+    const tail = [h.on && h.day, h.failed && 'failed'].filter(Boolean).map(w => ' · ' + w).join('');
+    return `<div class="hrow${pick}${h.on ? '' : ' off'}" data-id="${it.id}"><time>${h.on ? h.time : 'Off'}</time><span>${oneRow(h.title, tail, h.res, { tcls: h.failed ? 'warn' : '', mcls: h.failed ? 'warn' : '' })}</span></div>`;
+  }
+  return `<div class="srow${pick}${it.warn ? ' warn' : ''}${it.sub ? ' sub' : ''}" data-id="${it.id}"><span class="l">${it.left}</span>${it.right ? `<span class="r${it.rwarn ? ' warn' : ''}">${it.right}</span>` : ''}${it.opens ? '<span class="chev">›</span>' : ''}</div>`;
+}
+
+function renderBody() {
+  const t = tabs[st.tab];
+  body.dataset.tab = st.tab;
+  if (st.tab === 'settings') {
+    body.innerHTML = `<div class="rows" id="rows">${settingsItems().map(rowHTML).join('')}</div>`;
+  } else if (st.tab === 'hooks' && st.view === 'list') {
+    body.innerHTML = `<p class="label">${t.label}</p><div class="rows" id="rows">${hooksItems().map(rowHTML).join('')}</div>`;
+  } else if (st.tab === 'today' && st.view === 'list') {
+    const [day, list] = st.day ? t.days[st.day - 1] : ['Today', t.list];
+    // A note shows its first line. Picked, it opens to all of its text in the same type.
+    const note = ([at, words], i) => { const pick = st.pick === 'note-' + i;
+      return `<li data-id="note-${i}"${pick ? ' class="pick"' : ''}><time>${at}</time><span>${oneRow(pick ? words.replace(/\n/g, '<br>') : words.split('\n')[0])}</span></li>`; };
+    body.innerHTML = `<p class="label">${day}</p><ul class="list" id="rows">${list.map(note).join('')}</ul>`;
+  } else if (st.tab === 'agents' && st.view === 'list') {
+    body.innerHTML = `<p class="label">${t.label}</p><ul class="list" id="rows">${agentItems().map(({ id, session: a }) => `<li data-id="${id}"${st.pick === id ? ' class="pick"' : ''}><time>${a.tool}</time><span>${oneRow(a.title, a.tail, a.more, { tcls: a.warn ? 'warn' : '' })}</span></li>`).join('')}</ul>`;
+  } else {
+    body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
+      ? (st.tab === 'today' && st.summaryFailed
+        ? `<p class="label" style="color:var(--ink-3);margin:0">The summary agent failed · Settings shows why</p>`   // one dim line, in place of nothing
+        : st.tab === 'today' && st.firstRun
+        ? `<p class="sections-empty">Nothing yet</p>`
+        : t.sections
+          ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(line).join('')}</dd>`).join('')}</dl>`
+          : `<p class="summary">${t.summary.join('<br>')}</p>`)
+      : '');
+  }
+  document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === st.tab));
+  document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === st.view));
+  $('#seg').hidden = st.tab === 'settings';
+  foot(); updateStrip(); reveal();
+  fit();
+}
+
+/* One Summary line. A thread the user closed with ⌘D reads done at once, until the next run says so. */
+function line(i) {
+  const closed = i.id && st.closed.has(i.id), dim = closed || i.off;
+  const cls = [i.n && !closed ? 'np' : '', i.id && st.thread === i.id ? 'pick' : ''].join(' ');
+  const words = oneRow(i.title, closed ? ' · done' : i.tail, closed ? '' : i.more,
+    { cls: dim ? 'off' : i.cls, tcls: dim ? 'off' : i.warn ? 'warn' : '' });
+  return `<span${i.id ? ` data-thread="${i.id}"` : ''} class="${cls}">${i.n && !closed ? S('n', i.n) + `<span>${words}</span>` : words}</span>`;
+}
+const threadIds = () => [...new Set(tabs.today.sections.flatMap(([, items]) => items.filter(i => i.id).map(i => i.id)))];
+function pickThread(e) {
+  const ids = threadIds(), i = ids.indexOf(st.thread), d = e.key === 'ArrowUp' ? -1 : 1;
+  st.thread = ids[i < 0 ? (d > 0 ? 0 : ids.length - 1) : (i + d + ids.length) % ids.length];
+  renderBody();
+  const p = body.querySelector('.pick');
+  if (p) p.scrollIntoView({ block: 'nearest' });
+}
+
+/* the pick scrolls into view, as the panel's RevealRow does */
+function reveal() {
+  const rows = $('#rows'), p = rows && rows.querySelector('.pick');
+  if (!rows) return;
+  rows.scrollTop = 0;
+  if (p && p.offsetTop + p.offsetHeight > rows.clientHeight) rows.scrollTop = p.offsetTop + p.offsetHeight - rows.clientHeight;
+}
+
+/* the footer's keys follow what Enter does on the tab (below.rs) */
+function foot() {
+  const k = (a, b) => `<span><b>${a}</b>${b}</span>`;
+  let h = '';
+  if (st.tab === 'settings') h = k('↵', 'change') + k('⌘⌫', 'remove');
+  else if (st.tab === 'hooks' && st.view === 'list') h = k('␣', 'on/off') + k('⌘R', 'run') + k('→', 'edit') + k('⌘E', 'open');
+  else if (st.tab === 'today' && st.view === 'list') h = k('↵', 'edit') + k('⌘O', 'open') + k('← →', 'day');
+  else if (st.tab === 'today' && st.thread) h = k('⌘D', 'done');
+  else if (st.view === 'list') h = k('↵', 'open');
+  const roomy = !(st.view === 'list' && (st.tab === 'hooks' || st.tab === 'today'));   // those lists need the room
+  $('#keys').innerHTML = h + (roomy ? k('⌘1–4', 'switch') : '') + k('esc', st.tab === 'settings' ? 'close' : 'hide');
+}
+
+/* The field row's right end. A mode or a refusal takes it over from the save hint, as field_note does. */
+function modeNote() {
+  const t = st.target;
+  if (st.problem) return { words: st.problem, warn: true };
+  if (st.mode === 'edit' && t.note) return { words: '↵ save · esc cancel' };
+  if (st.mode === 'edit') return { words: '↵ set · esc cancel' };
+  if (st.mode === 'choose') return { words: '↵ pick · esc cancel' };
+  if (st.mode === 'confirm') return { words: `Sends your notes to ${recipient(input.value.trim())} · ↵ confirm · esc cancel` };
+  if (st.mode === 'record') return { words: 'esc cancel' };
+  if (st.saved) return { words: 'Saved' };
+  return null;
+}
+
+/* what the note will become, folded into the save hint; the default (a plain note) says nothing extra. The panel
+   also names the #tags typed in the note; there are no keyword tag rules. This mock shows only the intent. */
+function infer(text) {
+  const t = text.toLowerCase();
+  const kind = /^(fixed|done|shipped|merged|landed)\b/.test(t) ? 'done' : /\b(tomorrow|todo|want to|need to)\b/.test(t) ? 'todo' : t.trim().endsWith('?') ? 'question' : '';
+  return [kind].filter(Boolean);
+}
+function updateStrip() {
+  const note = modeNote();
+  hint.classList.toggle('warn', !!(note && note.warn));
+  if (note) { hint.textContent = note.words; return; }
+  const parts = infer(input.value.trim());
+  hint.innerHTML = '↵ save' + (parts.length ? ' as' + parts.map(p => `<b>${p}</b>`).join('') : '');
+}
+
+/* ---------- the field as the value editor ---------- */
+let savedTimer = 0;
+function saved() { st.saved = true; clearTimeout(savedTimer); savedTimer = setTimeout(() => { st.saved = false; updateStrip(); }, 1400); }
+function enterMode(mode, target, seed) {
+  if (!st.mode) draft = input.value;           // the draft is parked, never edited
+  st.mode = mode; st.target = target; st.problem = '';
+  input.value = seed || '';
+  input.placeholder = target ? target.placeholder || (target.note ? '' : prompts[0]) : prompts[prompt];
+  $('#chip').textContent = target && target.title || ''; $('#chip').hidden = !(target && target.title);
+  if (seed) input.select();
+  updateStrip();
+}
+function leaveMode() {
+  if (!st.mode) return;
+  if (st.mode === 'choose') { st.pick = st.target.back; st.mode = null; renderBody(); }
+  st.mode = null; st.target = null; st.problem = '';
+  input.value = draft; input.placeholder = prompts[prompt];
+  $('#chip').hidden = true;
+  updateStrip();
+}
+function commitValue() {
+  const t = st.target, v = input.value.trim();
+  if (st.mode === 'choose') {                    // a picked agent asks before notes go to its provider
+    const it = settingsItems().find(i => i.id === st.pick);
+    if (!it) return;
+    if (it.value && t.step === 'model') {            // on to the efforts, unless this model takes none
+      t.model = it.choice;
+      if (it.choice && !effortsOf(it.choice).length) return finishPick('');
+      t.step = 'effort'; st.pick = 'choice-0'; return renderBody();
+    }
+    if (it.value) return finishPick(it.choice);
+    if (it.choice && it.choice !== '+' && tuning[t.cfg[0]]) { t.agent = it.choice; t.step = 'model'; st.pick = 'choice-0'; return renderBody(); }
+    if (it.choice === '+') { leaveMode(); return enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' }); }
+    if (!it.choice) { t.cfg[2] = ''; if (tuning[t.cfg[0]]) tuning[t.cfg[0]] = { model: '', effort: '' }; leaveMode(); saved(); return renderBody(); }
+    input.value = it.choice; st.mode = 'confirm'; return updateStrip();
+  }
+  if (t.note && !v) { st.problem = 'A note needs some text · esc cancel'; return updateStrip(); }
+  if (t.note) { t.note[1] = v; st.pick = null; leaveMode(); saved(); return renderBody(); }   // body only; front matter and created stay
+  if (t.kind === 'num' && !/^\d+$/.test(v)) { st.problem = `${t.key} takes a whole number of ${t.unitName}`; return updateStrip(); }
+  if (t.kind === 'agent' && v && st.mode === 'edit') { st.mode = 'confirm'; return updateStrip(); }   // two steps: note text goes to a provider
+  if (t.field) { t.row.f[t.field] = v; if (t.field === 'Title') t.row.title = v; }
+  else if (t.cfg) t.cfg[2] = v;
+  leaveMode(); saved(); renderBody();
+}
+function finishPick(effort) {                       // one write: the agent, its model, its effort
+  const t = st.target;
+  t.effort = effort;
+  if (t.agent !== t.cfg[2]) { input.value = t.agent; st.mode = 'confirm'; return updateStrip(); }
+  tuning[t.cfg[0]] = { model: t.model, effort }; leaveMode(); saved(); renderBody();
+}
+function pickKey(e) {
+  const list = items().filter(pickable);
+  const i = list.findIndex(it => it.id === st.pick);
+  const d = e.key === 'ArrowUp' ? -1 : 1;
+  st.pick = list[i < 0 ? (d > 0 ? 0 : list.length - 1) : (i + d + list.length) % list.length].id;
+  renderBody();
+}
+function editNote(row) { enterMode('edit', { title: 'Note', note: row }, row[1]); input.setSelectionRange(input.value.length, input.value.length); }
+function enterRow() {
+  const it = items().find(i => i.id === st.pick);
+  if (!it) return;
+  if (it.note) return editNote(it.note);
+  if (it.cfg) {
+    const c = it.cfg;
+    if (c[3] === 'bool') { c[2] = c[2] === 'true' ? 'false' : 'true'; saved(); renderBody(); }
+    else if (c[3] === 'chord') enterMode('record', { title: c[1], cfg: c, placeholder: 'Press the new shortcut' });
+    else if (c[3] === 'agent') {
+      enterMode('choose', { title: c[1], cfg: c, back: st.pick, placeholder: 'Pick one below with ↑ ↓ or a click' });
+      st.pick = 'choice-' + Math.max(0, agentRows.findIndex(a => a.id === c[2])); renderBody();
+    }
+
+    else enterMode('edit', { title: c[1], key: c[0], kind: c[3], unitName: c[4], cfg: c }, c[2]);
+  } else if (it.agent && it.agent.builtIn) { /* a built-in has no entry in config.yaml to carry a policy */ }
+  else if (it.agent) { it.agent.policy = it.agent.policy === 'notes only' ? 'notes and cwd' : 'notes only'; saved(); renderBody(); }
+  else if (it.id === 'add-agent') enterMode('edit', { title: 'Custom agent', placeholder: 'command [args…]', add: 'agent' });
+  else if (it.tool) { const k = it.tool; track[k] = track[k] === 'Installed' ? 'Not installed' : 'Installed'; saved(); renderBody(); }
+  else if (it.sub && it.field === 'Enabled') { it.h.on = !it.h.on; saved(); renderBody(); }
+  else if (it.sub) enterMode('edit', { title: it.field, row: it.h, field: it.field }, it.right);
+}
+function record(e) {
+  if (e.key === 'Escape') { e.preventDefault(); return leaveMode(); }
+  const fn = /^F\d+$/.test(e.key);
+  if (!fn && !(e.metaKey || e.ctrlKey || e.altKey)) { st.problem = ''; return e.preventDefault(); }
+  e.preventDefault();
+  const name = fn ? e.key.toLowerCase() : e.code === 'Space' ? 'space' : /^(Key|Digit)/.test(e.code) ? e.code.slice(-1).toLowerCase() : null;
+  if (!name) return;
+  st.target.cfg[2] = [e.metaKey && 'cmd', e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', name].filter(Boolean).join('+');
+  leaveMode(); saved(); renderBody();
+}
+function hookKey(e) {
+  const it = items().find(i => i.id === st.pick);
+  if (!it || !it.hook) return false;
+  const h = it.hook;
+  if (e.key === ' ') { h.on = !h.on; if (!h.on && st.open === h.id) st.open = null; saved(); }
+  else if (e.key === 'ArrowRight' && h.on) st.open = h.id;
+  else if (e.key === 'ArrowLeft') st.open = null;
+  else return false;
+  renderBody(); return true;
+}
+
+/* the shell's height is set explicitly so the reveal can animate */
+function fullHeight() {
+  const rows = ['.r-input', '.r-tabs', '.r-body', '.r-foot'].reduce((h, s) => h + $(s).offsetHeight, 0);
+  return rows + 2;
+}
+function fit() { if (panel.dataset.stage === 'full') shell.style.height = fullHeight() + 'px'; }
+
+/* ---------- stages ---------- */
+let gen = 0;
+const k = () => ($('#t-slow').checked ? 7 : 1.4);
+const later = (ms, g) => new Promise(r => setTimeout(r, ms * k())).then(() => g === gen);
+const W = () => Math.min(720, window.innerWidth - 32);
+function stage(name) {
+  panel.dataset.stage = name;
+  const n = { off: 0, sigil: 1, field: 3, full: 4 }[name];
+  document.querySelectorAll('.stages li').forEach(li => li.classList.toggle('lit', +li.dataset.s <= n));
+  if (name !== 'full') shell.style.height = '';
+  fit();
+}
+
+async function summon() {
+  if (st.shown) return;
+  const g = ++gen; st.shown = true; st.day = 0;
+  input.placeholder = prompts[nextPrompt()];
+  document.documentElement.style.setProperty('--w', W() + 'px');
+  badge.classList.remove('drawn');   // reset while still hidden, so nothing animates backwards
+  toast.classList.remove('on');
+  stage('off');
+  panel.hidden = false;
+  void panel.offsetWidth;
+  input.focus({ preventScroll: true });      // keys typed from this moment land in the note
+
+  stage('sigil');                            // 1. the outlined * draws itself
+  badge.classList.add('drawn');
+  if (!await later(260, g)) return;
+
+  stage('field');                            // 2–3. it rolls aside and the input opens behind it
+  document.querySelectorAll('.stages li')[1].classList.add('lit');
+  if (!await later(320 + 200, g)) return;   // unveil, then a beat with only the input
+
+  renderBody(); updateStrip();
+  stage('full');                             // 4. the panel extends down to today's context
+}
+
+async function hide({ msg = '' } = {}) {
+  if (!st.shown) return;
+  clearMods(); leaveMode();
+  const g = ++gen; st.shown = false;
+  input.blur();
+  if (panel.dataset.stage === 'full') { stage('field'); if (!await later(300, g)) return; }
+  stage('sigil');                            // the input rolls back into the bare *
+  if (!await later(320, g)) return;
+  if (msg) {
+    toast.textContent = msg; toast.classList.add('on');
+    if (!await later(750, g)) return;
+    toast.classList.remove('on');
+  }
+  stage('off');
+  if (!await later(140, g)) return;
+  panel.hidden = true;
+}
+
+/* ---------- keys ---------- */
+// Opening Settings picks its first row, so the highlight shows where Enter lands.
+const goTab = t => {
+  st.tab = t;
+  if (t === 'settings' && !items().some(it => it.id === st.pick)) st.pick = (items().find(pickable) || {}).id ?? null;
+  renderBody();
+};
+input.addEventListener('input', () => {
+  st.problem = '';
+  if (st.mode === 'confirm') st.mode = 'edit';   // typing again withdraws a confirmation
+  if (st.mode === 'record' || st.mode === 'choose') input.value = '';
+  updateStrip();
+});
+input.addEventListener('keydown', e => {
+  if (st.mode === 'record') return record(e);
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (st.mode === 'confirm') {
+      const t = st.target; t.cfg[2] = input.value.trim();
+      if (t.step && tuning[t.cfg[0]]) tuning[t.cfg[0]] = { model: t.model || '', effort: t.effort || '' };
+      leaveMode(); saved(); renderBody();
+    }
+    else if (st.mode) commitValue();
+    else if (input.value.trim()) { input.value = ''; updateStrip(); hide({ msg: 'Saved locally' }); }
+    else enterRow();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    if (st.mode) leaveMode(); else hide();             // Esc cancels an edit first; the draft stays for next time
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const i = order.indexOf(st.tab), d = e.shiftKey ? -1 : 1;
+    goTab(order[(i + d + order.length) % order.length]);
+  } else if (st.mode === 'choose' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault(); pickKey(e);
+  } else if (!st.mode && !input.value && st.tab === 'today' && st.view === 'summary' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault(); pickThread(e);
+  } else if (!st.mode && !input.value && (st.tab === 'settings' || st.view === 'list')) {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); pickKey(e); }
+    else if (st.tab === 'hooks' && !e.metaKey && !e.ctrlKey && hookKey(e)) e.preventDefault();
+    else if (st.tab === 'today' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();                        // ← an older day with notes, → a newer one, never past today
+      st.day = Math.max(0, Math.min(tabs.today.days.length, st.day + (e.key === 'ArrowLeft' ? 1 : -1)));
+      st.pick = null; renderBody();
+    }
+  }
+});
+/* ⌘1–4 jump to a tab and ⌘, opens Settings; holding ⌘ alone reveals the numbers */
+let modsTimer = 0;
+const clearMods = () => { clearTimeout(modsTimer); panel.classList.remove('mods'); };
+document.addEventListener('keydown', e => {
+  if (!st.shown) return;
+  if (e.key === 'Meta' || e.key === 'Control') { clearTimeout(modsTimer); modsTimer = setTimeout(() => panel.classList.add('mods'), 250); return; }
+  clearTimeout(modsTimer);
+  if (st.mode || panel.dataset.stage !== 'full' || !(e.metaKey || e.ctrlKey)) return;
+  const n = /^Digit([1-4])$/.exec(e.code);
+  if (n) { e.preventDefault(); goTab(order[+n[1] - 1]); }
+  else if (e.code === 'Comma') { e.preventDefault(); goTab('settings'); }
+  else if (e.code === 'KeyD' && st.tab === 'today' && st.view === 'summary' && st.thread) {   // closes the picked thread
+    e.preventDefault(); st.closed.add(st.thread); saved(); renderBody();
+  }
+  else if (e.code === 'KeyE' && st.tab !== 'hooks') {   // the pick, else the note saved last
+    e.preventDefault();
+    const it = items().find(i => i.id === st.pick);
+    editNote(it && it.note ? it.note : tabs.today.list[0]);
+  }
+}, true);
+document.addEventListener('keyup', e => { if (e.key === 'Meta' || e.key === 'Control') clearMods(); });
+window.addEventListener('blur', clearMods);
+
+document.addEventListener('keydown', e => {
+  const chord = e.code === 'Space' && e.shiftKey && (e.metaKey || e.ctrlKey);
+  if (chord) { e.preventDefault(); return st.shown ? hide() : summon(); }
+  if (!st.shown && e.code === 'Space' && !e.target.closest('.controls')) { e.preventDefault(); summon(); }
+});
+document.querySelector('.r-tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; leaveMode(); goTab(b.dataset.tab); input.focus(); });
+$('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
+// A click picks the row and does what Enter does, as in the panel.
+body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r) return;
+  if (st.mode === 'choose') { st.pick = r.dataset.id; commitValue(); renderBody(); return input.focus(); }
+  if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
+document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
+$('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
+/* A click on the star reads the new notes into the Summary; Shift-click rebuilds it from every note (the mock only spins
+   for either). A press keeps the field focused, and a run already going is not doubled. */
+badge.addEventListener('pointerdown', e => e.preventDefault());
+badge.addEventListener('click', () => {
+  if (badge.classList.contains('busy')) return input.focus();
+  badge.classList.add('busy'); input.focus();
+  setTimeout(() => badge.classList.remove('busy'), 2700);
+});
+$('#t-slow').addEventListener('change', e => document.documentElement.style.setProperty('--k', e.target.checked ? 7 : 1.4));
+window.addEventListener('resize', () => { document.documentElement.style.setProperty('--w', W() + 'px'); fit(); });
+
+/* ---------- review states: jump straight to a Settings or Hooks state ---------- */
+const mocks = {
+  'Capture (Notes)': () => { goTab('today'); },
+  'Notes: yesterday': () => { st.view = 'list'; st.day = 1; goTab('today'); },
+  'Notes: editing a note': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); enterRow(); },
+  'Notes: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
+  'Notes: a thread picked': () => { st.view = 'summary'; st.thread = 't4'; goTab('today'); },
+  'Notes: the first summary is building': () => { st.firstRun = true; badge.classList.add('busy'); goTab('today'); },
+  'Notes: refreshing the summary': () => { badge.classList.add('busy'); goTab('today'); },
+  'Notes: a long note picked': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); },
+  'Agents': () => { st.view = 'list'; goTab('agents'); },
+  'Agents: a session picked': () => { st.view = 'list'; st.pick = 'agent-1'; goTab('agents'); },
+  'Agents: summary': () => { st.view = 'summary'; goTab('agents'); },
+  'Settings: choosing an agent': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); },
+  'Settings': () => { st.pick = null; goTab('settings'); },  // goTab picks the first row
+  'Settings: a row picked': () => { st.pick = 'setting-notes_dir'; goTab('settings'); },
+  'Settings: editing a value': () => { st.pick = 'setting-notes_dir'; goTab('settings'); enterRow(); input.value = '~/Documents/Sigil'; input.select(); updateStrip(); },
+  'Settings: recording a hotkey': () => { st.pick = 'setting-hotkey'; goTab('settings'); enterRow(); },
+  'Settings: confirm a provider': () => { st.pick = 'setting-summary.agent'; goTab('settings'); enterRow(); input.value = 'claude'; commitValue(); },
+  'Settings: a refused value': () => { st.pick = 'setting-summary.refresh_minutes'; goTab('settings'); enterRow(); input.value = 'soon'; commitValue(); },
+  'Settings: config error + restart': () => { st.notices = true; st.pick = 'notice-error'; goTab('settings'); },
+  'Hooks': () => { st.view = 'list'; st.pick = null; goTab('hooks'); },
+  'Hooks: a disabled hook picked': () => { st.view = 'list'; st.pick = 'hook-review'; goTab('hooks'); },
+  'Hooks: a hook expanded': () => { st.view = 'list'; st.pick = 'hook-standup'; st.open = 'standup'; goTab('hooks'); },
+};
+function applyMock(name) {
+  leaveMode(); st.day = 0; st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false; st.firstRun = false;
+  st.thread = null; st.closed.clear();
+  badge.classList.remove('busy');
+  mocks[name]();
+}
+const sel = $('#mock');
+Object.keys(mocks).forEach(n => sel.add(new Option(n, n)));
+sel.addEventListener('change', () => { applyMock(sel.value); input.focus(); });
+window.mock = name => { sel.value = name; applyMock(name); };   // for screenshots: mock('Settings')
+
+document.documentElement.style.setProperty('--w', W() + 'px');
+renderBody();
+setTimeout(summon, 500);
+</script>
+</body>
+</html>

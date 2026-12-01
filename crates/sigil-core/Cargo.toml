@@ -1,0 +1,20 @@
+[package]
+name = "sigil-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+jiff = { version = "0.2.42", features = ["serde"] }
+libc = "0.2.191"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_yaml_ng = "0.10.0"
+ulid = "3.0.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[[bench]]
+name = "commit"
+harness = false

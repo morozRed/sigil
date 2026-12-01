@@ -1,0 +1,11 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 0.90, "type": "type", "text": "want to benchmark virtual_rows tomorrow", "every": 0.02},
+  {"t": 2.00, "type": "mark", "name": "typed"},
+  {"t": 2.20, "type": "key", "name": "Enter"},
+  {"t": 2.50, "type": "mark", "name": "saved"},
+  {"t": 4.00, "type": "mark", "name": "toast-gone"},
+  {"t": 4.20, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 4.80, "type": "mark", "name": "end"}
+]}

@@ -1,0 +1,13 @@
+{"displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+ "events": [
+  {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
+  {"t": 1.00, "type": "key", "name": "4", "cmd": true},
+  {"t": 1.60, "type": "key", "name": "Down"},
+  {"t": 1.70, "type": "key", "name": "Down"},
+  {"t": 2.00, "type": "key", "name": "Enter"},
+  {"t": 2.40, "type": "type", "text": "gemini", "every": 0.02},
+  {"t": 3.00, "type": "mark", "name": "filtered"},
+  {"t": 3.20, "type": "key", "name": "Escape"},
+  {"t": 3.80, "type": "mark", "name": "cleared"},
+  {"t": 5.00, "type": "mark", "name": "end"}
+ ]}

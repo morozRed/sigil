@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sigil",
+    "crates/sigil-core",
+    "crates/sigil-index",
+    "crates/sigil-hooks",
+    "crates/sigil-acp",
+    "crates/sigil-agents",
+    "crates/sigil-mac",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+clap = { version = "4.5", features = ["derive"] }
+serde_json = "1"
+
+# Cargo does not inherit [patch.crates-io] from a dependency, so keep Rune's patches on the same rev.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.perf]
+inherits = "release"
+opt-level = 3
+codegen-units = 16
+lto = false
+debug = false
+incremental = false
