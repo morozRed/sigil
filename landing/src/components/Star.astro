@@ -1,0 +1,11 @@
+---
+// The Sigil mark, from docs/assets/sigil-star.svg.
+interface Props {
+  strokeWidth?: number;
+  id?: string;
+  class?: string;
+}
+const { strokeWidth = 1.6, id, class: className } = Astro.props;
+---
+
+<svg id={id} class={className} viewBox="-1 -1 28 28" fill="none" stroke="#ff6a1f" stroke-width={strokeWidth} stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.7 9.02l0-7.62a2.3 2.3 0 0 1 4.6 0l0 7.62 6.6-3.81a2.3 2.3 0 0 1 2.3 3.98l-6.6 3.81 6.6 3.81a2.3 2.3 0 0 1-2.3 3.98l-6.6-3.81 0 7.62a2.3 2.3 0 0 1-4.6 0l0-7.62-6.6 3.81a2.3 2.3 0 0 1-2.3-3.98l6.6-3.81-6.6-3.81a2.3 2.3 0 0 1 2.3-3.98z" /></svg>

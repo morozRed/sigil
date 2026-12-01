@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sigil-landing",
+  "account_id": "2e4c824734d3c7ad8670f36bb28dee4b",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+
+    // Without this, Workers Assets answers an unmatched path with a bodyless
+    // 404 carrying no content-type, which mobile browsers download as a file.
+    // Serve 404.html instead.
+    "not_found_handling": "404-page",
+
+    // The site builds with trailingSlash: "never"; the default here would 307
+    // every extensionless URL to a trailing slash.
+    "html_handling": "drop-trailing-slash",
+  },
+  "routes": [
+    { "pattern": "sigil.morozred.com", "custom_domain": true },
+  ],
+}

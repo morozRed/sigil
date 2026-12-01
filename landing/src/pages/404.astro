@@ -1,0 +1,29 @@
+---
+import Base from "../layouts/Base.astro";
+import Star from "../components/Star.astro";
+import GitHubIcon from "../components/GitHubIcon.astro";
+---
+
+<Base title="Not found – Sigil" description="This page doesn't exist." noindex>
+  <div class="nf">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Sigil home"><Star /><span>Sigil</span></a>
+      <span class="sp"></span>
+      <nav aria-label="Primary"><a class="link" href="https://github.com/morozRed/sigil"><GitHubIcon size={15} /><span>GitHub</span></a></nav>
+    </header>
+    <main>
+      <p class="code">404</p>
+      <h1>Nothing written down here.</h1>
+      <p class="lede">The page you were looking for doesn't exist. It may have moved, or the link is wrong.</p>
+      <a class="btn" href="/">Back to Sigil</a>
+    </main>
+  </div>
+</Base>
+
+<style>
+  .nf { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: 1296px; margin: 0 auto; padding: 38px clamp(20px, 5vw, 72px); }
+  main { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 64px 0 96px; max-width: 620px; }
+  .code { margin: 0 0 20px; font: 400 13px var(--mono); color: var(--ember); letter-spacing: 0; }
+  h1 { margin: 0; font-size: clamp(40px, 8vw, 72px); line-height: 1; font-weight: 600; letter-spacing: -0.045em; }
+  .lede { margin: 24px 0 32px; font-size: 19px; line-height: 1.5; color: var(--dim); }
+</style>

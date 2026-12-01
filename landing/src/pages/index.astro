@@ -1,0 +1,365 @@
+---
+import { Image } from "astro:assets";
+import Base from "../layouts/Base.astro";
+import Star from "../components/Star.astro";
+import GitHubIcon from "../components/GitHubIcon.astro";
+import panel from "../assets/panel.png";
+import "../styles/landing.css";
+
+const REPO = "https://github.com/morozRed/sigil";
+const title = "Sigil – Write it down. Let it go.";
+const description =
+  "A global macOS hotkey opens a floating Markdown note panel. Enter saves the line, Esc puts you back. Later, Sigil shows you where everything stands. Beta · macOS 13+ · MIT.";
+---
+
+<Base title={title} description={description} scene>
+  <div class="glow" id="glow" aria-hidden="true"></div>
+  <div class="scene" id="stage">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Sigil home"><Star /><span>Sigil</span></a>
+      <span class="sp"></span>
+      <span id="count" class="off" aria-hidden="true"></span>
+      <nav aria-label="Primary"><a class="link" href={REPO}><GitHubIcon size={15} /><span>GitHub</span></a></nav>
+    </header>
+
+    <main>
+      <div class="copy">
+        <h1>Write it down.<br />Let it go.</h1>
+        <p>A hotkey, a line, Enter. Later, Sigil shows you where everything stands.</p>
+        <ul class="beats">
+          <li><span class="k" aria-label="Command Shift Space"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>Space</kbd></span>Capture without leaving your app. Esc puts you right back.</li>
+          <li><span class="k"><kbd>Summary</kbd></span>See where everything stands, grouped by project.</li>
+          <li><span class="k" aria-label="Right arrow"><kbd>→</kbd></span>Go back to your own words, any thread, any day.</li>
+        </ul>
+        <div class="cta">
+          <a class="btn" href={REPO}><GitHubIcon /><span>Get Sigil on GitHub</span></a>
+          <span class="ghost">Beta · macOS 13+ · MIT</span>
+        </div>
+        <div class="fine">Plain Markdown in <code>~/.sigil/notes</code>. Summary is optional and read-only.</div>
+      </div>
+
+      <figure class="shot">
+        <Image
+          src={panel}
+          widths={[640, 960, 1440]}
+          sizes="(max-width: 720px) 100vw, 680px"
+          alt="Sigil's panel on the Notes Summary view: an empty capture field, then the API Gateway, Mobile Sync and Team streams with their status, followed by Landed, Resting and Parked ribbons"
+          loading="eager"
+        />
+      </figure>
+
+      <div id="panel" role="img" aria-label="Animated demo: notifications become lines in the Sigil panel, then group into streams in the Summary view">
+        <div class="bar" id="bar" aria-hidden="true">
+          <Star id="mark" strokeWidth={1.3} />
+          <span class="ph"><i class="caret"></i>What just happened?</span><span class="sp"></span><span class="hint">↵ save</span>
+        </div>
+        <div class="tabs" aria-hidden="true">
+          <span class="on">Notes</span><span>Agents</span><span>Hooks</span><span class="sp"></span>
+          <div class="vs"><i class="vs-pill" aria-hidden="true"></i><span class="s">Summary</span><span class="l">List</span></div>
+          <svg class="gear" viewBox="0 0 24 24" fill="none" stroke="#8e8e8e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1.74 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        </div>
+        <div id="body" aria-hidden="true"><div id="list"></div><div id="summary"></div></div>
+        <div class="pfoot" aria-hidden="true">Saved locally<span class="sp"></span><span><kbd>⌘1–4</kbd>switch</span><span><kbd>esc</kbd>hide</span></div>
+      </div>
+      <div id="asks" aria-hidden="true"></div>
+      <div id="relief" class="off" aria-live="polite"></div>
+
+      <button id="keys" type="button" title="Press ⌘⇧Space or ⌃⇧Space"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>Space</kbd><span id="keyhint">opens Sigil from anywhere</span></button>
+      <button id="replay" type="button">↻ Replay</button>
+    </main>
+  </div>
+</Base>
+
+<script>
+  // The scene from the Pencil design (node "Landing", sigil-landing.html): things pile up, one key, they become lines,
+  // then the Summary groups them into streams. It only runs on wide, landscape viewports; elsewhere the page flows.
+  const ICON: Record<string, string> = {
+    hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
+    mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',
+    cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/>',
+    msg: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+    check: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
+    phone: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>',
+    dots: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>',
+  };
+  const CH: Record<string, [string, string, string]> = {
+    slack: ["Slack", "#8b6bd6", "hash"], mail: ["Mail", "#4c8df6", "mail"], cal: ["Calendar", "#e5534b", "cal"], gh: ["GitHub", "#6e7681", "pr"],
+    msg: ["Messages", "#3fb950", "msg"], task: ["Tasks", "#5e6ad2", "check"], vm: ["Voicemail", "#2ea3a3", "phone"], head: ["Your head", "#3a3a3a", "dots"],
+  };
+  type Ask = [channel: string, text: string, x: number, y: number, rot: number, fs: number];
+  // The first three arrive politely in the corner, like real notifications. Then they land anywhere, including on the pitch.
+  // x < 0 means "from the right edge".
+  const ASKS: Ask[] = [
+    ["slack", "Mara needs the agenda before Thursday", -40, 96, 0, 14],
+    ["mail", "Jonas wants a reply on the contract by Friday", -40, 152, 0, 14],
+    ["cal", "Design review moved to 15:00", -40, 208, 0, 14],
+    ["gh", "Review requested on #482, retry policy", 770, 330, -4, 15],
+    ["msg", "Mom: call me back tonight", 1010, 452, 5, 16],
+    ["task", "Flaky CI test is blocking the release", 470, 196, -6, 15],
+    ["vm", "Dr. Lind, confirm Tuesday at nine", 690, 574, 3, 14],
+    ["head", "the domain expires this week", 150, 300, 5, 17],
+    ["slack", "Lunch order closes at 11:30", 930, 668, -5, 15],
+    ["mail", "Invoice 1042 is due on the 5th", 70, 486, -3, 16],
+    ["msg", "Ana’s birthday is Saturday", 380, 104, 4, 14],
+    ["head", "did I lock the bike?", 250, 636, 7, 18],
+  ];
+  const GAPS = [0, 740, 680, 580, 460, 370, 300, 250, 210, 175, 150, 130];
+  // Organic zipper rhythm: first few land readably, then the rest sweep cleanly in.
+  const KEEP_GAPS = [0, 220, 195, 165, 140, 125, 112, 104, 96, 92, 88, 88];
+  const SUMMARY_DELAYS = [160, 220, 270, 315, 355, 390];
+  const ROW = 28, LIST_X = 801, BODY_Y = 243, LIST_Y = BODY_Y + 6; // where rows sit inside the panel, in stage pixels
+  // What the Summary makes of those twelve lines: streams by project, and a ribbon for what can rest.
+  const STREAMS = [
+    { name: "Release", status: "Review #482, then the flaky CI test", due: "due today", items: [3, 5] },
+    { name: "Design review", status: "Moved to 15:00. Mara needs the agenda", due: "Thu", items: [0, 2] },
+    { name: "Contract", status: "Jonas is waiting on your reply", due: "Fri", items: [1] },
+    { name: "Home", status: "Call mom tonight, dentist Tuesday at nine", due: "you", items: [4, 6, 10, 11] },
+  ];
+  const RESTING: [number, string][] = [[7, "Renew the domain"], [9, "Invoice 1042"], [8, "Lunch order"]];
+
+  type AskEl = HTMLDivElement & { sx?: number; sy?: number; pings?: number };
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const root = document.documentElement;
+  const stage = $("stage"), glow = $("glow"), asks = $("asks"), list = $("list"), count = $("count"), keys = $("keys"), keyhint = $("keyhint"),
+    relief = $("relief"), summary = $("summary"), mark = $("mark"), bar = $("bar");
+  const N = ASKS.length, timers: number[] = [];
+  const at = (ms: number, fn: () => void) => { timers.push(window.setTimeout(fn, ms)); };
+  const load = (v: number) => stage.style.setProperty("--load", String(v));
+  const things = (n: number) => n + (n === 1 ? " thing" : " things");
+  const timeOf = (i: number) => `14:0${2 + Math.floor(i / 3)}`;
+
+  let els: AskEl[] = [], phase = "idle", sumH = 0, userExplored = false;
+
+  function arrive([ch, text, x, y, rot, fs]: Ask, i: number): AskEl {
+    const [name, color, icon] = CH[ch], el = document.createElement("div") as AskEl;
+    el.className = "ask" + (ch === "head" ? " head" : "") + (i < 3 ? " polite" : "");
+    el.style.cssText = `${x < 0 ? "right:" + -x : "left:" + x}px;top:${y}px;--rot:${rot}deg;--fs:${fs}px;z-index:${5 + i}`;
+    el.innerHTML = `<time>${timeOf(i)}</time><i class="tile" style="background:${color}"><svg viewBox="0 0 24 24">${ICON[icon]}</svg></i><span class="ch">${name}</span><span class="tx">${text}</span><em class="n"></em>`;
+    asks.append(el);
+    if (x < 0) { el.style.left = el.offsetLeft + "px"; el.style.right = "auto"; } // pin by the left edge so it can shrink into a row
+    return el;
+  }
+
+  // A new arrival pushes whatever is already lying near it out of the way.
+  function shove(el: AskEl, others: AskEl[]) {
+    const cx = el.offsetLeft + el.offsetWidth / 2, cy = el.offsetTop + el.offsetHeight / 2;
+    for (const o of others) {
+      if (!o || o.classList.contains("polite")) continue;
+      const dx = o.offsetLeft + o.offsetWidth / 2 - cx, dy = o.offsetTop + o.offsetHeight / 2 - cy, d = Math.hypot(dx, dy) || 1;
+      if (d > 340) continue;
+      const push = (1 - d / 340) * 22;
+      o.sx = (o.sx || 0) + (dx / d) * push; o.sy = (o.sy || 0) + (dy / d) * push;
+      o.style.setProperty("--sx", o.sx.toFixed(1) + "px"); o.style.setProperty("--sy", o.sy.toFixed(1) + "px");
+    }
+  }
+
+  // Something already on the pile asks again.
+  function ping(pile: AskEl[]) {
+    const el = pile[Math.floor(Math.random() * pile.length)];
+    if (!el || !el.lastChild) return;
+    el.pings = (el.pings || 1) + 1;
+    el.lastChild.textContent = String(el.pings);
+    el.classList.remove("ping"); void el.offsetWidth; el.classList.add("ping");
+  }
+
+  // Same element, new life: it straightens, drops its chrome and settles into its row.
+  function keep(el: AskEl, i: number, n: number) {
+    const dx = LIST_X - el.offsetLeft, dy = LIST_Y + i * ROW - el.offsetTop;
+    el.classList.add("kept");
+    el.style.transform = `translate(${dx}px, ${dy}px) rotate(0deg)`;
+    list.style.height = (i + 1) * ROW + 16 + "px";
+    count.textContent = things(n - 1 - i) + " to remember";
+    mark.style.transform = `rotate(${(i + 1) * 30}deg)`;
+    bar.classList.remove("pulse"); void bar.offsetWidth; bar.classList.add("pulse");
+    load((n - 1 - i) / N);
+  }
+
+  const beat = (b: number) => { stage.classList.remove("b1", "b2", "b3"); if (b) stage.classList.add("b" + b); };
+
+  function syncSummaryHeight() {
+    let extra = 0;
+    summary.querySelectorAll(".stream.openx .snotes").forEach((sn) => {
+      extra += parseFloat((sn as HTMLElement).style.height) || 0;
+    });
+    list.style.height = sumH + extra + "px";
+  }
+
+  function toggleStream(st: Element, forceOpen?: boolean) {
+    const notes = st.querySelector(".snotes") as HTMLElement | null;
+    if (!notes) return;
+    const willOpen = forceOpen !== undefined ? forceOpen : !st.classList.contains("openx");
+    if (willOpen) {
+      const h = notes.querySelectorAll(".snote").length * 26 + 8;
+      st.classList.add("openx");
+      notes.style.height = h + "px";
+    } else {
+      st.classList.remove("openx");
+      notes.style.height = "0px";
+    }
+    syncSummaryHeight();
+  }
+
+  // The lines regroup: each one travels to the stream it belongs to and dissolves into that stream's status.
+  function summarize(n: number) {
+    const streams = STREAMS.map((s) => ({ ...s, items: s.items.filter((i) => i < n) })).filter((s) => s.items.length);
+    const resting = RESTING.filter(([i]) => i < n);
+    const due = streams.filter((s) => s.due !== "you").length;
+    let html = `<div class="shead" style="--d:${SUMMARY_DELAYS[0]}ms"><span>Tue afternoon · ${streams.length} active · ${due} due</span><span class="sp"></span><span>as of 14:06</span></div>`;
+    streams.forEach((s, k) => {
+      const d = SUMMARY_DELAYS[Math.min(k + 1, SUMMARY_DELAYS.length - 1)];
+      html += `<div class="stream" style="--d:${d}ms"><div class="srow"><span class="sname">${s.name}<i>▶</i>${s.items.length > 1 ? `<em>· ${s.items.length}</em>` : ""}</span><span class="sstat">${s.status}</span><span class="sdue">${s.due}</span></div>
+        <div class="snotes">${s.items.map((i, idx) => `<div class="snote" style="--i:${idx}"><time>${timeOf(i)}</time>${ASKS[i][1]}</div>`).join("")}</div></div>`;
+      s.items.forEach((i) => fly(els[i], BODY_Y + 6 + 34 + k * 34 + 3));
+    });
+    if (resting.length) {
+      const d = SUMMARY_DELAYS[Math.min(streams.length + 1, SUMMARY_DELAYS.length - 1)];
+      html += `<div class="ribbon" style="--d:${d}ms"><span>Resting</span><span>${resting.map((r) => r[1]).join(" · ")}</span></div>`;
+      resting.forEach(([i]) => fly(els[i], BODY_Y + 6 + 34 + streams.length * 34 + 2));
+    }
+    summary.innerHTML = html;
+    sumH = 6 + 34 + streams.length * 34 + (resting.length ? 32 : 0) + 12;
+    list.style.height = sumH + "px";
+    mark.style.transform = `rotate(${n * 30 + 180}deg)`; // the star turns smoothly: it has read the new notes
+    void summary.offsetWidth; stage.classList.add("summary");
+  }
+  function fly(el: AskEl, y: number) {
+    el.style.transform = `translate(${LIST_X + 140 - el.offsetLeft}px, ${y - el.offsetTop}px) rotate(0deg)`;
+    el.classList.add("gone");
+  }
+  // Going back: open a stream and the lines you wrote are still there.
+  function expand() {
+    const st = summary.querySelector(".stream"); if (!st) return;
+    toggleStream(st, true);
+  }
+
+  function reset() {
+    timers.splice(0).forEach(clearTimeout);
+    stage.className = "scene"; root.classList.remove("calm"); load(0); phase = "idle"; els = []; userExplored = false; beat(0);
+    asks.textContent = summary.textContent = relief.textContent = ""; list.style.height = "0"; mark.style.transform = "";
+    bar.classList.remove("pulse");
+    for (const el of [count, relief]) el.classList.add("off");
+    keys.classList.remove("press"); keyhint.textContent = "opens Sigil from anywhere";
+  }
+
+  function play() {
+    reset(); phase = "pile";
+    // 1. Things arrive from everywhere, faster and faster, until the page itself is buried.
+    let t = 600;
+    ASKS.forEach((a, i) => {
+      t += GAPS[i];
+      at(t, () => {
+        const el = arrive(a, i); if (i >= 3) shove(el, els); els.push(el); load((i + 1) / N);
+        count.textContent = things(i + 1) + " to remember"; count.classList.remove("off");
+      });
+      if (i >= 4) at(t + GAPS[i] / 2, () => ping(els));
+    });
+    at(t + 260, () => { stage.classList.add("peak"); keyhint.textContent = "Too much? Press it."; });
+    for (let k = 0; k < 9; k++) at(t + 360 + k * 190, () => ping(els)); // and the ones already there keep asking
+    // 2. One key. The visitor can press it themselves; otherwise it presses itself.
+    at(t + 2200, press);
+  }
+
+  function press() {
+    if (phase !== "pile" || !els.length) return;
+    timers.splice(0).forEach(clearTimeout);
+    phase = "keep"; keys.classList.add("press");
+    const n = els.length;
+    at(140, () => { keys.classList.remove("press"); keyhint.textContent = "opens Sigil from anywhere"; stage.classList.remove("peak"); stage.classList.add("open"); beat(1); });
+    // 3. Each thing becomes a line, with an accelerating zipper cadence.
+    let kt = 460;
+    els.forEach((el, i) => {
+      kt += KEEP_GAPS[Math.min(i, KEEP_GAPS.length - 1)];
+      at(kt, () => keep(el, i, n));
+    });
+    // 4. Relief: the page is readable again.
+    const done = kt + 480;
+    at(done, () => {
+      phase = "calm";
+      stage.classList.add("calm");
+      root.classList.add("calm");
+      count.classList.add("off");
+      relief.textContent = things(n) + ", out of your head.";
+      relief.classList.remove("off");
+    });
+    // 5. Why it is worth it: Summary tells you where things stand, and your own words are one key away.
+    at(done + 2100, () => { relief.classList.add("off"); beat(2); summarize(n); });
+    at(done + 5400, () => { beat(3); expand(); });
+    at(done + 11400, () => {
+      if (userExplored) return;
+      beat(0);
+      root.classList.remove("calm");
+      stage.classList.add("closing");
+      stage.classList.remove("open", "calm");
+    });
+    at(done + 12200, () => {
+      if (userExplored) return;
+      play();
+    });
+  }
+
+  // Reduced motion: show the ending, no animation.
+  function still() {
+    reset();
+    stage.classList.add("open", "calm"); root.classList.add("calm"); beat(3);
+    els = ASKS.map((a, i) => { const el = arrive(a, i); keep(el, i, N); return el; });
+    count.classList.add("off"); summarize(N); expand();
+  }
+
+  function fit() {
+    const s = Math.min(innerWidth / 1440, innerHeight / 900);
+    stage.style.transform = `translate(${-720 * s}px, ${-450 * s}px) scale(${s})`;
+    // Keep the full-viewport ambient glow centered behind the panel without stage clipping.
+    const gx = innerWidth / 2 + (1060 - 720) * s;
+    const gy = innerHeight / 2 + (410 - 450) * s;
+    const rx = Math.max(820 * s, innerWidth * 0.48);
+    const ry = Math.max(640 * s, innerHeight * 0.58);
+    glow.style.setProperty("--gx", gx.toFixed(1) + "px");
+    glow.style.setProperty("--gy", gy.toFixed(1) + "px");
+    glow.style.setProperty("--rx", rx.toFixed(1) + "px");
+    glow.style.setProperty("--ry", ry.toFixed(1) + "px");
+  }
+
+  summary.addEventListener("click", (e) => {
+    const row = (e.target as HTMLElement).closest(".srow");
+    const st = row?.closest(".stream");
+    if (!st) return;
+    userExplored = true;
+    beat(3);
+    toggleStream(st);
+  });
+
+  const wide = matchMedia("(min-width: 900px) and (min-aspect-ratio: 5/4)");
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  function mode() {
+    if (wide.matches) {
+      root.classList.add("stage"); fit(); root.classList.add("ready");
+      calm.matches ? still() : play();
+    } else {
+      reset(); root.classList.remove("stage"); stage.style.transform = "";
+    }
+  }
+
+  function triggerHotkey() {
+    if (phase === "pile") press();
+    else if (phase === "calm" && !calm.matches) play();
+  }
+
+  addEventListener("resize", () => { if (wide.matches) fit(); });
+  wide.addEventListener("change", mode);
+  calm.addEventListener("change", () => { if (wide.matches) mode(); });
+  $("replay").addEventListener("click", () => (calm.matches ? still() : play()));
+  keys.addEventListener("click", triggerHotkey);
+  addEventListener("keydown", (e) => {
+    if (!wide.matches || e.repeat) return;
+    const isSpace = e.code === "Space" || e.key === " ";
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && isSpace) {
+      e.preventDefault();
+      triggerHotkey();
+    } else if (e.key === "Escape" && phase === "calm" && !calm.matches) {
+      e.preventDefault();
+      play();
+    }
+  });
+  mode();
+</script>
