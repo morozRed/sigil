@@ -303,3 +303,73 @@ fn a_picked_resting_chip_opens_under_the_ribbon_with_its_actions() {
     assert!(picked.text("detail").is_some_and(|d| d.contains("1 note")));
     assert_eq!(picked.element("field").unwrap()["focused"], true);
 }
+
+#[test]
+fn continue_preserves_a_draft_and_the_next_capture_is_independent() {
+    let (home, paths) = home();
+    let original = seed(&paths, "Why does the river bend?", "2026-11-11T12:00:00Z");
+    let store = Store::new(paths.clone());
+    let parent = store.read(&original).unwrap().1.id().unwrap();
+    let run = panel(
+        home.path(),
+        &[
+            typed("independent draft"),
+            tap(&row_key(&original)),
+            cmd("Enter"),
+            tap("continue"),
+            typed("It follows softer rock"),
+            key("Enter"),
+        ],
+    );
+    assert_eq!(
+        run.text("field"),
+        Some("independent draft"),
+        "{:?}",
+        run.texts()
+    );
+    let (index, _) = sigil_index::Index::rebuild(&paths).unwrap();
+    let captures = index.captures(jiff::Timestamp::MAX).unwrap();
+    assert_eq!(captures.len(), 2, "{:?}", run.texts());
+    assert_eq!(captures[0].parent, Some(parent));
+    assert_eq!(captures[0].title, "It follows softer rock");
+    drop(index);
+    let saved = panel(home.path(), &[key("Enter")]);
+    assert_eq!(saved.text("field").unwrap_or(""), "");
+    let (index, _) = sigil_index::Index::rebuild(&paths).unwrap();
+    let captures = index.captures(jiff::Timestamp::MAX).unwrap();
+    assert_eq!(captures.len(), 3);
+    assert_eq!(captures[0].title, "independent draft");
+    assert_eq!(captures[0].parent, None);
+}
+
+#[test]
+fn history_crosses_days_and_cancel_returns_to_the_capture() {
+    let (home, paths) = home();
+    let original = seed(&paths, "Why does the river bend?", "2026-11-11T12:00:00Z");
+    let store = Store::new(paths.clone());
+    let parent = store.read(&original).unwrap().1.id().unwrap();
+    let mut next = Note::new("It follows softer rock", Source::Panel);
+    next.created = NOW.parse().unwrap();
+    next.extra
+        .insert("continues".into(), parent.to_string().into());
+    store.commit(&next).unwrap();
+    let run = panel(
+        home.path(),
+        &[
+            key("Down"),
+            cmd("Enter"),
+            key("Up"),
+            key("Enter"),
+            typed("reconsider"),
+            key("Escape"),
+        ],
+    );
+    assert_eq!(run.text("field").unwrap_or(""), "");
+    assert!(
+        run.texts().contains(&"Why does the river bend?"),
+        "{:?}",
+        run.texts()
+    );
+    assert!(run.texts().contains(&"It follows softer rock"));
+    assert!(run.element("continue").is_some());
+}

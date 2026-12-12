@@ -8,6 +8,7 @@ mod copy;
 mod editing;
 mod field_grow;
 mod hint;
+mod history;
 mod hook_actions;
 mod hooks_host;
 mod keys;
@@ -335,6 +336,10 @@ impl Setup {
             eprintln!("sigil panel: the saved draft was not restored: {error}");
             None
         });
+        let follow_ups = store.follow_ups().unwrap_or_else(|e| {
+            eprintln!("sigil panel: could not read follow-ups: {e}");
+            vec![]
+        });
         let writer = me.clone();
         let store = StoreHandle::spawn(store, move |written| {
             writer.update(move |host: &mut Host, tx| host.on_written(written, tx));
@@ -356,6 +361,7 @@ impl Setup {
             spin: spin::Spin::default(),
             checks: Default::default(),
         };
+        host.panel.tabs.failed_follow_ups = follow_ups;
         host.panel.config = reload::ConfigState::new(self.config.clone(), self.stamp);
         host.panel.tabs.attach(paths.clone());
         host.panel.search.attach(paths.clone());

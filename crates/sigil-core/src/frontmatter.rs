@@ -149,6 +149,8 @@ struct DraftHead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<NoteId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    continues: Option<NoteId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<CaptureContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     intent: Option<Intent>,
@@ -161,6 +163,7 @@ pub(crate) fn render_draft(draft: &Draft, note: Option<NoteId>) -> String {
     let head = DraftHead {
         id: draft.id,
         revision: draft.revision,
+        continues: draft.continues,
         note,
         context: draft.context.clone(),
         intent: draft.intent,
@@ -185,6 +188,7 @@ pub(crate) fn parse_draft(path: &Path, text: &str) -> Result<(Draft, Option<Note
     let draft = Draft {
         id: head.id,
         revision: head.revision,
+        continues: head.continues,
         text: body.to_owned(),
         context: head.context,
         intent: head.intent,

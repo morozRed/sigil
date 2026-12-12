@@ -60,7 +60,6 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
             None => thread.title.clone(),
         };
         let line = row()
-            .key(summary_pick_key(SummaryPick::Thread(tid)))
             .w_full()
             .px(PICK_PAD)
             .py(5.0)
@@ -104,6 +103,7 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
                     }),
             );
         col()
+            .key(summary_pick_key(SummaryPick::Thread(tid)))
             .child(line)
             .children(picked.then(|| resting_detail(thread, state.today_summary.closed(tid))))
     });

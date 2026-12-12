@@ -26,7 +26,7 @@ impl Panel {
             self.mode,
             Mode::Capture
                 | Mode::Editing {
-                    target: Target::Note { .. },
+                    target: Target::Note { .. } | Target::FollowUp { .. },
                     ..
                 }
         )
@@ -34,6 +34,13 @@ impl Panel {
 
     pub(super) fn editing_note(&self) -> bool {
         self.editing_note_path().is_some()
+            || matches!(
+                self.mode,
+                Mode::Editing {
+                    target: Target::FollowUp { .. },
+                    ..
+                }
+            )
     }
 
     /// The path of the note currently open in the edit field, if any.

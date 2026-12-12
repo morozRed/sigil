@@ -302,7 +302,7 @@ impl Note {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Draft {
     /// Names the draft from its first keystroke to its commit, retries included. Its note gets
     /// a fresh id when the commit starts, so the note is stamped at commit time.
@@ -310,6 +310,7 @@ pub struct Draft {
     /// The panel adds one per edit. An autosave that fires late with an older revision than the
     /// saved draft is dropped, so it cannot overwrite newer text.
     pub revision: u64,
+    pub continues: Option<NoteId>,
     pub text: String,
     pub context: Option<CaptureContext>,
     /// What the save hint showed. They ride in the pending record, so a commit that recovers
@@ -323,6 +324,7 @@ impl Draft {
         Draft {
             id: NoteId::generate(),
             revision: 0,
+            continues: None,
             text: text.into(),
             context: None,
             intent: None,
@@ -332,6 +334,10 @@ impl Draft {
 
     pub(crate) fn into_note(self, id: NoteId) -> Note {
         let mut note = Note::with_id(id, self.text, Source::Panel);
+        if let Some(parent) = self.continues {
+            note.extra
+                .insert("continues".into(), parent.to_string().into());
+        }
         note.context = self.context;
         note.intent = self.intent;
         note.tags = self.tags;

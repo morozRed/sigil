@@ -120,12 +120,15 @@ pub struct Notes {
     headings: BTreeMap<usize, String>,
     pub captures: Vec<sigil_index::Capture>,
     pub by_key: BTreeMap<NoteKey, usize>,
+    bodies: Latest<BTreeMap<NoteId, String>>,
+    pub originals: BTreeMap<NoteId, String>,
     latest: Latest<(Day, Vec<sigil_index::Capture>, BTreeMap<NoteKey, usize>)>,
     paths: Option<Paths>,
 }
 
 impl Notes {
     pub fn set_waker(&self, waker: rune::Waker) {
+        self.bodies.set_waker(waker.clone());
         self.latest.set_waker(waker);
     }
 
@@ -193,6 +196,36 @@ impl Notes {
                 }
             }
         });
+    }
+
+    pub fn request_originals(&self, ids: Vec<NoteId>) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let files: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| Some((id, self.capture(&NoteKey::Id(id))?.path.clone())))
+            .collect();
+        self.bodies.request_opt(files, move |files| {
+            let store = sigil_core::Store::new(paths);
+            Some(
+                files
+                    .into_iter()
+                    .filter_map(|(id, path)| {
+                        let (_, note) = store.read(&path).ok()?;
+                        (note.id() == Some(id)).then(|| (id, note.body().trim().to_owned()))
+                    })
+                    .collect(),
+            )
+        });
+    }
+    pub fn take_originals(&mut self) -> bool {
+        if let Some(bodies) = self.bodies.take() {
+            self.originals = bodies;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn take(&mut self) -> bool {
@@ -421,7 +454,8 @@ fn row_at(s: &Host, at: usize) -> El {
             .child(
                 section_label(&format!("day-{at}"), day)
                     .ml(PICK_PAD)
-                    .mt(8.0),
+                    .mb(5.)
+                    .mt(3.),
             )
             .child(note),
         None => note,

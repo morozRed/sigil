@@ -31,6 +31,9 @@ use sigil_core::SettingKind;
 /// What the value being edited is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
+    FollowUp {
+        draft: Box<sigil_core::Draft>,
+    },
     Setting(Setting),
     AddAgent,
     /// One field of the hook whose file is `path`.
@@ -159,6 +162,10 @@ impl Panel {
                 target: Target::Note { .. },
                 ..
             } => "",
+            Mode::Editing {
+                target: Target::FollowUp { .. },
+                ..
+            } => "What changed?",
             Mode::Recording { .. } => "Press the new shortcut",
             Mode::Searching => "Words in a note",
             Mode::Capture => PROMPTS[self.prompt.unwrap_or(0)],
@@ -174,6 +181,7 @@ impl Panel {
                 Target::AddAgent => "Custom agent".to_owned(),
                 Target::HookField { field, .. } => field.title().to_owned(),
                 Target::NewHook => "New hook".to_owned(),
+                Target::FollowUp { .. } => "Continue".to_owned(),
                 Target::Note { .. } => "Note".to_owned(),
             },
             Mode::Confirming { setting, .. }
@@ -247,7 +255,7 @@ impl Panel {
                     Target::Setting(_) | Target::HookField { .. } => "↵ set · esc cancel",
                     Target::AddAgent => "↵ add · esc cancel",
                     Target::NewHook => "↵ create · esc cancel",
-                    Target::Note { .. } => "↵ save · esc cancel",
+                    Target::FollowUp { .. } | Target::Note { .. } => "↵ save · esc cancel",
                 }
                 .to_owned(),
             )),
@@ -282,7 +290,19 @@ impl Panel {
     /// list is unfiltered first.
     pub fn on_escape(&mut self) -> Vec<Effect> {
         if self.mode == Mode::Capture {
+            if self.tabs.history.is_some() {
+                return self.leave_history();
+            }
             return self.on_dismiss();
+        }
+        if let Mode::Editing {
+            target: Target::FollowUp { draft },
+            ..
+        } = &self.mode
+        {
+            let clear = Effect::ClearDraft(*draft.clone());
+            self.cancel_edit();
+            return vec![clear];
         }
         if matches!(self.mode, Mode::Choosing { .. }) && !self.value.text.is_empty() {
             self.value.clear();
@@ -315,7 +335,17 @@ impl Panel {
                     saving: false,
                 };
             }
-            Mode::Editing { .. } => {}
+            Mode::Editing { .. } => {
+                if let Mode::Editing {
+                    target: Target::FollowUp { draft },
+                    ..
+                } = &mut self.mode
+                {
+                    draft.revision += 1;
+                    draft.text.clone_from(&self.value.text);
+                    effects.push(Effect::SaveDraft(*draft.clone()));
+                }
+            }
             Mode::Searching => self.search.query(&self.value.text),
             // Typing withdraws a confirmation, which was for the press before it.
             Mode::HookConfirm { .. } => self.cancel_edit(),
@@ -333,7 +363,10 @@ impl Panel {
             mode if mode.saving() => Vec::new(),
             Mode::HookConfirm { turn, .. } => self.confirm_hook(turn),
             Mode::Editing { target, .. } => {
-                let effects = self.submit_value(target);
+                let effects = match target {
+                    Target::FollowUp { draft } => self.save_follow_up(*draft, now),
+                    other => self.submit_value(other),
+                };
                 self.sync_field_grow(now, super::opening::animates());
                 effects
             }
@@ -358,6 +391,7 @@ impl Panel {
     fn submit_value(&mut self, target: Target) -> Vec<Effect> {
         let text = self.value.text.trim().to_owned();
         let edit = match &target {
+            Target::FollowUp { .. } => unreachable!(),
             Target::Note { path } => return self.submit_note(path.clone()),
             Target::HookField { path, field } => {
                 let effect = Effect::ApplyHookEdit {

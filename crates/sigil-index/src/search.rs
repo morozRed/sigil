@@ -66,6 +66,9 @@ pub struct Capture {
     pub path: PathBuf,
     pub created: Timestamp,
     pub stamp: Timestamp,
+    pub parent: Option<NoteId>,
+    pub separate: bool,
+
     pub title: String,
     pub intent: Option<Intent>,
 }
@@ -77,7 +80,7 @@ impl Index {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT id, path, created, edited, first_line, intent FROM notes
+                "SELECT id, path, created, edited, first_line, intent, continues FROM notes
              WHERE kind = ?1 AND created <= ?2 ORDER BY created DESC, substr(id,1,10) DESC, path",
             )
             .map_err(db)?;
@@ -96,6 +99,9 @@ impl Index {
                         path: self.notes.join(row.get::<_, String>(1)?),
                         created,
                         stamp,
+                        parent: text(6)?.and_then(|s| s.parse().ok()),
+                        separate: text(6)?.as_deref() == Some("separate"),
+
                         title: row.get(4)?,
                         intent: text(5)?.and_then(|i| parse(&i)),
                     })

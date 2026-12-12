@@ -147,6 +147,8 @@ pub struct TabsState {
     pub notes: Notes,
     pub today_summary: TodaySummary,
     pub pending_captures: usize,
+    pub history: Option<super::history::History>,
+    pub failed_follow_ups: Vec<sigil_core::Draft>,
     summary_on_summon: bool,
     pub agents: Agents,
     pub hooks: HookList,
@@ -157,6 +159,7 @@ impl TabsState {
     /// A fresh summon starts on whichever tab was last open, with nothing picked, no key held,
     /// and the Notes list back on today.
     pub fn on_summon(&mut self) {
+        self.history = None;
         self.summary_on_summon = true;
         self.notes.back_to_today();
         self.picked = None;
@@ -171,6 +174,7 @@ impl TabsState {
     pub fn select(&mut self, tab: Tab) -> Keyed {
         let changed = self.tab != tab;
         if changed {
+            self.history = None;
             self.picked = None;
             self.picked_summary = None;
             self.expanded_stream = None;
@@ -238,6 +242,7 @@ impl TabsState {
 
     /// A view the user picked, which holds even when the Summary has nothing to show yet.
     pub fn set_view(&mut self, view: View) {
+        self.history = None;
         if self.view != Some(view) {
             self.view = Some(view);
             if self.tab != Tab::Today {
@@ -670,7 +675,11 @@ impl TabsState {
         let (notes, agents, hooks) = (self.take_notes(), self.take_agents(), self.take_hooks());
         let settings = self.settings.take();
         let summary = self.today_summary.take();
+        let originals = self.notes.take_originals();
         if notes || summary {
+            if let Some(h) = &self.history {
+                self.notes.request_originals(h.ids(self));
+            }
             self.pending_captures = self
                 .notes
                 .by_key
@@ -682,7 +691,7 @@ impl TabsState {
                 })
                 .count();
         }
-        summary || notes || agents || hooks || settings
+        originals || summary || notes || agents || hooks || settings
     }
 }
 

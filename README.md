@@ -155,12 +155,16 @@ The **List** opens on the three most recent days with notes. The arrows let you 
 
 ---
 
+## Continue a thought
+
+Pick a note or a Summary thread. **History** (`⌘↵`) shows dated originals and keeps agent activity folded. Pick **Continue** to write a linked note. Enter saves it and returns to the ordinary capture field. Esc cancels it. Any half-written capture stays in place. Each follow-up has its own autosave and a `continues` field in Markdown that names the original note by ID.
+
 ## Summary & streams
 
 **See where your work stands without filing anything.** Switch the Notes tab to **Summary** once you have [named an agent](#optional-setup).
 
 - **Streams:** work is grouped by project or area, each `Active` or `Parked`.
-- **Earlier thoughts** lists quiet work vertically. Search for a thread title with `⌘F` to find its latest capture. Summary shows the last update, pending local notes and a link to Settings after a failed refresh.
+- **Earlier thoughts** lists quiet work vertically. Search for a thread title with `⌘F` to find its latest capture. Summary shows the last update, the number of newer notes and a link to Settings after a failed refresh.
 - **Your words win:** captures outrank agent session notes. A session never reopens a thread you closed, and session-only work stays out of your streams.
 - **Context:** describe yourself, your people and streams in `~/.sigil/context.md`.
 - **Instructions:** put your own prompt instructions in `~/.sigil/prompts/summary.md`.

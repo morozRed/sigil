@@ -215,6 +215,7 @@ fn a_draft_committed_days_after_it_started_is_stamped_at_commit() {
 
     let started = Timestamp::now() - SignedDuration::from_hours(48);
     let draft = Draft {
+        continues: None,
         id: id_at(started.as_millisecond() as u64, 7),
         revision: 0,
         text: "typed over two days".into(),
@@ -656,4 +657,47 @@ fn an_edit_leaves_an_agent_session_and_a_file_this_sigil_does_not_fully_read_alo
             "{name}"
         );
     }
+}
+
+#[test]
+fn retrying_a_follow_up_keeps_its_parent_and_the_unrelated_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    let ordinary = Draft::new("other subject");
+    store.save_draft(&ordinary).unwrap();
+    let mut next = Draft::new("this works");
+    let parent = NoteId::generate();
+    next.continues = Some(parent);
+    let wire = crate::frontmatter::render_draft(&next, None);
+    let decoded = crate::frontmatter::parse_draft(dir.path(), &wire)
+        .unwrap()
+        .0;
+    let saved = store.commit_draft(&decoded).unwrap();
+    assert_eq!(saved, store.commit_draft(&next).unwrap());
+    assert_eq!(
+        frontmatter_of(&store, &saved.1).extra["continues"].as_str(),
+        Some(parent.to_string().as_str())
+    );
+    assert_eq!(store.load_draft().unwrap(), Some(ordinary));
+}
+
+#[test]
+fn follow_up_recovery_honors_cancel_and_revised_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    let mut draft = Draft::new("first");
+    draft.continues = Some(NoteId::generate());
+    store.save_draft(&draft).unwrap();
+    store.write_pending(&draft, NoteId::generate()).unwrap();
+    draft.revision += 1;
+    draft.text = "revised".into();
+    store.save_draft(&draft).unwrap();
+    assert!(store.load_draft().unwrap().is_none());
+    assert_eq!(store.follow_ups().unwrap(), [draft.clone()]);
+    store.write_pending(&draft, NoteId::generate()).unwrap();
+    store.clear_draft(&draft).unwrap();
+    store.save_draft(&draft).unwrap();
+    assert!(store.load_draft().unwrap().is_none());
+    assert!(store.follow_ups().unwrap().is_empty());
+    assert!(!store.paths.inbox().exists() || markdown_files(&store.paths.inbox()).is_empty());
 }

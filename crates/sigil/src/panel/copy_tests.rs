@@ -57,6 +57,7 @@ fn summary() -> TodaySummary {
         },
         as_of: None,
         panel_date: None,
+        sources: Default::default(),
         updated: None,
         note_streams: Default::default(),
         reduced: Default::default(),

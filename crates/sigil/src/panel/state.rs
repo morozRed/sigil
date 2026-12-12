@@ -359,6 +359,9 @@ impl Panel {
     }
 
     pub fn on_tab_key(&mut self, event: &KeyEvent, field_empty: bool) -> Option<Vec<Effect>> {
+        if let Some(effects) = self.history_key(event) {
+            return Some(effects);
+        }
         if let Some(effects) = self.undo_trash_key(event) {
             return Some(effects);
         }
@@ -389,6 +392,9 @@ impl Panel {
         }
         if super::note_edit::leaves_note(event) && self.holds_note() {
             return Some(Vec::new());
+        }
+        if self.editing_note() {
+            return None;
         }
         // An edit's Up, Down and Enter belong to its field, whatever the value holds.
         let field_empty = field_empty && self.mode == Mode::Capture;
@@ -638,6 +644,11 @@ impl Panel {
             Written::CommitFailed { commit, .. } => {
                 self.toast = None;
                 match *commit {
+                    Commit::Draft(failed) if failed.continues.is_some() => {
+                        self.tabs.failed_follow_ups.push(failed);
+
+                        return None;
+                    }
                     Commit::Draft(failed) if self.edit.text.is_empty() => failed,
                     _ => return None,
                 }

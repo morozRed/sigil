@@ -49,28 +49,13 @@ pub fn body(state: &TabsState) -> El {
         .today_summary
         .context_blank()
         .then(ribbons::context_hint);
-    let pending = state.pending_captures;
     let summary = &state.today_summary;
-    let status = (summary.enabled() && (pending > 0 || summary.failed())).then(|| {
-        let message = if summary.failed() {
-            "Summary paused · Settings"
-        } else if summary.busy() {
-            "Updating summary"
-        } else {
-            "Awaiting summary"
-        };
-        let words = match pending {
-            0 => message.to_string(),
-            1 => format!("{message} · 1 local note"),
-            n => format!("{message} · {n} local notes"),
-        };
-        let line = row()
-            .key("summary-status")
-            .mb(5.)
-            .child(text(words).font(DETAIL_TYPE).color(ORANGE.into()));
-        if !summary.failed() {
-            return line;
-        }
+    let status = (summary.enabled() && summary.failed()).then(|| {
+        let line = row().key("summary-status").mb(5.).child(
+            text("Summary couldn’t refresh · Settings")
+                .font(DETAIL_TYPE)
+                .color(INK_2.into()),
+        );
         line.role("button")
             .cursor(rune::Cursor::Pointer)
             .focusable(false)
@@ -140,6 +125,14 @@ fn headline_bar(headline: &str, as_of: Option<&str>) -> El {
 }
 
 fn brief_view(state: &TabsState, published: &Published) -> El {
+    let date = published
+        .panel_date
+        .as_ref()
+        .map(|date| match state.pending_captures {
+            0 => date.clone(),
+            1 => format!("{date} · 1 newer note"),
+            n => format!("{date} · {n} newer notes"),
+        });
     let brief = &published.brief;
     let mut sections = col()
         .key("sections")
@@ -176,10 +169,7 @@ fn brief_view(state: &TabsState, published: &Published) -> El {
 
     col()
         .key("summary")
-        .child(headline_bar(
-            &brief.headline,
-            published.panel_date.as_deref(),
-        ))
+        .child(headline_bar(&brief.headline, date.as_deref()))
         .child(sections)
 }
 

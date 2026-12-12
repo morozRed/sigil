@@ -90,9 +90,40 @@ pub struct Brief {
     pub resting: Vec<ThreadRow>,
 }
 
+/// The original sources stay separate from the model's description.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sources {
+    pub title: String,
+    pub stream: Option<StreamId>,
+    pub live: bool,
+    pub notes: Vec<sigil_core::NoteId>,
+    pub sessions: Vec<Timestamp>,
+}
+impl Sources {
+    fn of(t: &Thread) -> Self {
+        let mut notes = Vec::new();
+        let mut sessions = Vec::new();
+        for cite in t.cites.iter() {
+            if cite.author == super::state::Author::Agent {
+                sessions.push(cite.at);
+            } else if let NoteKey::Id(id) = cite.key {
+                notes.push(id);
+            }
+        }
+        Self {
+            title: t.title.as_str().to_owned(),
+            stream: t.stream,
+            live: t.status.live(),
+            notes,
+            sessions,
+        }
+    }
+}
+
 /// What the panel and `sigil summary` show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Published {
+    pub sources: BTreeMap<ThreadId, Sources>,
     pub(crate) reduced: super::state::Reduced,
     pub brief: Brief,
     /// When a run last brought the state up to date: "16:05", or "Tue 16:05" on an earlier day.
@@ -123,6 +154,11 @@ impl Published {
             })
         };
         Published {
+            sources: state
+                .threads()
+                .iter()
+                .map(|t| (t.id, Sources::of(t)))
+                .collect(),
             reduced: state.reduced().clone(),
             brief: Brief::derive(state, now, waiting),
             as_of: date("%a %H:%M"),

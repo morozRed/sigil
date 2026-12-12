@@ -56,6 +56,8 @@ const FOOT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES)
 /// What the footer's keys say, which depends on what Enter does on the tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Foot {
+    History,
+    FollowUp,
     Plain,
     /// Enter opens the picked row.
     Opens,
@@ -79,6 +81,12 @@ enum Foot {
 
 impl Foot {
     fn of(panel: &Panel) -> Foot {
+        if panel.following().is_some() {
+            return Foot::FollowUp;
+        }
+        if panel.tabs.history.is_some() {
+            return Foot::History;
+        }
         if panel.mode == Mode::Searching {
             return Foot::Search {
                 typed: !panel.value.text.is_empty(),
@@ -119,11 +127,14 @@ pub fn view(panel: &Panel, settings: &[Row], highlight: Option<&str>, now: Insta
         .motion(Spring::DEFAULT)
         .on_layout(|s: &mut Host, rect| s.panel.field_grow.observe_below(rect[3]))
         .child(tabs_row(state, panel.mode == Mode::Searching))
-        .child(if panel.mode == Mode::Searching {
+        .child(if state.history.is_some() || panel.following().is_some() {
+            super::history::body(panel)
+        } else if panel.mode == Mode::Searching {
             search_body(panel)
         } else {
             body(state, settings, highlight)
-        });
+        })
+        .children(super::history::actions(panel));
 
     let clip = col().key("below-clip").child(upper);
     let clip = if animating {
@@ -250,6 +261,9 @@ fn view_control(selected: View) -> El {
                     .color(if active { INK } else { INK_2 }.into()),
             )
             .on_press(move |host: &mut Host, tx: &mut Tx| {
+                if host.panel.holds_note() {
+                    return;
+                }
                 host.panel.leave_search();
                 host.panel.tabs.set_view(view);
                 host.panel.tabs.request_summary();
@@ -519,6 +533,8 @@ fn footer(foot: Foot, status: String) -> El {
             keys.push(act("↵", "change", bare(Key::Enter)));
             keys.push(act("⌘⌫", "remove", cmd(Key::Backspace)));
         }
+        Foot::FollowUp => {}
+        Foot::History => keys.push(act("⌘↵", "continue", cmd(Key::Enter))),
         Foot::Plain => {}
     }
     // The Hooks, Notes and picked Thread footers need the room for their own keys.
@@ -529,6 +545,8 @@ fn footer(foot: Foot, status: String) -> El {
         keys.push(key("⌘1–4", "switch").px(4.0));
     }
     let esc = match foot {
+        Foot::FollowUp => "cancel",
+        Foot::History => "back",
         Foot::Settings => "close",
         Foot::Search { .. } => "back",
         _ => "hide",

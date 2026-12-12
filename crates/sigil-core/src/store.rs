@@ -196,7 +196,7 @@ impl Store {
     /// launch commits.
     pub fn save_draft(&self, draft: &Draft) -> Result<()> {
         let ended = self.ended()?;
-        let live = self.live().ok().flatten();
+        let live = self.live_for(draft).ok().flatten();
         let unsaved = |draft: &Draft| {
             ended.covering(draft).is_none()
                 && self
@@ -218,7 +218,7 @@ impl Store {
         }
         create_dir_durable(&self.paths.state)?;
         let text = frontmatter::render_draft(draft, None);
-        write_atomic(&self.paths.draft(), text.as_bytes(), Mode::Replace)
+        write_atomic(&self.draft_path(draft), text.as_bytes(), Mode::Replace)
     }
 
     /// Ends every draft commit that a crash or a failure left pending, then returns the draft
@@ -227,7 +227,13 @@ impl Store {
         let live = self.live()?;
         for pending in self.pendings()? {
             // One that fails stays pending for the next launch.
-            let _ = self.recover(pending, live.as_ref());
+            if pending.draft.continues.is_some() {
+                if let Ok(saved) = self.live_for(&pending.draft) {
+                    let _ = self.recover(pending, saved.as_ref());
+                }
+            } else {
+                let _ = self.recover(pending, live.as_ref());
+            }
         }
         let Some(live) = live else {
             return Ok(None);
@@ -314,11 +320,51 @@ impl Store {
         if pending.is_some_and(|pending| pending.draft.revision <= draft.revision) {
             let _ = remove(&self.paths.pending(draft.id));
         }
-        let live = self.live().ok().flatten();
+        let live = self.live_for(draft).ok().flatten();
         if live.is_some_and(|live| live.id == draft.id && live.revision <= draft.revision) {
-            let _ = remove(&self.paths.draft());
+            let _ = remove(&self.draft_path(draft));
         }
         Ok(())
+    }
+
+    fn draft_path(&self, draft: &Draft) -> PathBuf {
+        if draft.continues.is_some() {
+            self.paths.state.join(format!("follow-{}.md", draft.id))
+        } else {
+            self.paths.draft()
+        }
+    }
+
+    fn live_for(&self, draft: &Draft) -> Result<Option<Draft>> {
+        Ok(self
+            .read_draft(&self.draft_path(draft))?
+            .map(|(draft, _)| draft))
+    }
+
+    /// Follow-ups never occupy the capture draft. Read after pending commits recover.
+    pub fn follow_ups(&self) -> Result<Vec<Draft>> {
+        let ended = self.ended()?;
+        let entries = match std::fs::read_dir(&self.paths.state) {
+            Ok(e) => e,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(Error::io(&self.paths.state)(e)),
+        };
+        let mut drafts = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("follow-") && n.ends_with(".md"))
+                && let Ok(Some((d, None))) = self.read_draft(&path)
+                && d.continues.is_some()
+                && self.draft_path(&d) == path
+                && ended.covering(&d).is_none()
+            {
+                drafts.push(d);
+            }
+        }
+        Ok(drafts)
     }
 
     fn live(&self) -> Result<Option<Draft>> {

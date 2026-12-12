@@ -1,6 +1,5 @@
 use rune::{Key, KeyEvent, Mods, Tx};
 
-use super::editing::Mode;
 use super::{Host, opening};
 
 pub fn on_change(s: &mut Host, tx: &mut Tx) {
@@ -63,10 +62,10 @@ pub fn on_mods(s: &mut Host, mods: Mods, tx: &mut Tx) {
 /// editor would take Up, Down and Enter, and focus traversal would take Tab, before the window
 /// heard them, so the tabs hear them here.
 fn tabs(s: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let searching = s.panel.mode == Mode::Searching;
+    let previous = std::mem::discriminant(&s.panel.mode);
     let effects = s.panel.on_field_key(event);
     // A search opening or closing swaps the text the field holds.
-    if searching != (s.panel.mode == Mode::Searching) {
+    if previous != std::mem::discriminant(&s.panel.mode) {
         s.panel.sync_field_grow(s.now(tx), opening::animates());
     }
     let Some(effects) = effects else {

@@ -189,7 +189,7 @@ impl Panel {
         for report in reports {
             if let Report::Failed(draft) = report {
                 self.live_no = self.owner[&draft.text].0;
-                self.live = draft.clone();
+                self.live = (**draft).clone();
             }
         }
     }
@@ -210,7 +210,7 @@ fn started_two_days_ago() -> Draft {
 #[derive(Clone, Debug)]
 enum Report {
     Committed(String),
-    Failed(Draft),
+    Failed(Box<Draft>),
 }
 
 struct Run {
@@ -370,7 +370,7 @@ fn spawn(
                 Report::Committed(body)
             }
             Written::CommitFailed { commit, .. } => match *commit {
-                Commit::Draft(draft) => Report::Failed(draft),
+                Commit::Draft(draft) => Report::Failed(Box::new(draft)),
                 Commit::Note(_) => return,
             },
             Written::DraftFailed { .. } | Written::ClearFailed(_) => {

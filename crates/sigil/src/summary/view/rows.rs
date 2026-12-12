@@ -134,14 +134,36 @@ pub(super) fn build_thread_row(
 }
 
 fn note_span(thread: &Thread, day: &impl Fn(Timestamp) -> Date) -> String {
-    let count = thread.cites.len();
+    let mut captures = thread
+        .cites
+        .iter()
+        .filter(|c| c.author == crate::summary::state::Author::User);
+    let count = thread
+        .cites
+        .iter()
+        .filter(|c| c.author == crate::summary::state::Author::User)
+        .count();
+    let agents = thread.cites.len() - count;
+    let activity = if agents == 1 {
+        "1 session".to_owned()
+    } else {
+        format!("{agents} sessions")
+    };
+    let Some(start) = captures.next() else {
+        return activity;
+    };
     let noun = if count == 1 { "note" } else { "notes" };
-    let first = day(thread.cites.since());
-    let last = day(thread.cites.last());
+    let first = day(start.at);
+    let last = day(thread.cites.newest_capture().unwrap_or(start).at);
     let range = if first == last {
         first.strftime("%a").to_string()
     } else {
         format!("{}–{}", first.strftime("%a"), last.strftime("%a"))
     };
-    format!("{count} {noun} · {range}")
+    let span = format!("{count} {noun} · {range}");
+    if agents == 0 {
+        span
+    } else {
+        format!("{span} · {activity}")
+    }
 }
