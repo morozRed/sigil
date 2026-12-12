@@ -39,8 +39,8 @@ pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
         Vec::new()
     };
     let highlight = panel.settings_highlight();
-    // The close folds the rows up first.
-    let below = if panel.opening.closing() {
+    // Keep the rows folded after the close too. Remounting them resizes a hidden window.
+    let below = if panel.opening.dismissed || panel.opening.closing() {
         None
     } else {
         below::view(panel, &settings, highlight.as_deref(), now)

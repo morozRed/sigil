@@ -844,11 +844,16 @@ fn a_scripted_opening_starts_with_the_star_alone_and_its_window_follows_the_plat
 /// order-in.
 #[test]
 fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
+    check_resummon(1.601, 414.0);
+    check_resummon(2.5, 48.0);
+}
+
+fn check_resummon(summon_at: f64, before: f64) {
     let dir = scratch("panel-tree-resummon");
     let home = dir.join("home");
     seed_today(&home, 6);
     let script = dir.join("resummon.json");
-    let summon_at = 2.9; // Let the hidden window finish fitting the list before the next summon.
+
     let chord = serde_json::json!({"t": summon_at, "type": "shortcut", "chord": "cmd+shift+space"});
     let mark = |name: &str, after: f64| serde_json::json!({"t": summon_at + after, "type": "mark", "name": name});
     fs::write(
@@ -858,6 +863,7 @@ fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
             "events": [
                 {"t": 0.1, "type": "shortcut", "chord": "cmd+shift+space"},
                 {"t": 0.6, "type": "type", "text": "abc", "every": 0.0},
+                {"t": 1.5, "type": "mark", "name":"open"},
                 {"t": 1.6, "type": "key", "name": "Escape"},
                 chord,
                 mark("summoned", 0.0),
@@ -874,11 +880,8 @@ fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
             .as_f64()
             .expect("viewport height")
     };
-    assert_eq!(
-        height("summoned"),
-        414.0,
-        "the hidden window kept the rows' height"
-    );
+    assert_eq!(height("open"), 414.0);
+    assert_eq!(height("summoned"), before, "height at {summon_at}");
     for name in ["first", "later"] {
         assert_eq!(height(name), 48.0, "{name}: the window is a field row tall");
     }
