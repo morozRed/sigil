@@ -3,6 +3,7 @@
 mod agent_pick;
 mod below;
 mod choosing;
+mod connections;
 mod context;
 mod copy;
 mod editing;
@@ -242,6 +243,40 @@ impl Host {
             Written::CommitFailed { error, .. } => {
                 eprintln!("sigil panel: note not saved: {error}")
             }
+            Written::Separated {
+                id,
+                parent,
+                undo,
+                result,
+            } => {
+                let words = match result {
+                    Ok(()) => {
+                        let tabs = &mut self.panel.tabs;
+                        tabs.undo_link = (!*undo).then_some((*id, *parent));
+                        if let Some(i) = tabs.notes.by_key.get(&crate::summary::NoteKey::Id(*id)) {
+                            let c = &mut tabs.notes.captures[*i];
+                            c.separate = !*undo;
+                            c.parent = if *undo { *parent } else { None };
+                        }
+                        if tabs.history.as_ref().is_some_and(|h| h.selected == *id) {
+                            let history = tabs.history_for(*id);
+                            tabs.history = Some(history);
+                        }
+                        tabs.notes.request();
+                        if *undo {
+                            "Link restored"
+                        } else {
+                            "Note separated"
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("sigil panel: could not separate note: {e}");
+                        "Couldn’t separate note"
+                    }
+                };
+                self.panel.toast = Some(toast::Toast::saying(self.now(tx), words));
+                self.run([Effect::Wake(toast::SHOWN_FOR)], tx);
+            }
             Written::Committed { .. } => self.panel.tabs.notes.request(),
             Written::Edited { .. } => {
                 self.panel.tabs.notes.request();
@@ -272,6 +307,7 @@ impl Host {
         if matches!(
             written,
             Written::Committed { .. }
+                | Written::Separated { result: Ok(()), .. }
                 | Written::Edited { .. }
                 | Written::Trashed { .. }
                 | Written::Restored { .. }

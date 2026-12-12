@@ -159,6 +159,8 @@ The **List** opens on the three most recent days with notes. The arrows let you 
 
 Pick a note or a Summary thread. **History** (`⌘↵`) shows dated originals and keeps agent activity folded. Pick **Continue** to write a linked note. Enter saves it and returns to the ordinary capture field. Esc cancels it. Any half-written capture stays in place. Each follow-up has its own autosave and a `continues` field in Markdown that names the original note by ID.
 
+**Possibly related** offers up to two other notes that share distinctive terms. These suggestions stay on your Mac and never join notes automatically. **Unlink** separates a note from a history while keeping its own follow-ups. **Undo unlink** restores the last connection. Both changes update the Markdown file. When an agent is enabled it sees the correction on its next refresh.
+
 ## Summary & streams
 
 **See where your work stands without filing anything.** Switch the Notes tab to **Summary** once you have [named an agent](#optional-setup).

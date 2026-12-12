@@ -166,6 +166,12 @@ impl From<Draft> for Commit {
 
 #[derive(Debug)]
 pub enum Written {
+    Separated {
+        id: NoteId,
+        parent: Option<NoteId>,
+        undo: bool,
+        result: crate::Result<()>,
+    },
     Draft {
         id: NoteId,
         revision: u64,
@@ -237,6 +243,7 @@ struct Shared {
 }
 
 enum Job {
+    Separate(PathBuf, NoteId, Option<NoteId>, bool, jiff::Timestamp),
     Commit(Commit),
     Clear(Draft),
     Edit(Edit),
@@ -304,6 +311,19 @@ impl StoreHandle {
         self.shared.update(|jobs| jobs.queue.push_back(job));
     }
 
+    pub fn separate(
+        &self,
+        path: PathBuf,
+        id: NoteId,
+        parent: Option<NoteId>,
+        undo: bool,
+        at: jiff::Timestamp,
+    ) {
+        self.shared.update(|jobs| {
+            jobs.queue
+                .push_back(Job::Separate(path, id, parent, undo, at))
+        });
+    }
     /// Rewrites a note's body after every commit handed over before it, so an edit of a note
     /// whose commit is still queued lands on the committed file.
     pub fn edit(&self, edit: Edit) {
@@ -393,6 +413,12 @@ fn run(store: &Store, shared: &Shared, mut report: impl FnMut(Written)) {
                         },
                     });
                 }
+                Job::Separate(path, id, parent, undo, at) => report(Written::Separated {
+                    id,
+                    parent,
+                    undo,
+                    result: store.change_link(&path, id, parent, undo, at),
+                }),
                 Job::Edit(edit) => {
                     report(match store.edit_body(&edit.path, &edit.body, edit.edited) {
                         Ok(()) => Written::Edited { path: edit.path },

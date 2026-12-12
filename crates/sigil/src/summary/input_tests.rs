@@ -188,3 +188,54 @@ fn context_md_is_injected_into_the_prompt_when_present() {
         "{with_ctx}"
     );
 }
+
+#[test]
+fn explicit_continuity_and_unlink_survive_an_incremental_summary() {
+    use crate::summary::fixtures::id;
+    let h = home();
+    capture(&h.paths, 1, "2026-11-11T09:00:00Z", "Why do islands drift?");
+    let path = capture(&h.paths, 2, "2026-11-12T09:00:00Z", "Look at the currents.");
+    let store = sigil_core::Store::new(h.paths.clone());
+    let text = std::fs::read_to_string(&path).unwrap().replacen(
+        "---\n",
+        &format!("---\n# private annotation\ncontinues: {}\n", id(1)),
+        1,
+    );
+    std::fs::write(&path, &text).unwrap();
+    let mut state = State::default();
+    let until = "2026-11-12T10:00:00Z";
+    assert!(
+        prompts(&h.paths, &state, until)
+            .concat()
+            .contains("(continues n1)")
+    );
+    reduce(&h.paths, &mut state, until, "Island drift");
+    let edit = "2026-11-13T10:00:00Z".parse().unwrap();
+    assert!(
+        store
+            .change_link(&path, id(3), Some(id(1)), false, edit)
+            .is_err()
+    );
+    store
+        .change_link(&path, id(2), Some(id(1)), false, edit)
+        .unwrap();
+    let next = prompts(&h.paths, &state, "2026-11-13T11:00:00Z").concat();
+    assert!(next.contains("kept separate by user"), "{next}");
+    store
+        .change_link(
+            &path,
+            id(2),
+            Some(id(1)),
+            true,
+            "2026-11-14T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+    let restored = std::fs::read_to_string(&path).unwrap();
+    assert!(restored.contains("# private annotation"));
+    assert!(restored.ends_with("Look at the currents."));
+    assert!(
+        prompts(&h.paths, &state, "2026-11-14T10:00:00Z")
+            .concat()
+            .contains("(continues a note in t1)")
+    );
+}

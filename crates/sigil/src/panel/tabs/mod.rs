@@ -148,6 +148,7 @@ pub struct TabsState {
     pub today_summary: TodaySummary,
     pub pending_captures: usize,
     pub history: Option<super::history::History>,
+    pub undo_link: Option<(sigil_core::NoteId, Option<sigil_core::NoteId>)>,
     pub failed_follow_ups: Vec<sigil_core::Draft>,
     summary_on_summon: bool,
     pub agents: Agents,

@@ -178,6 +178,70 @@ impl Store {
         write_atomic(path, edited.as_bytes(), Mode::Replace)
     }
 
+    /// An explicit correction belongs to the source file. Verify the id again on
+    /// the writer, since a file may have moved or been replaced after selection.
+    pub fn change_link(
+        &self,
+        path: &Path,
+        id: NoteId,
+        parent: Option<NoteId>,
+        undo: bool,
+        at: Timestamp,
+    ) -> Result<()> {
+        let refuse = |reason: String| Error::Note {
+            path: path.to_owned(),
+            reason,
+        };
+        let canonical = path.canonicalize().map_err(Error::io(path))?;
+        let root = self
+            .paths
+            .notes
+            .canonicalize()
+            .map_err(Error::io(&self.paths.notes))?;
+        if !canonical.starts_with(&root) || path.is_symlink() {
+            return Err(refuse("outside the notes folder".into()));
+        }
+        let (text, parsed) = self.read(path)?;
+        if !matches!(&parsed,Parsed::Note(n) if n.kind==NoteKind::Scrap && n.id==id)
+            || parsed.warning(path).is_some()
+        {
+            return Err(refuse("the original capture changed".into()));
+        }
+        let (head, body) = frontmatter::split(&text)
+            .map_err(refuse)?
+            .ok_or_else(|| refuse("missing frontmatter".into()))?;
+        let Parsed::Note(note) = parsed else {
+            unreachable!()
+        };
+        let parent = parent.map(|p| p.to_string());
+        let (expected, value) = if undo {
+            (Some("separate"), parent.as_deref())
+        } else {
+            (parent.as_deref(), Some("separate"))
+        };
+        if note.extra.get("continues").map(|v| v.as_str()) != expected.map(Some) {
+            return Err(refuse("the link changed".into()));
+        }
+        let changed = match value {
+            Some(v) => yaml_edit::set_scalar(head, &["continues"], v),
+            None => yaml_edit::remove_key(head, &["continues"]),
+        }
+        .map_err(refuse)?;
+        let changed =
+            yaml_edit::set_scalar(&changed, &["edited"], &at.to_string()).map_err(refuse)?;
+        let mut out = text.clone();
+        let start = if text.starts_with("---\r\n") { 5 } else { 4 };
+        out.replace_range(start..start + head.len(), &changed);
+        let verified = frontmatter::parse(path, &out)?;
+        if !matches!(verified, Parsed::Note(n) if n.id == id && n.body == body
+            && n.extra.get("continues").and_then(|v|v.as_str()) == value
+            && n.extra.get("edited").and_then(|v|v.as_str()) == Some(at.to_string().as_str()))
+        {
+            return Err(refuse("could not verify the correction".into()));
+        }
+        write_atomic(path, out.as_bytes(), Mode::Replace)
+    }
+
     /// Puts a trashed file back at `to`, and never over a file that took its place.
     pub fn restore_trashed(&self, from: &Path, to: &Path) -> Result<()> {
         match std::fs::symlink_metadata(to) {

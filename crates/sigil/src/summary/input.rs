@@ -53,6 +53,8 @@ const STUB_HEADLINES: [&str; 2] = ["claude-code session in ", "codex session in 
 
 /// One note as the agent reads it.
 pub struct Record {
+    parent: Option<sigil_core::NoteId>,
+    separate: bool,
     key: NoteKey,
     /// When it last became new: a capture's `created` or `edited`, a session's mtime.
     stamp: Timestamp,
@@ -223,13 +225,29 @@ impl Input {
                 (true, true) => " (edited)".to_owned(),
                 (true, false) => format!(" (edited; threads {} cite it)", join(&cited)),
             };
+            let link = if record.separate {
+                " (kept separate by user)".to_owned()
+            } else if let Some(parent) = record.parent {
+                let key = NoteKey::Id(parent);
+                let mut threads = state.citing(&key);
+                threads.retain(|t| shown.contains_key(t));
+                if let Some(i) = taken.iter().position(|r| r.key == key) {
+                    format!(" (continues n{})", i + 1)
+                } else if !threads.is_empty() {
+                    format!(" (continues a note in {})", join(&threads))
+                } else {
+                    " (follow-up)".into()
+                }
+            } else {
+                String::new()
+            };
             let meta = match record.meta.as_str() {
                 "" => String::new(),
                 meta => format!(" {meta}"),
             };
             let _ = writeln!(
                 text,
-                "[n{}] {} {}{meta}{note}: {}",
+                "[n{}] {} {}{meta}{note}{link}: {}",
                 at + 1,
                 when.strftime("%a %-d %b %H:%M"),
                 record.author.label(),
@@ -441,6 +459,8 @@ fn record(hit: &Hit, key: NoteKey, known: Option<Timestamp>, until: Timestamp) -
                 at,
                 edited: false,
                 author: Author::Agent,
+                parent: None,
+                separate: false,
                 meta: String::new(),
                 text: session(body),
             }))
@@ -450,6 +470,10 @@ fn record(hit: &Hit, key: NoteKey, known: Option<Timestamp>, until: Timestamp) -
     if created > until {
         return None;
     }
+    let link = match &parsed {
+        Some(Parsed::Note(n)) => n.extra.get("continues").and_then(|v| v.as_str()),
+        _ => None,
+    };
     let edited = match &parsed {
         Some(Parsed::Note(note)) => note.extra.get("edited").and_then(|value| value.as_str()),
         _ => None,
@@ -464,6 +488,8 @@ fn record(hit: &Hit, key: NoteKey, known: Option<Timestamp>, until: Timestamp) -
             at: created,
             edited: edited.is_some() && known.is_some(),
             author: Author::User,
+            parent: link.and_then(|s| s.parse().ok()),
+            separate: link == Some("separate"),
             meta: match &parsed {
                 Some(Parsed::Note(note)) => metadata(note),
                 _ => String::new(),

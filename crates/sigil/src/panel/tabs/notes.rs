@@ -19,9 +19,9 @@ use sigil_core::{NoteId, NoteKind, Paths};
 use sigil_index::{Hit, Index, Query, Toward};
 
 use super::TabsState;
-use crate::panel::Host;
 use crate::panel::below::{empty_line, label, section_label};
 use crate::panel::list_row::{LIST, MAX_HEIGHT, PICK_PAD, ROW_HEIGHT};
+use crate::panel::{Host, connections::Connections};
 use crate::summary::NoteKey;
 
 /// What the list shows. Agent sessions have the Agents tab, so a day with only those is skipped.
@@ -101,6 +101,11 @@ pub struct Day {
     pub newest: Option<PathBuf>,
 }
 
+type Snapshot = (
+    Vec<sigil_index::Capture>,
+    BTreeMap<NoteKey, usize>,
+    Connections,
+);
 #[derive(Default)]
 pub struct Notes {
     pub rows: Vec<Row>,
@@ -122,7 +127,9 @@ pub struct Notes {
     pub by_key: BTreeMap<NoteKey, usize>,
     bodies: Latest<BTreeMap<NoteId, String>>,
     pub originals: BTreeMap<NoteId, String>,
-    latest: Latest<(Day, Vec<sigil_index::Capture>, BTreeMap<NoteKey, usize>)>,
+    pub connections: Connections,
+    latest: Latest<(Day, Option<Snapshot>)>,
+    refresh_pending: std::cell::Cell<bool>,
     paths: Option<Paths>,
 }
 
@@ -166,12 +173,19 @@ impl Notes {
             Toward::Earlier => -1,
             Toward::Later => 1,
         };
-        self.request();
+        self.read(false);
         true
     }
 
     /// Reads the index off the UI thread, after it catches up with `notes/`.
     pub fn request(&self) {
+        self.read(true)
+    }
+    fn read(&self, refresh: bool) {
+        // A day step can supersede an in-flight write refresh. Carry that request
+        // through until the new captures have actually landed.
+        let refresh = refresh || !self.loaded || self.refresh_pending.get();
+        self.refresh_pending.set(refresh);
         let Some(paths) = self.paths.clone() else {
             return;
         };
@@ -180,13 +194,17 @@ impl Notes {
             let read = Index::open_or_rebuild(&paths, |index| {
                 let now = sigil_hooks::overview::clock();
                 let day = list(index, from.as_ref(), steps, &now)?;
+                if !refresh {
+                    return Ok((day, None));
+                }
                 let captures = index.captures(now.timestamp())?;
                 let by_key = captures
                     .iter()
                     .enumerate()
                     .map(|(i, c)| (capture_key(&paths, c), i))
                     .collect();
-                Ok((day, captures, by_key))
+                let connections = Connections::build(&captures);
+                Ok((day, Some((captures, by_key, connections))))
             });
             match read {
                 Ok(fresh) => Some(fresh.value),
@@ -229,11 +247,15 @@ impl Notes {
     }
 
     pub fn take(&mut self) -> bool {
-        let Some((day, captures, by_key)) = self.latest.take() else {
+        let Some((day, snapshot)) = self.latest.take() else {
             return false;
         };
-        self.captures = captures;
-        self.by_key = by_key;
+        if let Some((captures, by_key, connections)) = snapshot {
+            self.refresh_pending.set(false);
+            self.connections = connections;
+            self.captures = captures;
+            self.by_key = by_key;
+        }
         self.show(day);
         true
     }

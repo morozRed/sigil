@@ -97,26 +97,15 @@ impl History {
                     .is_some_and(|c| !c.separate && c.parent.is_none())
             }));
         }
-        loop {
-            let before = ids.len();
-            for c in &tabs.notes.captures {
-                if let (Some(id), Some(parent)) = (c.id, c.parent)
-                    && tabs.original(parent).is_some()
-                    && (ids.contains(&parent) || ids.contains(&id))
-                {
-                    ids.extend([parent, id]);
-                }
-            }
-            if ids.len() == before {
-                break;
-            }
-        }
         tabs.notes
-            .captures
-            .iter()
-            .rev()
-            .filter_map(|c| c.id.filter(|id| ids.contains(id)))
-            .collect()
+            .connections
+            .linked(&mut ids, |id| tabs.original(id));
+        let mut ordered: Vec<_> = ids
+            .into_iter()
+            .filter(|id| tabs.original(*id).is_some())
+            .collect();
+        ordered.sort_by_key(|id| std::cmp::Reverse(tabs.notes.by_key[&NoteKey::Id(*id)]));
+        ordered
     }
 }
 
@@ -322,7 +311,14 @@ pub fn button(
                 .sync_field_grow(host.now(tx), super::opening::animates());
             tx.focus("field", false);
         })
-        .child(text(words).font(SMALL).color(INK_2.into()))
+        .child(
+            text(words)
+                .font(SMALL)
+                .color(INK_2.into())
+                .truncate()
+                .min_w(0.)
+                .shrink(),
+        )
 }
 
 fn continue_button(id: NoteId) -> El {
@@ -382,6 +378,44 @@ pub fn body(panel: &Panel) -> El {
         host.run(e, tx);
     });
     let title = source.map_or("History", |s| s.title.as_str());
+    let ids = h.ids(tabs);
+    let selected = h.selected;
+    let separate = tabs.original(selected).and_then(|c| {
+        let undo = tabs
+            .undo_link
+            .filter(|(id, _)| *id == selected && c.separate);
+        let inferred = source.is_some_and(|s| {
+            s.notes.contains(&selected)
+                && s.notes.iter().any(|id| {
+                    *id != selected
+                        && tabs
+                            .original(*id)
+                            .is_some_and(|n| !n.separate && n.parent.is_none())
+                })
+        });
+        if c.parent.is_none() && undo.is_none() && (!inferred || c.separate) {
+            return None;
+        }
+        let path = c.path.clone();
+        let parent = undo.map_or(c.parent, |(_, p)| p);
+        Some(button(
+            "separate",
+            if undo.is_some() {
+                "Undo unlink"
+            } else {
+                "Unlink"
+            },
+            move |host, _| {
+                host.store.separate(
+                    path.clone(),
+                    selected,
+                    parent,
+                    undo.is_some(),
+                    sigil_hooks::overview::clock().timestamp(),
+                )
+            },
+        ))
+    });
     let top = row()
         .w_full()
         .gap(10.)
@@ -396,6 +430,7 @@ pub fn body(panel: &Panel) -> El {
                 .min_w(0.),
         )
         .child(spacer())
+        .children(separate)
         .children(
             tabs.original(h.selected)
                 .map(|_| continue_button(h.selected)),
@@ -414,7 +449,22 @@ pub fn body(panel: &Panel) -> El {
             .strftime("%-d %b %Y · %H:%M")
             .to_string()
     };
-    let ids = h.ids(tabs);
+    let mut related = Vec::new();
+    for id in ids.iter().rev() {
+        if let Some(matches) = tabs.notes.connections.suggestions.get(id) {
+            for candidate in matches {
+                if !ids.contains(candidate) && !related.contains(candidate) {
+                    related.push(*candidate);
+                }
+                if related.len() == 2 {
+                    break;
+                }
+            }
+        }
+        if related.len() == 2 {
+            break;
+        }
+    }
     if ids.is_empty() {
         list = list.child(text("Original unavailable").font(SMALL).color(INK_2.into()));
     }
@@ -448,6 +498,26 @@ pub fn body(panel: &Panel) -> El {
             item = item.fill(SEG.into())
         }
         list = list.child(item);
+    }
+    if !related.is_empty() {
+        list = list.child(
+            text("Possibly related")
+                .font(SMALL)
+                .mt(10.)
+                .color(INK_3.into()),
+        );
+        for id in related {
+            if let Some(c) = tabs.original(id) {
+                list = list.child(button(
+                    format!("suggestion-{id}"),
+                    c.title.clone(),
+                    move |host, tx| {
+                        let e = host.panel.read_history(id);
+                        host.run(e, tx);
+                    },
+                ));
+            }
+        }
     }
     if let Some(s) = source
         && let Some(p) = published

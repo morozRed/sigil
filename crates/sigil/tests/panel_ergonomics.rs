@@ -373,3 +373,31 @@ fn history_crosses_days_and_cancel_returns_to_the_capture() {
     assert!(run.texts().contains(&"It follows softer rock"));
     assert!(run.element("continue").is_some());
 }
+
+#[test]
+fn unlink_and_undo_work_without_an_agent() {
+    let (home, paths) = home();
+    let store = Store::new(paths.clone());
+    let path = seed(&paths, "Earlier idea", "2026-11-10T09:00:00Z");
+    let mut note = Note::new("Latest idea", Source::Panel);
+    let id = store.read(&path).unwrap().1.id().unwrap();
+    note.created = NOW.parse().unwrap();
+    note.extra.insert("continues".into(), id.to_string().into());
+    store.commit(&note).unwrap();
+    let run = panel(
+        home.path(),
+        &[key("Down"), cmd("Enter"), tap("separate"), tap("separate")],
+    );
+    assert!(
+        run.texts().contains(&"Earlier idea"),
+        "{:?} {}",
+        run.texts(),
+        run.stderr
+    );
+    assert!(run.texts().contains(&"Link restored"), "{:?}", run.texts());
+    let (index, _) = sigil_index::Index::rebuild(&paths).unwrap();
+    assert_eq!(
+        index.captures(jiff::Timestamp::MAX).unwrap()[0].parent,
+        Some(id)
+    );
+}
