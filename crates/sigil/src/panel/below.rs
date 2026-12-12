@@ -222,7 +222,7 @@ fn tab_button(state: &TabsState, tab: Tab, searching: bool) -> El {
         button
     };
     button
-        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+        .on_press(move |s: &mut Host, tx: &mut Tx| {
             let refresh = s.panel.select_tab(tab);
             s.run(refresh, tx);
             tx.focus("field", false);
@@ -249,7 +249,7 @@ fn view_control(selected: View) -> El {
                     .font(TextStyle::new(13.5, 500.0).lh(13.5).features(FONT_FEATURES))
                     .color(if active { INK } else { INK_2 }.into()),
             )
-            .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+            .on_press(move |host: &mut Host, tx: &mut Tx| {
                 host.panel.leave_search();
                 host.panel.tabs.set_view(view);
                 host.panel.tabs.request_summary();
@@ -426,7 +426,7 @@ fn footer(foot: Foot, status: String) -> El {
             .key(format!("key-{does}"))
             .role("button")
             .focusable(false)
-            .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+            .on_press(move |s: &mut Host, tx: &mut Tx| {
                 let effects = match &press {
                     Press::Escape => {
                         let effects = s.panel.on_escape();

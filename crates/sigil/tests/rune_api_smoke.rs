@@ -99,7 +99,7 @@ fn surface() {
     handle.update(handler);
 
     let native = WindowOptions::launcher_panel().macos(|n| n.corner_radius(14.0).shadow(true));
-    let _ = WindowSpec::from_app("panel", app).configured_options(native);
+    let _ = WindowSpec::from_app("panel", app).options(native);
 }
 
 #[test]

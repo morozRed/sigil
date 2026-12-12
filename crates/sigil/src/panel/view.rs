@@ -65,7 +65,7 @@ fn refresh_button(star: El) -> El {
         .cursor(rune::Cursor::Pointer)
         .radius(7.0)
         .hover(Color::WHITE.alpha(0.06))
-        .on_press_tx(|s: &mut Host, tx: &mut Tx| {
+        .on_press(|s: &mut Host, tx: &mut Tx| {
             if s.panel.shift_held {
                 s.panel.tabs.today_summary.rebuild_now();
             } else {
@@ -83,7 +83,7 @@ fn plate(field_row: El, below: Option<El>) -> El {
     col()
         .key("plate")
         .preserve_focus_on_press(true)
-        .on_press_tx(|_: &mut Host, tx: &mut Tx| tx.focus("field", false))
+        .on_press(|_: &mut Host, tx: &mut Tx| tx.focus("field", false))
         .w(WIDTH)
         .fill(PLATE.into())
         .border(1.0, PLATE_EDGE.into())

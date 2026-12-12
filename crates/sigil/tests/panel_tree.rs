@@ -848,8 +848,9 @@ fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
     let home = dir.join("home");
     seed_today(&home, 6);
     let script = dir.join("resummon.json");
-    let chord = serde_json::json!({"t": 2.5, "type": "shortcut", "chord": "cmd+shift+space"});
-    let mark = |name: &str, after: f64| serde_json::json!({"t": 2.5 + after, "type": "mark", "name": name});
+    let summon_at = 2.9; // Let the hidden window finish fitting the list before the next summon.
+    let chord = serde_json::json!({"t": summon_at, "type": "shortcut", "chord": "cmd+shift+space"});
+    let mark = |name: &str, after: f64| serde_json::json!({"t": summon_at + after, "type": "mark", "name": name});
     fs::write(
         &script,
         serde_json::json!({

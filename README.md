@@ -292,7 +292,7 @@ sigil config unset summary.agent
 
 **Sigil is an experiment.** The note format, settings, CLI and panel can change without notice or a migration path.
 
-- **Typed text lags after summon:** with the current Rune pin (`1f3a9630`), keys can appear about `256 ms` after the hotkey. The target is that keys typed `60 ms` or later are never dropped.
+- **Typed text can lag after summon.** With Rune `1f3a9630`, keys appeared about `256 ms` after the hotkey. Native timing on `3b47d286` is still unverified. The target is that keys typed `60 ms` or later are never dropped.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
 - **macOS 13+ only.**
 - **No signed or notarized release and no auto-updater.**

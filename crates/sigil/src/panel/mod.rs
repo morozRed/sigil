@@ -654,5 +654,5 @@ fn window(mut setup: Setup) -> WindowSpec<Host> {
     // Circular, like the plate's El::radius and the design's CSS; corner_radius alone is continuous.
     let native = WindowOptions::launcher_panel()
         .macos(|n| n.corner_radius(CORNER).corner_curve_circular().shadow(true));
-    WindowSpec::from_app("panel", app).configured_options(native)
+    WindowSpec::from_app("panel", app).options(native)
 }

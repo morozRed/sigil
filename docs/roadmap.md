@@ -33,7 +33,7 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
 
 ## Rune version
 
-SG-01 pinned the newest Rune `dev` commit when it started, `b5f8c8f3` on 11 Nov 2026. That is one commit past `3675303d`, where the plan checked Rune's APIs. A bump on 1 Dec 2026 moved the pin to `dev` commit `1f3a9630`, which is the current one (`Cargo.toml` holds the full rev). Rune has no releases or tags, so the `dev` tip is the latest Rune. Between bumps the pin stays put. Rune moves only when you ask, or when a PR needs a Rune fix it lacks. Then a small bump PR moves Rune to the newest `dev`, changes nothing else, and must pass the Rune API compile check and the summon speed test. Your local Rune checkout (`tabular/pin`) is never used as the pin.
+SG-01 pinned Rune `dev` at `b5f8c8f3` on 11 Nov 2026. The pin moved to `1f3a9630` on 1 Dec and to `3b47d286` on 12 Dec. [Cargo.toml](../Cargo.toml) holds the full revision. Rune has no releases or tags, so the `dev` tip is the latest Rune. Between bumps the pin stays put. Rune moves only when you ask, or when a PR needs a Rune fix it lacks. Then a small bump PR moves Rune to the newest `dev`, changes nothing else, and must pass the Rune API compile check and the summon speed test. Your local Rune checkout (`tabular/pin`) is never used as the pin.
 
 ## Before batch 1 (you)
 
