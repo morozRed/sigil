@@ -7,7 +7,7 @@
 Sigil gives you a global macOS hotkey that opens a floating Markdown note panel: **`Enter` saves the line and stays ready for the next, and `Esc` snaps focus straight back to whatever you were doing.** You get a thought down without switching apps or managing heavyweight note software, then see your work organized across projects and coding-agent sessions. It is a **native Rust app built on [Rune](https://github.com/anomalyco/rune), with no Dock icon**, your notes are **plain Markdown files with no proprietary database**, and the **optional AI briefing is read-only** and never edits your notes.
 
 > [!WARNING]
-> **Beta, and a personal experiment.** Expect rough edges and breaking changes between commits. There are no releases or notarized builds yet, so you build it from source. Back up your notes; they stay readable without Sigil.
+> **Beta, and a personal experiment.** Expect rough edges and breaking changes between commits. Back up your notes. They stay readable without Sigil.
 
 **Beta · macOS 13+ · Rust · MIT**
 
@@ -44,7 +44,9 @@ sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 ## Getting started
 
-**You need macOS 13 or later, [rustup](https://rustup.rs/) and the Xcode Command Line Tools.**
+The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.0) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
+
+**To build from source you need macOS 13 or later, [rustup](https://rustup.rs/) and the Xcode Command Line Tools.**
 
 1. **Install the prerequisites.** Skip what you already have, then open a new terminal.
 
@@ -86,7 +88,7 @@ cargo build --release -p sigil
 sigil install
 ```
 
-**Turn on the Summary.** Pick one agent. This **sends your note text to that agent's provider**.
+**Add project summaries.** Local Summary works offline. Choosing an agent for project summaries **sends your note text to that agent's provider**.
 
 ```sh
 sigil config set summary.agent claude --yes    # or: opencode, gemini, pi
@@ -306,7 +308,7 @@ sigil config unset summary.agent
 - **Cold offscreen benchmark.** The Rune upgrade raised median first-pixel time from 16.77 to 21.47 ms over 30 interleaved pairs. This measures a new process rendering offscreen. The timing for opening an already running panel remains unverified.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
 - **macOS 13+ only.**
-- **No signed or notarized release and no auto-updater.**
+- **No Developer ID signature, Apple notarization or auto-updater.**
 - **Measurements are point-in-time:** speed figures come from early baselines and tests, not a benchmark of every commit. See [speed targets](docs/roadmap.md#speed-targets) and [verification notes](docs/plan.md).
 
 **Bug reports and ideas are welcome** as [issues](https://github.com/morozRed/sigil/issues). The design still moves, so open an issue before a large pull request.
