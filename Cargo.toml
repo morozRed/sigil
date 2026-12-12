@@ -17,22 +17,18 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
 clap = { version = "4.5", features = ["derive"] }
 serde_json = "1"
 
 # Cargo does not inherit [patch.crates-io] from a dependency, so keep Rune's patches on the same rev.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "1f3a963069563315d5488fd8d3c26270d870f40c" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
 
 [profile.dev]
 debug = "line-tables-only"

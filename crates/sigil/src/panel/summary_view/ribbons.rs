@@ -73,7 +73,7 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
             .cursor(rune::Cursor::Pointer)
             .focusable(false)
             .preserve_focus_on_press(true)
-            .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+            .on_press(move |host: &mut Host, tx: &mut Tx| {
                 let effects = host.panel.press_summary_thread(tid);
                 host.run(effects, tx);
                 tx.focus("field", false);
@@ -162,7 +162,7 @@ pub(super) fn parked_band(state: &TabsState, brief: &Brief) -> El {
         .cursor(rune::Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(|host: &mut Host, tx: &mut Tx| {
+        .on_press(|host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.toggle_parked_streams();
             host.run(effects, tx);
             tx.focus("field", false);
@@ -208,7 +208,7 @@ pub(super) fn context_hint() -> El {
         .cursor(rune::Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(|host: &mut Host, tx: &mut Tx| {
+        .on_press(|host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.open_context();
             host.run(effects, tx);
             tx.focus("field", false);

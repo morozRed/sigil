@@ -11,7 +11,7 @@ Sigil gives you a global macOS hotkey that opens a floating Markdown note panel:
 
 **Beta · macOS 13+ · Rust · MIT**
 
-- **Lightweight panel.** First pixels in `24 ms` (offscreen baseline; the hotkey-to-first-frame target is `< 33 ms`, and [typed text currently shows later](#beta-status--known-limits)). The early hidden app used `0.0034%` CPU and `0.017` wakeups/sec. The release binary is `45 MiB`.
+- **Lightweight panel.** The hotkey-to-first-frame target is under 33 ms. [Timing and known limits](#beta-status--known-limits) distinguish warm summons from cold offscreen measurements.
 - **Quick handoff, careful writes.** `Esc` returned keys to the previous app within `10 ms` in the focus test. Crash-safe writes use plain `fsync`, measured at `0.5 ms` p95 on an M2 Max, against about `20 ms` for macOS `F_FULLFSYNC` through Rust's `sync_all`. The tradeoff: plain `fsync` does not flush the drive cache.
 - **Plain Markdown, rebuildable index.** Notes are Markdown with YAML frontmatter (`schema: 1`) in `~/.sigil/notes/` or your own `notes_dir`. SQLite FTS5 powers search, and `sigil index rebuild` recreates it. Settings edits to `config.yaml` and hook YAML keep your comments.
 - **Ergonomic capture.** The field grows from 1 to 5 lines, then scrolls. Inline `#tags` tag the note. `⌘F` searches everything, `⌘C` copies a note with its file path, and `⌘⇧O` opens its link.
@@ -292,7 +292,7 @@ sigil config unset summary.agent
 
 **Sigil is an experiment.** The note format, settings, CLI and panel can change without notice or a migration path.
 
-- **Typed text lags after summon:** with the current Rune pin (`1f3a9630`), keys can appear about `256 ms` after the hotkey. The target is that keys typed `60 ms` or later are never dropped.
+- **Typed text can lag after summon.** With Rune `1f3a9630`, keys appeared about `256 ms` after the hotkey. Native timing on `3b47d286` is still unverified. The target is that keys typed `60 ms` or later are never dropped.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
 - **macOS 13+ only.**
 - **No signed or notarized release and no auto-updater.**

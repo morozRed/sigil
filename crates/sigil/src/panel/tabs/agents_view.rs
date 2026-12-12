@@ -92,12 +92,12 @@ fn row_at(s: &Host, at: usize) -> El {
         .cursor(Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.press_agent_row(path.clone());
             host.run(effects, tx);
             tx.focus("field", false);
         })
-        .on_double_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_double_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.open_agent_row(target.clone());
             host.run(effects, tx);
             tx.focus("field", false);

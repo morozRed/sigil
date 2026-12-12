@@ -92,7 +92,7 @@ fn line(item: &Row, picked: bool) -> El {
             .hover(Color::WHITE.alpha(0.035))
             .cursor(rune::Cursor::Pointer)
             .role("button")
-            .on_press_tx(press(item.id.clone()));
+            .on_press(press(item.id.clone()));
     }
     line = line.child(
         text(item.left.clone())

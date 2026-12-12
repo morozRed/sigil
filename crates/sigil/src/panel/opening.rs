@@ -83,6 +83,7 @@ pub struct OpeningState {
     unseen: bool,
     /// The close began here: the opening plays backwards, then the window hides.
     closing: Option<Instant>,
+    pub dismissed: bool,
 }
 
 impl OpeningState {
@@ -95,6 +96,7 @@ impl OpeningState {
             rested: reduced,
             unseen: false,
             closing: None,
+            dismissed: false,
         }
     }
 
@@ -107,6 +109,7 @@ impl OpeningState {
     /// The window hid, so the close is over.
     pub fn end_close(&mut self) {
         self.closing = None;
+        self.dismissed = true;
     }
 
     pub fn closing(&self) -> bool {

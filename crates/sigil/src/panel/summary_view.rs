@@ -203,7 +203,7 @@ fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
         .cursor(rune::Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.press_summary_stream(sid);
             host.run(effects, tx);
             tx.focus("field", false);
@@ -365,12 +365,12 @@ fn standalone_row(state: &TabsState, at: usize, stream: &StreamRow, thread: &Thr
         .cursor(rune::Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.press_summary_thread(click_id);
             host.run(effects, tx);
             tx.focus("field", false);
         })
-        .on_double_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_double_press(move |host: &mut Host, tx: &mut Tx| {
             if let Some(key) = double_capture.clone() {
                 let effects = host.panel.edit_summary_thread(key);
                 host.run(effects, tx);
@@ -449,12 +449,12 @@ fn nested_thread_row(state: &TabsState, stream_at: usize, idx: usize, thread: &T
         .cursor(rune::Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.press_summary_thread(tid);
             host.run(effects, tx);
             tx.focus("field", false);
         })
-        .on_double_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_double_press(move |host: &mut Host, tx: &mut Tx| {
             if let Some(key) = double_capture.clone() {
                 let effects = host.panel.edit_summary_thread(key);
                 host.run(effects, tx);
@@ -546,6 +546,6 @@ fn hover_action(label: &'static str, press: impl Fn(&mut Host, &mut Tx) + 'stati
         .radius(5.0)
         .hover(Color::WHITE.alpha(0.05))
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(press)
+        .on_press(press)
         .child(text(label).font(ACTION_TYPE).color(INK_2.into()))
 }

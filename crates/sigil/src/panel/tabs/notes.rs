@@ -330,7 +330,7 @@ fn day_button(key: &'static str, glyph: &'static str, toward: Toward, live: bool
         .preserve_focus_on_press(true)
         .hover(Color::WHITE.alpha(0.06))
         .cursor(Cursor::Pointer)
-        .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.step_notes_day(toward);
             host.run(effects, tx);
             tx.focus("field", false);
@@ -418,12 +418,12 @@ pub fn note_row(s: &Host, line: &Row, picked: bool) -> El {
         .cursor(Cursor::Pointer)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.press_note_row(click_path.clone());
             host.run(effects, tx);
             tx.focus("field", false);
         })
-        .on_double_press_tx(move |host: &mut Host, tx: &mut Tx| {
+        .on_double_press(move |host: &mut Host, tx: &mut Tx| {
             let effects = host.panel.edit_note_row(double_path.clone());
             host.run(effects, tx);
             tx.focus("field", false);
@@ -517,7 +517,7 @@ fn hover_action(label: &'static str, press: impl Fn(&mut Host, &mut Tx) + 'stati
         .radius(5.0)
         .hover(Color::WHITE.alpha(0.05))
         .cursor(Cursor::Pointer)
-        .on_press_tx(press)
+        .on_press(press)
         .child(text(label).font(ACTION_TYPE).color(INK_2.into()))
 }
 

@@ -116,7 +116,7 @@ impl Host {
                     self.watch_modifiers();
                 }
                 Effect::Hide => {
-                    // A headless run reports no visible window, so it hides at once.
+                    // A scripted window can also report visibility and play the close.
                     if opening::animates() && self.me.is_visible() {
                         self.panel.opening.start_close(self.now(tx));
                         tx.wake_after(Duration::ZERO);
@@ -371,6 +371,7 @@ impl Setup {
 
 fn on_hotkey(s: &mut Host, tx: &mut Tx) {
     let at = Instant::now();
+    let interrupting = s.panel.opening.closing();
     let effects = s.panel.on_hotkey();
     let summoning = effects.contains(&Effect::Show);
     if summoning {
@@ -382,6 +383,9 @@ fn on_hotkey(s: &mut Host, tx: &mut Tx) {
         // rows it showed last. Rune's launcher refresh animates a height change after order-in,
         // so without this the window collapses over about 300 ms, a resize on every frame.
         tx.instant();
+        if interrupting {
+            tx.resize_window_instant((WIDTH, FIELD_ROW));
+        }
     }
 }
 
@@ -638,8 +642,7 @@ fn window(mut setup: Setup) -> WindowSpec<Host> {
         .on_frame_encoded(move |frame| {
             frames.frame(frame);
             // Rune draws a hidden launcher's frames too, so only a frame drawn while the
-            // window is shown is the one the opening starts from. A headless run has no
-            // window to hide, and Rune does not report it as shown.
+            // window is shown starts the opening. Scripts also run without a native window.
             let shown = headless || window.is_visible();
             if frame.outcome() == FrameOutcome::Drawn && shown && seen.arrived() {
                 window.wake();
@@ -654,5 +657,5 @@ fn window(mut setup: Setup) -> WindowSpec<Host> {
     // Circular, like the plate's El::radius and the design's CSS; corner_radius alone is continuous.
     let native = WindowOptions::launcher_panel()
         .macos(|n| n.corner_radius(CORNER).corner_curve_circular().shadow(true));
-    WindowSpec::from_app("panel", app).configured_options(native)
+    WindowSpec::from_app("panel", app).options(native)
 }

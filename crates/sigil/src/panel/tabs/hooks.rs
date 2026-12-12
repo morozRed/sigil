@@ -253,7 +253,7 @@ pub fn clickable(line: El, id: String) -> El {
         .focusable(false)
         .hover(Color::WHITE.alpha(0.035))
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(move |s: &mut Host, tx: &mut Tx| {
+        .on_press(move |s: &mut Host, tx: &mut Tx| {
             let effects = s.panel.press_hook_item(&id);
             s.run(effects, tx);
             tx.focus("field", false);
