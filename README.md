@@ -16,7 +16,7 @@ Sigil gives you a global macOS hotkey that opens a floating Markdown note panel:
 - **Plain Markdown, rebuildable index.** Notes are Markdown with YAML frontmatter (`schema: 1`) in `~/.sigil/notes/` or your own `notes_dir`. SQLite FTS5 powers search, and `sigil index rebuild` recreates it. Settings edits to `config.yaml` and hook YAML keep your comments.
 - **Ergonomic capture.** The field grows from 1 to 5 lines, then scrolls. Inline `#tags` tag the note. `⌘F` searches everything, `⌘C` copies a note with its file path, and `⌘⇧O` opens its link.
 - **Trash with undo.** `⌘⌫` or `del` moves a note to the macOS Trash, with `⌘Z` to undo for 5 seconds. The CLI equivalent is `sigil rm`.
-- **Live Summary.** Notes group into `Active` and `Parked` streams with `Landed` and `Resting` ribbons. It refreshes 20 seconds after you change a note.
+- **Live Summary.** Notes group into `Active` and `Parked` streams with finished work under `Landed` and quiet work under `Earlier thoughts`. It refreshes 20 seconds after you change a note.
 - **Coding-agent awareness.** Tracks Claude Code and Codex sessions, and connects read-only over [ACP](https://agentclientprotocol.com) to **Claude Code**, **OpenCode**, **Gemini CLI** and **Pi**, or your own agent.
 - **Local by default.** Notes never leave your Mac unless you enable an agent for Summary, run `sigil ask`, or enable an agent hook. Naming a Summary agent takes a second `Enter` in Settings or `--yes` on the CLI.
 
@@ -119,7 +119,7 @@ Codex runs the hooks only after you enable hooks and trust them. See [agent trac
 
 ### Notes and search
 
-Note keys act in the **List** view. Arrow keys, and `⌘C`, need an empty field.
+The **List** opens on the three most recent days with notes. The arrows let you browse one earlier day at a time. Switching between List and Summary keeps your selection in each. Arrow keys, and `⌘C`, need an empty field.
 
 | Action | Keys or mouse |
 | --- | --- |
@@ -160,7 +160,7 @@ Note keys act in the **List** view. Arrow keys, and `⌘C`, need an empty field.
 **See where your work stands without filing anything.** Switch the Notes tab to **Summary** once you have [named an agent](#optional-setup).
 
 - **Streams:** work is grouped by project or area, each `Active` or `Parked`.
-- **Ribbons:** `Landed` holds finished work and `Resting` holds quiet work.
+- **Earlier thoughts** lists quiet work vertically. Search for a thread title with `⌘F` to find its latest capture. Summary shows the last update, pending local notes and a link to Settings after a failed refresh.
 - **Your words win:** captures outrank agent session notes. A session never reopens a thread you closed, and session-only work stays out of your streams.
 - **Context:** describe yourself, your people and streams in `~/.sigil/context.md`.
 - **Instructions:** put your own prompt instructions in `~/.sigil/prompts/summary.md`.

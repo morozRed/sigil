@@ -1,5 +1,4 @@
-//! The Notes list: the notes captured on one local day, newest first. ← and → step to the
-//! nearest day before or after that has notes, and each summon starts on today.
+//! Recent captures span three active days. The arrows still browse individual days.
 //!
 //! Hovering a row fades its stream tag into `link · edit · open · del` actions without shifting
 //! layout, `link` only for a note that holds a web address. A click picks and expands the note,
@@ -7,6 +6,7 @@
 //! draws its results with the same rows.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Zoned;
@@ -20,7 +20,7 @@ use sigil_index::{Hit, Index, Query, Toward};
 
 use super::TabsState;
 use crate::panel::Host;
-use crate::panel::below::{empty_line, label};
+use crate::panel::below::{empty_line, label, section_label};
 use crate::panel::list_row::{LIST, MAX_HEIGHT, PICK_PAD, ROW_HEIGHT};
 use crate::summary::NoteKey;
 
@@ -90,6 +90,7 @@ impl Row {
 
 /// A day's list as the index answered it.
 pub struct Day {
+    headings: BTreeMap<usize, String>,
     /// A moment on the day, in the Mac's time zone.
     pub on: Zoned,
     pub today: bool,
@@ -116,7 +117,10 @@ pub struct Notes {
     on_today: bool,
     /// Arrow presses the index has not answered yet, later days positive.
     steps: i32,
-    latest: Latest<Day>,
+    headings: BTreeMap<usize, String>,
+    pub captures: Vec<sigil_index::Capture>,
+    pub by_key: BTreeMap<NoteKey, usize>,
+    latest: Latest<(Day, Vec<sigil_index::Capture>, BTreeMap<NoteKey, usize>)>,
     paths: Option<Paths>,
 }
 
@@ -171,7 +175,15 @@ impl Notes {
         let (from, steps) = (self.shown.clone(), self.steps);
         self.latest.request_opt(paths, move |paths| {
             let read = Index::open_or_rebuild(&paths, |index| {
-                list(index, from.as_ref(), steps, &sigil_hooks::overview::clock())
+                let now = sigil_hooks::overview::clock();
+                let day = list(index, from.as_ref(), steps, &now)?;
+                let captures = index.captures(now.timestamp())?;
+                let by_key = captures
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (capture_key(&paths, c), i))
+                    .collect();
+                Ok((day, captures, by_key))
             });
             match read {
                 Ok(fresh) => Some(fresh.value),
@@ -184,14 +196,21 @@ impl Notes {
     }
 
     pub fn take(&mut self) -> bool {
-        let Some(day) = self.latest.take() else {
+        let Some((day, captures, by_key)) = self.latest.take() else {
             return false;
         };
+        self.captures = captures;
+        self.by_key = by_key;
         self.show(day);
         true
     }
 
+    pub fn capture(&self, key: &NoteKey) -> Option<&sigil_index::Capture> {
+        self.captures.get(*self.by_key.get(key)?)
+    }
+
     pub fn show(&mut self, day: Day) {
+        self.headings = day.headings;
         self.on_today = day.today;
         self.shown = (!day.today).then_some(day.on);
         self.steps = 0;
@@ -201,6 +220,17 @@ impl Notes {
         self.loaded = true;
         self.generation += 1;
     }
+}
+
+fn capture_key(paths: &Paths, c: &sigil_index::Capture) -> NoteKey {
+    c.id.map(NoteKey::Id).unwrap_or_else(|| {
+        NoteKey::Path(
+            c.path
+                .strip_prefix(&paths.notes)
+                .unwrap_or(&c.path)
+                .to_owned(),
+        )
+    })
 }
 
 /// The day `steps` days with notes away from `from`, or from today when it is `None`, and its
@@ -225,11 +255,35 @@ fn list(index: &Index, from: Option<&Zoned>, steps: i32, now: &Zoned) -> sigil_i
     if on.date() > now.date() {
         on = now.clone();
     }
-    let rows = index
+    let mut rows: Vec<_> = index
         .day_with_body(&on, &LISTED)?
         .into_iter()
         .map(|(hit, body)| Row::new(hit, body))
         .collect();
+    let mut headings = BTreeMap::new();
+    let mut heading = header(on.date(), now.date());
+    if on.date() == now.date() {
+        let mut cursor = on.clone();
+        let mut days = usize::from(!rows.is_empty());
+        while days < 3 {
+            let Some(day) = index.day_beside(&cursor, Toward::Earlier, &LISTED)? else {
+                break;
+            };
+            let label = header(day.date(), now.date());
+            if rows.is_empty() {
+                heading = "Recent".to_owned();
+            }
+            headings.insert(rows.len(), label);
+            rows.extend(
+                index
+                    .day_with_body(&day, &LISTED)?
+                    .into_iter()
+                    .map(|(hit, body)| Row::new(hit, body)),
+            );
+            cursor = day;
+            days += 1;
+        }
+    }
     let newest = index.search(&Query {
         kinds: LISTED.to_vec(),
         limit: 1,
@@ -238,7 +292,8 @@ fn list(index: &Index, from: Option<&Zoned>, steps: i32, now: &Zoned) -> sigil_i
     Ok(Day {
         newest: newest.into_iter().next().map(|hit| hit.path),
         today: on.date() == now.date(),
-        header: header(on.date(), now.date()),
+        header: heading,
+        headings,
         on,
         rows,
     })
@@ -360,7 +415,17 @@ fn key(s: &Host, at: usize) -> Cow<'_, str> {
 
 fn row_at(s: &Host, at: usize) -> El {
     let line = &s.panel.tabs.notes.rows[at];
-    note_row(s, line, s.panel.tabs.picked.as_ref() == Some(&line.path))
+    let note = note_row(s, line, s.panel.tabs.picked.as_ref() == Some(&line.path));
+    match s.panel.tabs.notes.headings.get(&at) {
+        Some(day) => col()
+            .child(
+                section_label(&format!("day-{at}"), day)
+                    .ml(PICK_PAD)
+                    .mt(8.0),
+            )
+            .child(note),
+        None => note,
+    }
 }
 
 /// One line, the note's first, and the picked note opened to all of its text. Hovering cross-fades
@@ -530,6 +595,7 @@ impl Day {
     /// Today's list, as other tests land it.
     pub fn today(rows: Vec<Row>) -> Day {
         Day {
+            headings: BTreeMap::new(),
             on: Zoned::now(),
             today: true,
             newest: rows.first().map(|row: &Row| row.path.clone()),

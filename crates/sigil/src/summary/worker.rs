@@ -354,10 +354,12 @@ impl Worker {
                     let now_failed = match ran {
                         Ok(ran) => {
                             publish(&ran.published);
-                            matches!(
-                                sigil_acp::status(&paths, &config, &agent),
-                                sigil_acp::AgentStatus::Failed { .. }
-                            )
+                            (failing.load(Ordering::Relaxed)
+                                && ran.state.attempted > ran.state.updated)
+                                || matches!(
+                                    sigil_acp::status(&paths, &config, &agent),
+                                    sigil_acp::AgentStatus::Failed { .. }
+                                )
                         }
                         // A rebuild from the CLI holds the lock: what shows stays.
                         Err(RunError::Busy) => continue,

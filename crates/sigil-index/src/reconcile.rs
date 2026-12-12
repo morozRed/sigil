@@ -64,6 +64,7 @@ struct Row {
     app: Option<String>,
     source: Option<Source>,
     place: String,
+    edited: Option<String>,
     body: String,
 }
 
@@ -236,6 +237,11 @@ fn read(notes: &Path, path: &str, stat: Stat) -> Result<Row, Skipped> {
                 app: note.context.map(|c| c.app),
                 source: Some(note.source),
                 place,
+                edited: note
+                    .extra
+                    .get("edited")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
                 body: note.body,
             }
         }
@@ -250,6 +256,7 @@ fn read(notes: &Path, path: &str, stat: Stat) -> Result<Row, Skipped> {
             app: None,
             source: None,
             place: String::new(),
+            edited: None,
             body: other.body().to_owned(),
         },
     };
@@ -278,8 +285,8 @@ fn insert(tx: &Transaction, row: &Row) -> rusqlite::Result<()> {
     let tags = crate::schema::tags_column(&row.tags);
     tx.prepare_cached(
         "INSERT INTO notes
-         (path, mtime_ns, size, id, kind, intent, created, tags, app, source, first_line)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         (path, mtime_ns, size, id, kind, intent, created, tags, app, source, first_line, edited)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?
     .execute(params![
         row.path,
@@ -293,6 +300,7 @@ fn insert(tx: &Transaction, row: &Row) -> rusqlite::Result<()> {
         row.app,
         row.source.as_ref().map(Source::to_string),
         first_line(&row.body),
+        row.edited,
     ])?;
     tx.prepare_cached(
         "INSERT INTO notes_fts (rowid, id, body, tags, place)

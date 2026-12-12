@@ -73,7 +73,11 @@ fn arrows_step_over_days_without_captures_and_stop_at_today() {
     index.reconcile().unwrap();
     let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
 
-    assert_eq!(walk(&index, None, 0), ("Today".to_owned(), Vec::new()));
+    let recent = list(&index, None, 0, &at("2026-11-19T12:00:00+01:00")).unwrap();
+    assert_eq!(recent.header, "Recent");
+    assert_eq!(recent.headings.get(&0).unwrap(), "Yesterday");
+    assert_eq!(recent.headings.get(&2).unwrap(), "Thu 12 Nov");
+    assert_eq!(recent.rows.len(), 3);
     assert_eq!(
         walk(&index, None, -1),
         (
@@ -95,10 +99,10 @@ fn arrows_step_over_days_without_captures_and_stop_at_today() {
     assert_eq!(walk(&index, first, 1).0, "Yesterday");
     assert_eq!(
         walk(&index, first, 2).0,
-        "Today",
-        "today shows even with no notes"
+        "Recent",
+        "the latest notes return even when today is empty"
     );
-    assert_eq!(walk(&index, first, 5).0, "Today", "never past today");
+    assert_eq!(walk(&index, first, 5).0, "Recent");
 }
 
 #[test]
@@ -129,7 +133,7 @@ fn every_day_names_the_newest_note_command_e_can_edit() {
     index.reconcile().unwrap();
 
     let day = list(&index, None, 0, &at("2026-11-19T12:00:00+01:00")).unwrap();
-    assert!(day.rows.is_empty(), "nothing today");
+    assert_eq!(day.rows.len(), 2);
     let newest = day.newest.expect("a note to edit");
     let body = std::fs::read_to_string(newest).unwrap();
     assert!(

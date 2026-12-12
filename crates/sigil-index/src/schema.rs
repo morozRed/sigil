@@ -13,7 +13,7 @@ use sigil_core::{Paths, Tag};
 use crate::reconcile::ReconcileReport;
 
 /// Bump on any change to the tables below. A file at another version is rebuilt.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS notes (
@@ -28,7 +28,8 @@ const TABLES: &str = "
         tags TEXT NOT NULL,
         app TEXT,
         source TEXT,
-        first_line TEXT NOT NULL
+        first_line TEXT NOT NULL,
+        edited TEXT
     );
     CREATE INDEX IF NOT EXISTS notes_created ON notes(created);
     CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, body, tags, place);

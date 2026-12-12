@@ -93,9 +93,11 @@ pub struct Brief {
 /// What the panel and `sigil summary` show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Published {
+    pub(crate) reduced: super::state::Reduced,
     pub brief: Brief,
     /// When a run last brought the state up to date: "16:05", or "Tue 16:05" on an earlier day.
     pub as_of: Option<String>,
+    pub panel_date: Option<String>,
     /// The same moment, so the panel knows a run that started after a close it showed.
     pub updated: Option<Timestamp>,
     /// Maps cited note keys to their stream name, for subtle stream tags in Notes → List.
@@ -103,20 +105,28 @@ pub struct Published {
 }
 
 impl Published {
+    pub fn pending(&self, key: &NoteKey, stamp: Timestamp) -> bool {
+        self.reduced.stamp(key) != Some(stamp)
+    }
+
     /// `waiting` names each agent waiting on the user, from the live sessions.
     pub fn of(state: &State, now: &Zoned, waiting: &[String]) -> Published {
-        let as_of = state.updated.map(|at| {
-            let local = at.to_zoned(now.time_zone().clone());
-            let format = if local.date() == now.date() {
-                "%H:%M"
-            } else {
-                "%a %H:%M"
-            };
-            local.strftime(format).to_string()
-        });
+        let date = |earlier: &str| {
+            state.updated.map(|at| {
+                let local = at.to_zoned(now.time_zone().clone());
+                let format = if local.date() == now.date() {
+                    "%H:%M"
+                } else {
+                    earlier
+                };
+                local.strftime(format).to_string()
+            })
+        };
         Published {
+            reduced: state.reduced().clone(),
             brief: Brief::derive(state, now, waiting),
-            as_of,
+            as_of: date("%a %H:%M"),
+            panel_date: date("%-d %b %Y · %H:%M"),
             updated: state.updated,
             note_streams: note_streams(state),
         }

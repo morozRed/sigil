@@ -676,3 +676,18 @@ fn cmd_r_advances_and_cmd_shift_r_rebuilds_the_summary_on_the_notes_tab_alone() 
     assert_eq!(tabs.on_key(&cmd('r'), true), Keyed::Ignored);
     assert_eq!(tabs.on_key(&rebuild, true), Keyed::Ignored);
 }
+
+#[test]
+fn view_changes_keep_separate_picks_and_never_open_a_hidden_note() {
+    let mut tabs = summary_with_two_threads();
+    tabs.notes.show(Day::today(vec![row("first")]));
+    tabs.on_key(&plain(Key::Down), true);
+    let summary = tabs.picked_summary;
+    tabs.set_view(View::List);
+    tabs.on_key(&plain(Key::Down), true);
+    tabs.set_view(View::Summary);
+    assert_eq!(tabs.picked_summary, summary);
+    assert_eq!(tabs.on_key(&cmd('o'), true), Keyed::Ignored);
+    tabs.set_view(View::List);
+    assert_eq!(tabs.picked_row(), Some(0));
+}

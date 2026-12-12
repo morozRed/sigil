@@ -10,7 +10,7 @@
 //! the ribbon with its actions. Hovering a thread cross-fades the right-hand meta into
 //! `edit · done · drop · notes` without shifting layout.
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, spacer, text};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_2, INK_3, ORANGE, Rgb, SEG, SEG_ON};
 
 use super::Host;
@@ -49,7 +49,41 @@ pub fn body(state: &TabsState) -> El {
         .today_summary
         .context_blank()
         .then(ribbons::context_hint);
-    summary(state).children(hint)
+    let pending = state.pending_captures;
+    let summary = &state.today_summary;
+    let status = (summary.enabled() && (pending > 0 || summary.failed())).then(|| {
+        let message = if summary.failed() {
+            "Summary paused · Settings"
+        } else if summary.busy() {
+            "Updating summary"
+        } else {
+            "Awaiting summary"
+        };
+        let words = match pending {
+            0 => message.to_string(),
+            1 => format!("{message} · 1 local note"),
+            n => format!("{message} · {n} local notes"),
+        };
+        let line = row()
+            .key("summary-status")
+            .mb(5.)
+            .child(text(words).font(DETAIL_TYPE).color(ORANGE.into()));
+        if !summary.failed() {
+            return line;
+        }
+        line.role("button")
+            .cursor(rune::Cursor::Pointer)
+            .focusable(false)
+            .on_press(|host: &mut Host, tx: &mut Tx| {
+                let effects = host.panel.select_tab(super::tabs::Tab::Settings);
+                host.run(effects, tx);
+                tx.focus("field", false);
+            })
+    });
+    col()
+        .children(status)
+        .child(self::summary(state))
+        .children(hint)
 }
 
 fn summary(state: &TabsState) -> El {
@@ -63,18 +97,15 @@ fn summary(state: &TabsState) -> El {
                 "Pick a Summary agent in Settings to keep track of your notes",
             )),
         Some(published) if !published.brief.is_empty() => brief_view(state, published),
-        _ if summary.failed() => col()
-            .key("summary")
-            .child(headline_bar(
-                "Where things stand",
-                published.and_then(|p| p.as_of.as_deref()),
-            ))
-            .child(empty_line("The summary agent failed · Settings shows why")),
+        _ if summary.failed() => col().key("summary").child(headline_bar(
+            "Where things stand",
+            published.and_then(|p| p.panel_date.as_deref()),
+        )),
         Some(published) => col()
             .key("summary")
             .child(headline_bar(
                 "Where things stand",
-                published.as_of.as_deref(),
+                published.panel_date.as_deref(),
             ))
             .child(empty_line("Nothing open")),
         None => col()
@@ -145,7 +176,10 @@ fn brief_view(state: &TabsState, published: &Published) -> El {
 
     col()
         .key("summary")
-        .child(headline_bar(&brief.headline, published.as_of.as_deref()))
+        .child(headline_bar(
+            &brief.headline,
+            published.panel_date.as_deref(),
+        ))
         .child(sections)
 }
 
@@ -167,6 +201,16 @@ fn waiting_block(brief: &Brief) -> El {
                         .color(ORANGE.into()),
                 )
         }))
+}
+
+fn latest<'a>(state: &'a TabsState, stream: &StreamRow) -> Option<&'a str> {
+    stream
+        .threads
+        .iter()
+        .chain(stream.standalone.iter())
+        .filter_map(|t| state.notes.capture(t.latest_capture.as_ref()?))
+        .max_by_key(|c| c.created)
+        .map(|c| c.title.as_str())
 }
 
 fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
@@ -210,14 +254,18 @@ fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
         })
         .child(stream_name(at, stream, name_ink, expanded))
         .child(
-            text(stream.gist.clone())
-                .key(format!("summary-gist-{at}"))
-                .font(GIST_TYPE)
-                .color(INK_2.into())
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
+            text(if expanded && !stream.gist.is_empty() {
+                stream.gist.clone()
+            } else {
+                latest(state, stream).unwrap_or(&stream.gist).to_owned()
+            })
+            .key(format!("summary-gist-{at}"))
+            .font(GIST_TYPE)
+            .color(INK_2.into())
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
         )
         .child(
             row().w(META_WIDTH).center_y().child(spacer()).child(
@@ -235,7 +283,6 @@ fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
 
     col()
         .key(format!("stream-group-{sid}"))
-        .growth(GrowthSpec::default())
         .child(header)
         .child(
             col().pl(NAME_WIDTH + COL_GAP).pb(4.0).gap(1.0).children(
@@ -329,7 +376,7 @@ fn standalone_row(state: &TabsState, at: usize, stream: &StreamRow, thread: &Thr
                 .truncate(),
         )
         .child(
-            text(stream.gist.clone())
+            text(latest(state, stream).unwrap_or(&stream.gist).to_owned())
                 .key(format!("summary-gist-{at}"))
                 .font(GIST_TYPE)
                 .color(INK_2.into())

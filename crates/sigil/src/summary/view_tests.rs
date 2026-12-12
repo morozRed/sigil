@@ -202,7 +202,7 @@ fn text_is_clean_and_published_formats_as_of() {
     assert_eq!(published.as_of.as_deref(), Some("09:00"));
     assert_eq!(Brief::default().to_text(), "Nothing open.\n");
     let later = Published::of(&state, &zoned("2026-11-23T09:00:00Z"), &[]);
-    assert_eq!(later.as_of.as_deref(), Some("Fri 09:00"));
+    assert_eq!(later.panel_date.as_deref(), Some("20 Nov 2026 · 09:00"));
 }
 
 #[test]

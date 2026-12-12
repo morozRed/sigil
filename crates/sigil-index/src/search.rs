@@ -59,7 +59,52 @@ const COLUMNS: &str =
     "n.id, n.path, n.created, n.kind, n.intent, n.tags, n.app, n.source, n.first_line, n.mtime_ns";
 const SNIPPET_CHARS: usize = 160;
 
+/// Personal note metadata for cross-day browsing. Avoid fetching full bodies and agent transcripts.
+#[derive(Clone, Debug)]
+pub struct Capture {
+    pub id: Option<NoteId>,
+    pub path: PathBuf,
+    pub created: Timestamp,
+    pub stamp: Timestamp,
+    pub title: String,
+    pub intent: Option<Intent>,
+}
+
 impl Index {
+    /// Newest first, in the same order as the notes list.
+    pub fn captures(&self, now: Timestamp) -> Result<Vec<Capture>> {
+        let db = |e| Error::db(&self.file)(e);
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, path, created, edited, first_line, intent FROM notes
+             WHERE kind = ?1 AND created <= ?2 ORDER BY created DESC, substr(id,1,10) DESC, path",
+            )
+            .map_err(db)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![name(NoteKind::Scrap), now.as_millisecond()],
+                |row| {
+                    let text = |at| row.get::<usize, Option<String>>(at);
+                    let created = Timestamp::from_millisecond(row.get(2)?).unwrap_or_default();
+                    let stamp = text(3)?
+                        .and_then(|s| s.parse().ok())
+                        .filter(|t| *t > created && *t <= now)
+                        .unwrap_or(created);
+                    Ok(Capture {
+                        id: text(0)?.and_then(|id| id.parse().ok()),
+                        path: self.notes.join(row.get::<_, String>(1)?),
+                        created,
+                        stamp,
+                        title: row.get(4)?,
+                        intent: text(5)?.and_then(|i| parse(&i)),
+                    })
+                },
+            )
+            .map_err(db)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db)
+    }
+
     /// Ranked by `bm25`, then newest first. Query only after `reconcile`.
     pub fn search(&self, query: &Query) -> Result<Vec<Hit>> {
         let Some(expression) = expression(&query.terms) else {

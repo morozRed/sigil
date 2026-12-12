@@ -59,11 +59,13 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
             Some(word) => format!("{} · {word}", thread.title),
             None => thread.title.clone(),
         };
-        row()
+        let line = row()
             .key(summary_pick_key(SummaryPick::Thread(tid)))
-            .px(6.0)
-            .py(1.0)
-            .radius(5.0)
+            .w_full()
+            .px(PICK_PAD)
+            .py(5.0)
+            .gap(12.)
+            .radius(6.0)
             .fill(fill)
             .hover(if picked {
                 SEG_ON.into()
@@ -82,51 +84,56 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
                 text(words)
                     .key(format!("summary-resting-{at}"))
                     .font(RIBBON_TYPE)
-                    .color(if picked { INK_2 } else { INK_3 }.into())
-                    .truncate(),
+                    .color(INK_2.into())
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
             )
+            .children(
+                thread
+                    .latest_capture
+                    .as_ref()
+                    .and_then(|k| state.notes.capture(k))
+                    .map(|c| {
+                        text(c.title.clone())
+                            .font(RIBBON_TYPE)
+                            .color(INK_3.into())
+                            .truncate()
+                            .min_w(0.)
+                            .shrink()
+                    }),
+            );
+        col()
+            .child(line)
+            .children(picked.then(|| resting_detail(thread, state.today_summary.closed(tid))))
     });
-    let detail = brief
-        .resting
-        .iter()
-        .find(|thread| state.picked_summary_item() == Some(SummaryPick::Thread(thread.id)))
-        .map(|thread| resting_detail(thread, state.today_summary.closed(thread.id)));
-    let ribbon = row()
+    col()
         .key("summary-resting")
         .w_full()
-        .mt(2.0)
-        .px(PICK_PAD)
-        .py(2.0)
-        .gap(COL_GAP)
-        .center_y()
+        .mt(8.0)
         .child(
-            text("Resting")
+            text("Earlier thoughts · ⌘F search")
                 .key("summary-resting-label")
+                .ml(PICK_PAD)
                 .font(RIBBON_TYPE)
-                .color(INK_3.into())
-                .w(RIBBON_LABEL),
+                .color(INK_3.into()),
         )
-        .child(row().grow(1.0).shrink().min_w(0.0).gap(4.0).children(items));
-    col().w_full().child(ribbon).children(detail)
+        .children(items)
 }
 
-/// What a picked Resting chip opens under the ribbon: its detail and what can be done with it.
 fn resting_detail(thread: &ThreadRow, closed: bool) -> El {
-    let detail = (!thread.detail.is_empty()).then(|| {
-        text(thread.detail.clone())
-            .key("detail")
-            .font(DETAIL_TYPE)
-            .color(INK_2.into())
-            .wrap()
-    });
     col()
         .key("resting-detail")
         .w_full()
-        .pl(PICK_PAD + RIBBON_LABEL + COL_GAP)
-        .pr(PICK_PAD)
-        .pb(2.0)
-        .gap(2.0)
-        .children(detail)
+        .px(PICK_PAD)
+        .pb(4.0)
+        .children((!thread.detail.is_empty()).then(|| {
+            text(thread.detail.clone())
+                .key("detail")
+                .font(DETAIL_TYPE)
+                .color(INK_2.into())
+                .wrap()
+        }))
         .child(
             row()
                 .gap(2.0)

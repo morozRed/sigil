@@ -380,3 +380,16 @@ fn kind_and_time_filters_narrow_search_and_listing() {
         );
     }
 }
+
+#[test]
+fn captures_track_edits_only_when_they_have_arrived() {
+    let (_dir, paths) = home();
+    let mut note = Note::new("one line", Source::Panel);
+    let at = note.created;
+    let edit = at.checked_add(jiff::SignedDuration::from_secs(60)).unwrap();
+    note.extra.insert("edited".into(), edit.to_string().into());
+    commit(&paths, &note);
+    let index = index(&paths);
+    assert_eq!(index.captures(at).unwrap()[0].stamp, at);
+    assert_eq!(index.captures(edit).unwrap()[0].stamp, edit);
+}

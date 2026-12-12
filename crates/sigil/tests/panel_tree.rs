@@ -527,7 +527,6 @@ fn an_empty_day_says_so() {
     assert!(list_rows(&today).is_empty());
 }
 
-/// Two invented notes `days_ago` days before today, at 09:00 and 11:00 local time.
 fn seed_day(home: &Path, days_ago: i64, words: &str) -> jiff::civil::Date {
     let day = jiff::Zoned::now().date() - jiff::Span::new().days(days_ago);
     let folder = home.join("notes/inbox/seeded");
@@ -549,7 +548,6 @@ fn seed_day(home: &Path, days_ago: i64, words: &str) -> jiff::civil::Date {
     day
 }
 
-/// The element keyed `key` inside `row`.
 fn row_part<'a>(tree: &'a Value, row: &Value, key: &str) -> Option<&'a Value> {
     let inside = format!("{}/", row["path"].as_str()?);
     elements(tree)
@@ -619,18 +617,17 @@ fn left_and_right_step_the_notes_list_through_days_with_notes() {
     seed_day(&home, 1, "reviewed the parser");
     let earlier = seed_day(&home, 3, "drafted the changelog");
     let today = jiff::Zoned::now().date();
-    let earlier_header = if earlier.year() == today.year() {
-        earlier.strftime("%a %-d %b").to_string()
+    let pattern = if earlier.year() == today.year() {
+        "%a %-d %b"
     } else {
-        earlier.strftime("%a %-d %b %Y").to_string()
+        "%a %-d %b %Y"
     };
+    let earlier_header = earlier.strftime(pattern).to_string();
     let at = |mark: &str| live_tree(&script, &home, mark, &dir.join(format!("{mark}.json")));
     let shows = |mark: &str| {
         let tree = at(mark);
-        (
-            text_of(&tree, "label").unwrap_or_default(),
-            row_texts(&tree),
-        )
+        let label = text_of(&tree, "label").unwrap_or_default();
+        (label, row_texts(&tree))
     };
     let day = |header: &str, words: &str| {
         (
@@ -645,14 +642,18 @@ fn left_and_right_step_the_notes_list_through_days_with_notes() {
         elements(&first).iter().any(|e| e["text"] == "day"),
         "the footer names the arrows"
     );
-    assert_eq!(shows("still-today"), day("Today", "planned the release"));
+    let mut recent = day("Today", "planned the release");
+    for topic in ["reviewed the parser", "drafted the changelog"] {
+        recent.1.extend(day("", topic).1);
+    }
+    assert_eq!(shows("still-today"), recent);
     assert_eq!(shows("yesterday"), day("Yesterday", "reviewed the parser"));
     assert_eq!(
         shows("earlier"),
         day(&earlier_header, "drafted the changelog")
     );
     assert_eq!(shows("first-day").0, earlier_header);
-    assert_eq!(shows("back"), day("Today", "planned the release"));
+    assert_eq!(shows("back"), recent);
     assert_eq!(shows("resummoned").0, "Today", "a summon starts on today");
 }
 
@@ -838,10 +839,6 @@ fn a_scripted_opening_starts_with_the_star_alone_and_its_window_follows_the_plat
     }
 }
 
-/// Esc and a second summon leave the opening at its first pose, a field row tall, over a window
-/// that was last as tall as the rows under the field. The window drops to the field row at once.
-/// On Rune's layout spring it collapsed over the next 300 ms, a resize on every frame under the
-/// order-in.
 #[test]
 fn a_second_summon_shrinks_the_window_at_once_and_not_on_a_spring() {
     check_resummon(1.601, 414.0);
@@ -876,9 +873,8 @@ fn check_resummon(summon_at: f64, before: f64) {
     .expect("script");
     let height = |name: &str| {
         let out = dir.join(format!("{name}.json"));
-        tree(&script, &home, name, &out)["viewport"][1]
-            .as_f64()
-            .expect("viewport height")
+        let snap = tree(&script, &home, name, &out);
+        snap["viewport"][1].as_f64().expect("viewport height")
     };
     assert_eq!(height("open"), 414.0);
     assert_eq!(height("summoned"), before, "height at {summon_at}");

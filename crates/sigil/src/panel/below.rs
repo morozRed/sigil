@@ -253,6 +253,24 @@ fn view_control(selected: View) -> El {
                 host.panel.leave_search();
                 host.panel.tabs.set_view(view);
                 host.panel.tabs.request_summary();
+                let tabs = &host.panel.tabs;
+                if tabs.tab == Tab::Today {
+                    match view {
+                        View::List => {
+                            if let Some(at) = tabs.picked_row() {
+                                tx.scroll_into_view_in("list", tabs.notes.rows[at].key.clone())
+                            }
+                        }
+                        View::Summary => {
+                            if let Some(pick) = tabs.picked_summary_item() {
+                                tx.scroll_into_view_in(
+                                    "sections",
+                                    super::tabs::summary_pick_key(pick),
+                                )
+                            }
+                        }
+                    }
+                }
                 tx.focus("field", false);
             });
         if active {

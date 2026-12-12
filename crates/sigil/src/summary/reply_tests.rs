@@ -317,6 +317,13 @@ fn a_done_capture_closes_the_live_thread_of_its_title() {
         })
     );
     assert_eq!(delta.ops.len(), 2, "the other title is left alone");
+    shown
+        .threads
+        .insert(t(2), standing("Ledger import", true, false));
+    assert!(
+        super::closes(&shown).is_empty(),
+        "titles alone cannot disambiguate"
+    );
 }
 
 /// A batch of one capture (`n1`) and one agent session (`n2`).

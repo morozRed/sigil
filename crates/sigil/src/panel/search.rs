@@ -27,6 +27,7 @@ pub struct SearchState {
     pub loaded: bool,
     /// Counts the answers that landed, so the virtual list rebuilds its rows.
     pub generation: u64,
+    aliases: Vec<(String, Row)>,
     asked: String,
     shown_for: String,
     latest: Latest<(String, Vec<Row>)>,
@@ -54,12 +55,39 @@ impl SearchState {
         let Some(paths) = self.paths.clone() else {
             return;
         };
-        self.latest.request_opt((paths, trimmed), |(paths, words)| {
-            find(&paths, &words, &sigil_hooks::overview::clock())
-                .map(|rows| (words, rows))
-                .inspect_err(|error| eprintln!("sigil panel: notes were not searched: {error}"))
-                .ok()
-        });
+        let terms = trimmed.to_lowercase();
+        let aliases: Vec<_> = self
+            .aliases
+            .iter()
+            .filter(|(title, _)| {
+                !terms.is_empty() && terms.split_whitespace().all(|w| title.contains(w))
+            })
+            .take(LIMIT)
+            .map(|(_, row)| row.clone())
+            .collect();
+        self.latest
+            .request_opt((paths, trimmed), move |(paths, words)| {
+                find(&paths, &words, &sigil_hooks::overview::clock())
+                    .map(|mut rows| {
+                        for mut alias in aliases {
+                            if rows.len() == LIMIT {
+                                break;
+                            }
+                            if !rows.iter().any(|r| r.path == alias.path)
+                                && let Ok((_, note)) = Store::new(paths.clone()).read(&alias.path)
+                                && note.id() == alias.id
+                            {
+                                if !note.body().trim().is_empty() {
+                                    alias.text = note.body().trim().to_owned();
+                                }
+                                rows.push(alias);
+                            }
+                        }
+                        (words, rows)
+                    })
+                    .inspect_err(|error| eprintln!("sigil panel: notes were not searched: {error}"))
+                    .ok()
+            });
     }
 
     pub fn take(&mut self) -> bool {
@@ -179,6 +207,43 @@ impl Panel {
         self.mode = Mode::Searching;
         self.value.focused = true;
         self.search.reset();
+        self.search.aliases.clear();
+        if let Some(published) = self.tabs.today_summary.published() {
+            let brief = &published.brief;
+            for thread in brief
+                .streams
+                .iter()
+                .chain(&brief.parked)
+                .flat_map(|s| s.threads.iter().chain(&s.standalone))
+                .chain(&brief.resting)
+            {
+                let Some(c) = thread
+                    .latest_capture
+                    .as_ref()
+                    .and_then(|k| self.tabs.notes.capture(k))
+                else {
+                    continue;
+                };
+                let now = sigil_hooks::overview::clock();
+                let local = c.created.to_zoned(now.time_zone().clone());
+                self.search.aliases.push((
+                    thread.title.to_lowercase(),
+                    Row {
+                        id: c.id,
+                        path: c.path.clone(),
+                        text: c.title.clone(),
+                        time: local
+                            .strftime(if local.date() == now.date() {
+                                "%H:%M"
+                            } else {
+                                "%-d %b"
+                            })
+                            .to_string(),
+                        key: c.path.to_string_lossy().replace('/', "∕"),
+                    },
+                ));
+            }
+        }
         self.search.query("");
     }
 

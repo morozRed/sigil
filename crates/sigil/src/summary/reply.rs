@@ -517,11 +517,13 @@ fn closes(seen: &Seen) -> Vec<Op> {
                 by: Author::User,
             },
         };
-        let named = seen
+        let mut named = seen
             .threads
             .iter()
             .filter(|(_, standing)| standing.live && standing.title == *title);
-        for (id, _) in named {
+        if let Some((id, _)) = named.next()
+            && named.next().is_none()
+        {
             ops.push(Op::Update {
                 id: *id,
                 title: None,

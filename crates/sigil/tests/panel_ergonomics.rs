@@ -127,7 +127,9 @@ fn the_keys_beside_the_day_step_it_and_leave_the_field_focused() {
 
     let today = panel(home.path(), &[]);
     assert_eq!(today.text("label"), Some("Today"));
-    assert_eq!(today.text("saved"), Some("1 note · ⌘F search"));
+    assert_eq!(today.text("saved"), Some("2 notes · ⌘F search"));
+    assert!(today.texts().contains(&"Yesterday"));
+    assert!(today.texts().contains(&"yesterday's note"));
     assert_ne!(today.element("day-next").unwrap()["role"], "button");
     assert_eq!(today.element("day-prev").unwrap()["role"], "button");
 
@@ -175,7 +177,8 @@ fn cmd_f_searches_saved_notes_and_escape_brings_the_draft_back() {
     back.push(key("Escape"));
     let back = panel(home.path(), &back);
     assert_eq!(back.text("field"), Some("half a thought"));
-    assert_eq!(back.text("label"), Some("Today"));
+    assert_eq!(back.text("label"), Some("Recent"));
+    assert_eq!(back.text("title"), Some("an older needle"));
     assert!(back.element("editing").is_none());
     assert_eq!(back.text("saved"), Some("⇧↵ new line · Saved locally"));
 }
@@ -186,7 +189,7 @@ fn enter_in_a_search_edits_the_found_note() {
     seed(&paths, "an older needle", "2026-11-02T09:00:00Z");
     let run = panel(home.path(), &[cmd("f"), typed("needle"), key("Enter")]);
     assert_eq!(run.text("field"), Some("an older needle"));
-    assert_eq!(run.text("label"), Some("Today"), "the search closed");
+    assert_eq!(run.text("label"), Some("Recent"), "the search closed");
 }
 
 #[test]

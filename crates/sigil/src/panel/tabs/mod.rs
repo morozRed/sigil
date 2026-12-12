@@ -146,6 +146,7 @@ pub struct TabsState {
     hold: Option<Instant>,
     pub notes: Notes,
     pub today_summary: TodaySummary,
+    pub pending_captures: usize,
     summary_on_summon: bool,
     pub agents: Agents,
     pub hooks: HookList,
@@ -239,10 +240,9 @@ impl TabsState {
     pub fn set_view(&mut self, view: View) {
         if self.view != Some(view) {
             self.view = Some(view);
-            self.picked = None;
-            self.picked_summary = None;
-            self.expanded_stream = None;
-            self.parked_open = false;
+            if self.tab != Tab::Today {
+                self.picked = None;
+            }
             self.hooks.reset_view();
         }
     }
@@ -497,7 +497,7 @@ impl TabsState {
 
     /// The note picked in the Notes list. A pick on another tab is no note to edit.
     fn picked_note(&self) -> Option<PathBuf> {
-        (self.tab == Tab::Today)
+        (self.tab == Tab::Today && self.effective_view() == View::List)
             .then(|| self.picked_row().and_then(|at| self.path_at(at)))
             .flatten()
             .map(Path::to_path_buf)
@@ -582,6 +582,9 @@ impl TabsState {
     }
 
     fn opened(&self) -> Option<PathBuf> {
+        if self.effective_view() != View::List {
+            return None;
+        }
         self.target_at(self.picked_row()?).map(Path::to_path_buf)
     }
 
@@ -666,7 +669,20 @@ impl TabsState {
     pub fn take_landed(&mut self) -> bool {
         let (notes, agents, hooks) = (self.take_notes(), self.take_agents(), self.take_hooks());
         let settings = self.settings.take();
-        self.today_summary.take() || notes || agents || hooks || settings
+        let summary = self.today_summary.take();
+        if notes || summary {
+            self.pending_captures = self
+                .notes
+                .by_key
+                .iter()
+                .filter(|(key, i)| {
+                    self.today_summary
+                        .published()
+                        .is_none_or(|p| p.pending(key, self.notes.captures[**i].stamp))
+                })
+                .count();
+        }
+        summary || notes || agents || hooks || settings
     }
 }
 

@@ -185,7 +185,13 @@ fn field(s: &Host) -> El {
     let animating = multi && fg.animating(now);
     let overflows = multi && fg.overflows();
 
-    let field = text_input(s.panel.active_edit(), FIELD_TYPE).key("field");
+    let field = text_input(s.panel.active_edit(), FIELD_TYPE)
+        .key("field")
+        .label(
+            s.panel
+                .editing_label()
+                .unwrap_or_else(|| "Capture a thought".into()),
+        );
     let field = if multi {
         field.wrap_anywhere()
     } else {
