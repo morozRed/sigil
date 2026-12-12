@@ -638,11 +638,7 @@ fn window(mut setup: Setup) -> WindowSpec<Host> {
         .on_focus(|s: &mut Host, keys, _| s.panel.on_focus(keys))
         .on_modifiers(keys::on_mods)
         .on_open_url(on_url)
-        .on_ready(move |_| {
-            if !headless {
-                sync_schedules();
-            }
-        })
+        .on_ready(|_| sync_schedules())
         .on_frame_encoded(move |frame| {
             frames.frame(frame);
             // Rune draws a hidden launcher's frames too, so only a frame drawn while the
