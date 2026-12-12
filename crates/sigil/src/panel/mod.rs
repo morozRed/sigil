@@ -21,6 +21,7 @@ mod motion_tests;
 mod note_edit;
 mod opening;
 mod perf;
+mod reading;
 mod reload;
 mod search;
 mod settings_host;

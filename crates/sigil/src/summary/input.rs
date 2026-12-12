@@ -268,6 +268,7 @@ impl Input {
                             author: record.author,
                         },
                         stamp: record.stamp,
+                        parent_threads: record.parent.map(|id| state.citing(&NoteKey::Id(id))),
                         closes: match record.author {
                             Author::User => super::closes(&record.text)
                                 .map(|(kind, title)| (kind, title.to_owned())),

@@ -27,6 +27,8 @@ const AGENT_ONLY_MAX_AGE_HOURS: i64 = 48;
 /// Which item is picked in the Summary view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SummaryPick {
+    Thought(sigil_core::NoteId),
+    Projects,
     Stream(StreamId),
     Thread(ThreadId),
 }
@@ -93,6 +95,7 @@ pub struct Brief {
 /// The original sources stay separate from the model's description.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sources {
+    pub parked: bool,
     pub title: String,
     pub stream: Option<StreamId>,
     pub live: bool,
@@ -100,7 +103,7 @@ pub struct Sources {
     pub sessions: Vec<Timestamp>,
 }
 impl Sources {
-    fn of(t: &Thread) -> Self {
+    fn of(t: &Thread, state: &State) -> Self {
         let mut notes = Vec::new();
         let mut sessions = Vec::new();
         for cite in t.cites.iter() {
@@ -114,6 +117,10 @@ impl Sources {
             title: t.title.as_str().to_owned(),
             stream: t.stream,
             live: t.status.live(),
+            parked: t
+                .stream
+                .and_then(|id| state.stream(id))
+                .is_some_and(|s| s.status == StreamStatus::Parked),
             notes,
             sessions,
         }
@@ -123,6 +130,7 @@ impl Sources {
 /// What the panel and `sigil summary` show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Published {
+    pub by_original: BTreeMap<sigil_core::NoteId, ThreadId>,
     pub sources: BTreeMap<ThreadId, Sources>,
     pub(crate) reduced: super::state::Reduced,
     pub brief: Brief,
@@ -153,11 +161,26 @@ impl Published {
                 local.strftime(format).to_string()
             })
         };
+        let mut by_original = BTreeMap::new();
+        for thread in state.threads() {
+            for c in thread.cites.iter() {
+                if let NoteKey::Id(id) = c.key
+                    && c.author == super::state::Author::User
+                {
+                    if thread.status.live() {
+                        by_original.insert(id, thread.id);
+                    } else {
+                        by_original.entry(id).or_insert(thread.id);
+                    }
+                }
+            }
+        }
         Published {
+            by_original,
             sources: state
                 .threads()
                 .iter()
-                .map(|t| (t.id, Sources::of(t)))
+                .map(|t| (t.id, Sources::of(t, state)))
                 .collect(),
             reduced: state.reduced().clone(),
             brief: Brief::derive(state, now, waiting),

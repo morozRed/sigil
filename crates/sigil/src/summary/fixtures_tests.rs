@@ -35,6 +35,7 @@ pub fn new_notes(notes: &[NoteRef]) -> Vec<NewNote> {
         .map(|cite| NewNote {
             cite: cite.clone(),
             stamp: cite.at,
+            parent_threads: None,
             closes: None,
         })
         .collect()

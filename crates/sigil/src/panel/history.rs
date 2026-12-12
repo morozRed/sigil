@@ -31,6 +31,10 @@ impl TabsState {
         }
         match self.effective_view() {
             View::List => self.notes.rows.get(self.picked_row()?)?.id,
+            View::Summary if self.reading_now() => match self.picked_summary_item()? {
+                crate::summary::view::SummaryPick::Thought(id) => Some(id),
+                _ => None,
+            },
             View::Summary => self
                 .today_summary
                 .published()?
@@ -59,18 +63,19 @@ impl TabsState {
     }
     pub fn source_for(&self, id: NoteId) -> Option<ThreadId> {
         let id = self.root(id)?;
-        let sources = &self.today_summary.published()?.sources;
-        let selected = (self.effective_view() == View::Summary)
-            .then(|| self.picked_line())
-            .flatten();
+        let published = self.today_summary.published()?;
+        let sources = &published.sources;
+        let selected = match self.picked_summary {
+            Some(crate::summary::view::SummaryPick::Thread(t))
+                if self.effective_view() == View::Summary && !self.reading_now() =>
+            {
+                Some(t)
+            }
+            _ => None,
+        };
         selected
             .filter(|t| sources.get(t).is_some_and(|s| s.notes.contains(&id)))
-            .or_else(|| {
-                sources
-                    .iter()
-                    .find(|(_, s)| s.notes.contains(&id))
-                    .map(|(t, _)| *t)
-            })
+            .or_else(|| published.by_original.get(&id).copied())
     }
     pub fn history_for(&self, id: NoteId) -> History {
         History {
@@ -161,7 +166,7 @@ impl Panel {
         .into_iter()
         .collect()
     }
-    fn follow(&mut self, parent: NoteId) {
+    pub fn follow(&mut self, parent: NoteId) {
         if self.holds_note() || self.tabs.original(parent).is_none() {
             return;
         }
@@ -214,7 +219,11 @@ impl Panel {
             && event.key == Key::Enter
             && let Some(id) = self.focus_note()
         {
-            if self.tabs.history.is_some() {
+            if self.tabs.history.is_some()
+                || (self.mode == Mode::Capture
+                    && self.tabs.effective_view() == View::Summary
+                    && self.tabs.reading_now())
+            {
                 self.follow(id);
                 return Some(vec![]);
             }
@@ -337,11 +346,15 @@ pub fn actions(panel: &Panel) -> Option<El> {
         return None;
     }
     let id = panel.focus_note()?;
+    if panel.mode == Mode::Capture
+        && panel.tabs.effective_view() == View::Summary
+        && panel.tabs.reading_now()
+    {
+        return None;
+    }
     Some(
         row()
             .key("thought-actions")
-            .px(20.)
-            .pb(12.)
             .gap(6.)
             .center_y()
             .child(button("history", "History  ⌘↵", move |host, tx| {

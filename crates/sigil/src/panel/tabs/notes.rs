@@ -123,6 +123,7 @@ pub struct Notes {
     /// Arrow presses the index has not answered yet, later days positive.
     steps: i32,
     headings: BTreeMap<usize, String>,
+    pub captures_changed: bool,
     pub captures: Vec<sigil_index::Capture>,
     pub by_key: BTreeMap<NoteKey, usize>,
     bodies: Latest<BTreeMap<NoteId, String>>,
@@ -250,6 +251,7 @@ impl Notes {
         let Some((day, snapshot)) = self.latest.take() else {
             return false;
         };
+        self.captures_changed = snapshot.is_some();
         if let Some((captures, by_key, connections)) = snapshot {
             self.refresh_pending.set(false);
             self.connections = connections;

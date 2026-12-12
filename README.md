@@ -16,12 +16,12 @@ Sigil gives you a global macOS hotkey that opens a floating Markdown note panel:
 - **Plain Markdown, rebuildable index.** Notes are Markdown with YAML frontmatter (`schema: 1`) in `~/.sigil/notes/` or your own `notes_dir`. SQLite FTS5 powers search, and `sigil index rebuild` recreates it. Settings edits to `config.yaml` and hook YAML keep your comments.
 - **Ergonomic capture.** The field grows from 1 to 5 lines, then scrolls. Inline `#tags` tag the note. `⌘F` searches everything, `⌘C` copies a note with its file path, and `⌘⇧O` opens its link.
 - **Trash with undo.** `⌘⌫` or `del` moves a note to the macOS Trash, with `⌘Z` to undo for 5 seconds. The CLI equivalent is `sigil rm`.
-- **Live Summary.** Notes group into `Active` and `Parked` streams with finished work under `Landed` and quiet work under `Earlier thoughts`. It refreshes 20 seconds after you change a note.
+- **Pick up a thought.** Summary shows recent ideas, older connections and questions in your own words. Open a history from Summary or List and add a follow-up. This works offline.
 - **Coding-agent awareness.** Tracks Claude Code and Codex sessions, and connects read-only over [ACP](https://agentclientprotocol.com) to **Claude Code**, **OpenCode**, **Gemini CLI** and **Pi**, or your own agent.
 - **Local by default.** Notes never leave your Mac unless you enable an agent for Summary, run `sigil ask`, or enable an agent hook. Naming a Summary agent takes a second `Enter` in Settings or `--yes` on the CLI.
 
 <p align="center">
-  <img src="docs/assets/panel.png" width="720" alt="Sigil's panel on the Notes Summary view: an empty capture field, then the API Gateway, Mobile Sync and Team streams with their status, followed by Landed, Resting and Parked ribbons">
+  <img src="docs/assets/panel.png" width="720" alt="Sigil shows the last note about a query, the question that started it, an earlier idea and two questions.">
 </p>
 
 The same notes work from the terminal:
@@ -157,13 +157,17 @@ The **List** opens on the three most recent days with notes. The arrows let you 
 
 ## Continue a thought
 
-Pick a note or a Summary thread. **History** (`⌘↵`) shows dated originals and keeps agent activity folded. Pick **Continue** to write a linked note. Enter saves it and returns to the ordinary capture field. Esc cancels it. Any half-written capture stays in place. Each follow-up has its own autosave and a `continues` field in Markdown that names the original note by ID.
+In List or search, pick a note and choose **History** (`⌘↵`) to see dated originals. In Summary, click a thought or pick it with the arrow keys and press Enter. Agent activity stays folded. Choose **Continue** to write a linked note. Enter saves it and returns to the ordinary capture field. Esc cancels it. Any half-written capture stays in place. Each follow-up has its own autosave and a `continues` field in Markdown that names the original note by ID.
 
 **Possibly related** offers up to two other notes that share distinctive terms. These suggestions stay on your Mac and never join notes automatically. **Unlink** separates a note from a history while keeping its own follow-ups. **Undo unlink** restores the last connection. Both changes update the Markdown file. When an agent is enabled it sees the correction on its next refresh.
 
 ## Summary & streams
 
-**See where your work stands without filing anything.** Switch the Notes tab to **Summary** once you have [named an agent](#optional-setup).
+**Summary works locally.** With no agent, Notes starts in List. Switch to Summary to see up to three recent thoughts, two older ideas worth revisiting and two questions. The panel considers the newest 256 personal captures and follows links back through older notes. Markdown files without a Sigil ID remain available in List and search. You never need to file a note or mark it complete.
+
+A thought shows your latest words and, when available, the line that started it. Press `⌘↵` on a selected thought to continue directly. A question may have an answer outside Sigil. The panel uses the latest note in its history as a clue.
+
+**Project summaries** are available when you [enable a Summary agent](#optional-setup) and it has a briefing. The date and newer-note count describe that briefing. Your local thoughts stay readable while it refreshes. The CLI's `sigil summary` command prints the agent briefing.
 
 - **Streams:** work is grouped by project or area, each `Active` or `Parked`.
 - **Earlier thoughts** lists quiet work vertically. Search for a thread title with `⌘F` to find its latest capture. Summary shows the last update, the number of newer notes and a link to Settings after a failed refresh.
@@ -179,7 +183,7 @@ Pick a note or a Summary thread. **History** (`⌘↵`) shows dated originals an
 | **Read new notes now** | `⌘R` or press the star |
 | **Rebuild from every note** | `⌘⇧R` or Shift-press the star |
 
-**Auto-refresh:** saving, editing or removing a note updates the Summary after a 20-second debounce.
+The local view updates when the index catches up with a change. If you enabled an agent, Sigil requests a project summary 20 seconds after the last change.
 
 ```sh
 sigil summary                      # read new notes, then print
@@ -299,6 +303,7 @@ sigil config unset summary.agent
 **Sigil is an experiment.** The note format, settings, CLI and panel can change without notice or a migration path.
 
 - **Typed text can lag after summon.** With Rune `1f3a9630`, keys appeared about `256 ms` after the hotkey. Native timing on `3b47d286` is still unverified. The target is that keys typed `60 ms` or later are never dropped.
+- **Cold offscreen benchmark.** The Rune upgrade raised median first-pixel time from 16.77 to 21.47 ms over 30 interleaved pairs. This measures a new process rendering offscreen. The timing for opening an already running panel remains unverified.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
 - **macOS 13+ only.**
 - **No signed or notarized release and no auto-updater.**

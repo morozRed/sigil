@@ -2,6 +2,9 @@
  "events": [
   {"t": 0.30, "type": "shortcut", "chord": "cmd+shift+space"},
   {"t": 2.00, "type": "key", "name": "Down"},
+  {"t": 2.05, "type": "key", "name": "Down"},
+  {"t": 2.10, "type": "key", "name": "Enter"},
+  {"t": 2.20, "type": "key", "name": "Down"},
   {"t": 2.30, "type": "key", "name": "d", "cmd": true},
   {"t": 3.00, "type": "mark", "name": "closed"}
  ]}

@@ -401,3 +401,53 @@ fn unlink_and_undo_work_without_an_agent() {
         Some(id)
     );
 }
+
+#[test]
+fn summary_is_readable_without_an_agent_or_a_filing_step() {
+    let (home, paths) = home();
+    let parent = seed(&paths, "Why does the river bend?", "2026-11-02T12:00:00Z");
+    let store = Store::new(paths.clone());
+    let mut next = Note::new("It follows softer rock", Source::Panel);
+    next.created = NOW.parse().unwrap();
+    next.extra.insert(
+        "continues".into(),
+        store
+            .read(&parent)
+            .unwrap()
+            .1
+            .id()
+            .unwrap()
+            .to_string()
+            .into(),
+    );
+    store.commit(&next).unwrap();
+    seed(&paths, "How do birds navigate?", "2026-11-12T08:00:00Z");
+    seed(
+        &paths,
+        "Idea: a field guide in the margins",
+        "2026-10-12T08:00:00Z",
+    );
+    let view = panel(home.path(), &[tap("view-summary"), key("Down")]);
+    assert_eq!(
+        view.text("continue-heading"),
+        Some("Continue"),
+        "{:?}",
+        view.texts()
+    );
+    assert_eq!(view.text("questions-heading"), Some("Open questions"));
+    assert_eq!(view.text("resurface-heading"), Some("Worth revisiting"));
+    assert!(view.texts().contains(&"It follows softer rock"));
+    assert!(view.texts().contains(&"How do birds navigate?"));
+    assert!(view.element("key-done").is_none());
+    assert!(view.element("projects").is_none());
+    let reading = panel(
+        home.path(),
+        &[tap("view-summary"), key("Down"), key("Enter")],
+    );
+    assert!(
+        reading.texts().contains(&"Why does the river bend?"),
+        "{:?}",
+        reading.texts()
+    );
+    assert!(reading.element("continue").is_some());
+}

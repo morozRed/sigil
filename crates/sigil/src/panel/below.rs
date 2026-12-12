@@ -56,6 +56,7 @@ const FOOT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES)
 /// What the footer's keys say, which depends on what Enter does on the tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Foot {
+    Thought(bool),
     History,
     FollowUp,
     Plain,
@@ -101,6 +102,12 @@ impl Foot {
                 _ => Foot::Acts,
             },
             Tab::Today if state.effective_view() == View::List => Foot::Notes,
+            Tab::Today if state.reading_now() && state.picked_summary_item().is_some() => {
+                Foot::Thought(matches!(
+                    state.picked_summary_item(),
+                    Some(crate::summary::view::SummaryPick::Thought(_))
+                ))
+            }
             Tab::Today if state.picked_stream().is_some() => Foot::Stream,
             Tab::Today if state.picked_line().is_some() => Foot::Thread,
             _ if state.effective_view() == View::List => Foot::Opens,
@@ -133,8 +140,7 @@ pub fn view(panel: &Panel, settings: &[Row], highlight: Option<&str>, now: Insta
             search_body(panel)
         } else {
             body(state, settings, highlight)
-        })
-        .children(super::history::actions(panel));
+        });
 
     let clip = col().key("below-clip").child(upper);
     let clip = if animating {
@@ -149,10 +155,11 @@ pub fn view(panel: &Panel, settings: &[Row], highlight: Option<&str>, now: Insta
         clip
     };
 
-    let below = col()
-        .key("below")
-        .child(clip)
-        .child(footer(Foot::of(panel), status_words(panel)));
+    let below = col().key("below").child(clip).child(footer(
+        Foot::of(panel),
+        status_words(panel),
+        super::history::actions(panel),
+    ));
     let below = if animating {
         below.motion(Spring::NONE)
     } else {
@@ -451,7 +458,7 @@ pub fn empty_line(words: &str) -> El {
         .color(INK_3.into())
 }
 
-fn footer(foot: Foot, status: String) -> El {
+fn footer(foot: Foot, status: String, actions: Option<El>) -> El {
     let key = |name: &'static str, does: &'static str| keycap::hint(name, does);
     let act = |name: &'static str, does: &'static str, press: Press| {
         keycap::pressable(key(name, does))
@@ -504,8 +511,10 @@ fn footer(foot: Foot, status: String) -> El {
         Foot::Notes => {
             keys.push(act("↵", "edit", bare(Key::Enter)));
             keys.push(act("⌘O", "open", cmd(Key::Command('o'))));
-            keys.push(act("⌘⌫", "delete", cmd(Key::Backspace)));
-            keys.push(key("← →", "day").px(4.0));
+            if actions.is_none() {
+                keys.push(act("⌘⌫", "delete", cmd(Key::Backspace)));
+                keys.push(key("← →", "day").px(4.0));
+            }
         }
         Foot::Search { typed } => {
             keys.push(act("↵", "edit", bare(Key::Enter)));
@@ -535,12 +544,18 @@ fn footer(foot: Foot, status: String) -> El {
         }
         Foot::FollowUp => {}
         Foot::History => keys.push(act("⌘↵", "continue", cmd(Key::Enter))),
+        Foot::Thought(original) => {
+            keys.push(act("↵", "open", bare(Key::Enter)));
+            if original {
+                keys.push(act("⌘↵", "continue", cmd(Key::Enter)));
+            }
+        }
         Foot::Plain => {}
     }
     // The Hooks, Notes and picked Thread footers need the room for their own keys.
     if !matches!(
         foot,
-        Foot::Hooks | Foot::Notes | Foot::Thread | Foot::Search { .. }
+        Foot::Thought(_) | Foot::Hooks | Foot::Notes | Foot::Thread | Foot::Search { .. }
     ) {
         keys.push(key("⌘1–4", "switch").px(4.0));
     }
@@ -562,6 +577,7 @@ fn footer(foot: Foot, status: String) -> El {
                 .px(FOOT_SIDE - 4.0)
                 .gap(FOOT_GAP)
                 .center_y()
+                .children(actions)
                 .child(
                     text(status)
                         .key("saved")

@@ -113,6 +113,7 @@ fn a_close_dates_from_when_the_note_changed_not_when_it_was_made() {
     let notes = [NewNote {
         cite: made.clone(),
         stamp: "2026-11-12T16:00:00Z".parse().unwrap(),
+        parent_threads: None,
         closes: None,
     }];
     let reply = r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#;
@@ -301,6 +302,7 @@ fn a_done_capture_closes_the_live_thread_of_its_title() {
     shown.notes = vec![NewNote {
         cite: done.clone(),
         stamp: done.at,
+        parent_threads: None,
         closes: Some((CloseKind::Done, "Ledger import".into())),
     }];
     let reply = r#"{"threads": [{"id": "t1", "status": "open", "cite": ["n1"]}]}"#;
@@ -324,6 +326,8 @@ fn a_done_capture_closes_the_live_thread_of_its_title() {
         super::closes(&shown).is_empty(),
         "titles alone cannot disambiguate"
     );
+    shown.notes[0].parent_threads = Some(vec![t(2)]);
+    assert!(matches!(super::closes(&shown).as_slice(),[Op::Update{id,..}] if *id==t(2)));
 }
 
 /// A batch of one capture (`n1`) and one agent session (`n2`).
@@ -333,11 +337,13 @@ fn capture_and_session() -> Seen {
         NewNote {
             cite: note("on-it", "2026-11-12T08:00:00Z"),
             stamp: "2026-11-12T08:00:00Z".parse().unwrap(),
+            parent_threads: None,
             closes: None,
         },
         NewNote {
             cite: session_note("session", "2026-11-12T09:00:00Z"),
             stamp: "2026-11-12T09:00:00Z".parse().unwrap(),
+            parent_threads: None,
             closes: None,
         },
     ];
@@ -458,6 +464,7 @@ fn streams_with_and_dropped_captures_apply_and_agent_sessions_cannot_write_gists
     drop_seen.notes = vec![NewNote {
         cite: dropped_note.clone(),
         stamp: dropped_note.at,
+        parent_threads: None,
         closes: Some((CloseKind::Dropped, "CSV import".into())),
     }];
     let delta = Delta::parse(r#"{"threads": []}"#, &drop_seen).unwrap();

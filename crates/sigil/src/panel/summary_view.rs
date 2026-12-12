@@ -45,6 +45,17 @@ const RIBBON_TYPE: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0).features(FON
 const ACTION_TYPE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features(FONT_FEATURES);
 
 pub fn body(state: &TabsState) -> El {
+    if state.reading_now() {
+        return super::reading::body(state);
+    }
+    let back = state.reading.projects.then(|| {
+        super::history::button("thoughts", "‹  Back to thoughts", |host, _| {
+            if !host.panel.holds_note() {
+                host.panel.tabs.show_projects(false);
+            }
+        })
+        .mb(8.)
+    });
     let hint = state
         .today_summary
         .context_blank()
@@ -66,6 +77,7 @@ pub fn body(state: &TabsState) -> El {
             })
     });
     col()
+        .children(back)
         .children(status)
         .child(self::summary(state))
         .children(hint)
@@ -78,9 +90,7 @@ fn summary(state: &TabsState) -> El {
         _ if !summary.enabled() => col()
             .key("summary")
             .child(headline_bar("Where things stand", None))
-            .child(empty_line(
-                "Pick a Summary agent in Settings to keep track of your notes",
-            )),
+            .child(empty_line("Your recent thoughts will appear here.")),
         Some(published) if !published.brief.is_empty() => brief_view(state, published),
         _ if summary.failed() => col().key("summary").child(headline_bar(
             "Where things stand",

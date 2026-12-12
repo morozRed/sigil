@@ -413,6 +413,7 @@ impl Panel {
             Keyed::RefreshHooks => Some(vec![Effect::RefreshHooks]),
             Keyed::RefreshTracking => Some(vec![Effect::RefreshTracking]),
             Keyed::Picked(key) => Some(vec![Effect::RevealRow(key)]),
+            Keyed::History(id) => Some(self.read_history(id)),
             Keyed::PickedLine(key) => Some(vec![Effect::RevealLine(key)]),
             // A capture in the user's words, through the writer like any other, so the notes
             // stay the source of truth and the next run closes the thread from it.
@@ -523,6 +524,12 @@ impl Panel {
         };
         vec![
             Effect::Commit(Draft {
+                continues: self
+                    .tabs
+                    .today_summary
+                    .published()
+                    .and_then(|p| p.sources.get(&thread))
+                    .and_then(|s| s.notes.last().copied()),
                 context: self.context.clone(),
                 ..Draft::new(words)
             }),

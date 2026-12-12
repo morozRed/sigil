@@ -293,6 +293,14 @@ impl Panel {
             if self.tabs.history.is_some() {
                 return self.leave_history();
             }
+            if self.tabs.tab == Tab::Today
+                && self.tabs.effective_view() == super::tabs::View::Summary
+                && self.tabs.reading.projects
+                && !self.tabs.reading.rows.is_empty()
+            {
+                self.tabs.show_projects(false);
+                return vec![];
+            }
             return self.on_dismiss();
         }
         if let Mode::Editing {

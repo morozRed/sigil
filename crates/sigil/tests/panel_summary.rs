@@ -365,7 +365,7 @@ fn element<'a>(tree: &'a Value, key: &str) -> &'a Value {
 }
 
 #[test]
-fn the_star_is_a_refresh_button_that_leaves_the_field_focused_and_the_first_run_says_nothing_yet() {
+fn the_star_keeps_focus_and_local_captures_visible_during_first_refresh() {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::new(home.path().into(), &Config::default());
     paths.ensure().unwrap();
@@ -392,7 +392,11 @@ fn the_star_is_a_refresh_button_that_leaves_the_field_focused_and_the_first_run_
     assert_eq!(star["role"], "button");
     assert_eq!(star["inert"], false);
     assert_eq!(element(&tree, "field")["focused"], true);
-    assert_eq!(text(&tree, "empty").as_deref(), Some("Nothing yet"));
+    assert_eq!(text(&tree, "continue-heading").as_deref(), Some("Continue"));
+    assert_eq!(
+        text(&tree, &format!("original-{}", note.id)).as_deref(),
+        Some("The router race is back.")
+    );
 }
 
 #[test]

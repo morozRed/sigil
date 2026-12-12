@@ -105,6 +105,7 @@ pub enum Keyed {
     Picked(String),
     /// A stream or thread line of the Summary was picked, by its element key.
     PickedLine(String),
+    History(sigil_core::NoteId),
     /// The user closed the picked thread of the Summary (`Done: <title>`).
     Close {
         thread: ThreadId,
@@ -146,6 +147,7 @@ pub struct TabsState {
     hold: Option<Instant>,
     pub notes: Notes,
     pub today_summary: TodaySummary,
+    pub reading: super::reading::Reading,
     pub pending_captures: usize,
     pub history: Option<super::history::History>,
     pub undo_link: Option<(sigil_core::NoteId, Option<sigil_core::NoteId>)>,
@@ -161,6 +163,7 @@ impl TabsState {
     /// and the Notes list back on today.
     pub fn on_summon(&mut self) {
         self.history = None;
+        self.reading.projects = false;
         self.summary_on_summon = true;
         self.notes.back_to_today();
         self.picked = None;
@@ -302,14 +305,25 @@ impl TabsState {
         let notes = self.tab == Tab::Today && self.effective_view() == View::List;
         match &event.key {
             Key::Command('d') if cmd_alone && summary => self.close_picked(),
-            Key::Backspace if cmd_alone && summary => self.drop_picked(),
+            Key::Backspace if cmd_alone && summary && field_empty => self.drop_picked(),
             // With text typed, ⌘⌫ stays the editor's delete to the start of the line.
             Key::Backspace if cmd_alone && field_empty && notes => {
                 self.picked_note().map_or(Keyed::Ignored, Keyed::Trash)
             }
             Key::Down if bare && summary => self.pick_summary(false),
             Key::Up if bare && summary => self.pick_summary(true),
+            Key::Right
+                if bare && summary && self.picked_summary_item() == Some(SummaryPick::Projects) =>
+            {
+                self.enter_picked_summary()
+            }
             Key::Right if bare && summary => self.expand_picked_stream(),
+            Key::Left
+                if bare && summary && self.reading.projects && self.expanded_stream.is_none() =>
+            {
+                self.show_projects(false);
+                Keyed::Taken
+            }
             Key::Left if bare && summary => self.collapse_stream(),
             Key::Enter if bare && summary => self.enter_picked_summary(),
             Key::Command('r') if cmd_alone && self.tab == Tab::Today => Keyed::AdvanceSummary,
@@ -346,6 +360,15 @@ impl TabsState {
 
     /// The visible pickable items in the Summary right now.
     fn summary_items(&self) -> Vec<SummaryPick> {
+        if self.reading_now() {
+            return self
+                .reading
+                .rows
+                .iter()
+                .map(|t| SummaryPick::Thought(t.id))
+                .chain(self.has_projects().then_some(SummaryPick::Projects))
+                .collect();
+        }
         let Some(published) = self.today_summary.published() else {
             return Vec::new();
         };
@@ -365,7 +388,7 @@ impl TabsState {
     pub fn picked_line(&self) -> Option<ThreadId> {
         match self.picked_summary_item()? {
             SummaryPick::Thread(id) => Some(id),
-            SummaryPick::Stream(_) => None,
+            _ => None,
         }
     }
 
@@ -373,7 +396,7 @@ impl TabsState {
     pub fn picked_stream(&self) -> Option<StreamId> {
         match self.picked_summary_item()? {
             SummaryPick::Stream(id) => Some(id),
-            SummaryPick::Thread(_) => None,
+            _ => None,
         }
     }
 
@@ -428,6 +451,14 @@ impl TabsState {
     }
 
     fn enter_picked_summary(&mut self) -> Keyed {
+        match self.picked_summary_item() {
+            Some(SummaryPick::Thought(id)) => return Keyed::History(id),
+            Some(SummaryPick::Projects) => {
+                self.show_projects(true);
+                return Keyed::Taken;
+            }
+            _ => {}
+        }
         if let Some(stream) = self.picked_stream() {
             self.expanded_stream = (self.expanded_stream != Some(stream)).then_some(stream);
             return Keyed::PickedLine(summary_pick_key(SummaryPick::Stream(stream)));
@@ -445,6 +476,12 @@ impl TabsState {
     }
 
     fn edit_picked_summary(&self) -> Keyed {
+        if let Some(SummaryPick::Thought(id)) = self.picked_summary_item() {
+            return Keyed::EditCapture(NoteKey::Id(id));
+        }
+        if self.picked_summary_item() == Some(SummaryPick::Projects) {
+            return Keyed::Taken;
+        }
         if let Some(thread) = self.picked_line()
             && let Some(key) = self
                 .today_summary
@@ -677,7 +714,8 @@ impl TabsState {
         let settings = self.settings.take();
         let summary = self.today_summary.take();
         let originals = self.notes.take_originals();
-        if notes || summary {
+        if (notes && self.notes.captures_changed) || summary {
+            self.rebuild_reading();
             if let Some(h) = &self.history {
                 self.notes.request_originals(h.ids(self));
             }
@@ -699,6 +737,8 @@ impl TabsState {
 /// The element key of a stream or thread row in the Summary, which a pick scrolls into view.
 pub fn summary_pick_key(pick: SummaryPick) -> String {
     match pick {
+        SummaryPick::Thought(id) => format!("thought-{id}"),
+        SummaryPick::Projects => "projects".into(),
         SummaryPick::Stream(id) => format!("stream-{id}"),
         SummaryPick::Thread(id) => format!("thread-{id}"),
     }

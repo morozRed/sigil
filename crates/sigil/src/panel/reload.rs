@@ -211,6 +211,7 @@ impl Host {
                 ConfigAction::Summary => {
                     let config = self.panel.config.current.clone();
                     self.panel.tabs.today_summary.set_config(config);
+                    self.panel.tabs.rebuild_reading();
                     // Only probe agent binaries when Settings is open; switching to it refreshes.
                     if self.panel.tabs.tab == super::tabs::Tab::Settings {
                         self.panel.tabs.settings.request_agents();

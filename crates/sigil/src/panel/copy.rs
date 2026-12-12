@@ -39,10 +39,12 @@ impl Panel {
             let row = tabs.notes.rows.iter().find(|row| row.path == *picked)?;
             return Some(note_context(row));
         }
-        let brief = &tabs.today_summary.published()?.brief;
+        let brief = || tabs.today_summary.published().map(|p| &p.brief);
         match tabs.picked_summary_item()? {
-            SummaryPick::Thread(id) => thread_context(brief, id),
-            SummaryPick::Stream(id) => stream_context(brief, id),
+            SummaryPick::Thought(id) => tabs.original(id).map(|c| c.title.clone()),
+            SummaryPick::Projects => None,
+            SummaryPick::Thread(id) => thread_context(brief()?, id),
+            SummaryPick::Stream(id) => stream_context(brief()?, id),
         }
     }
 }

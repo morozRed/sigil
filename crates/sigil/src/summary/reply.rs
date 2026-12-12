@@ -85,6 +85,7 @@ pub struct NewNote {
     pub stamp: Timestamp,
     /// The close kind and title a "Done: <title>" or "Dropped: <title>" capture names.
     pub(crate) closes: Option<(CloseKind, String)>,
+    pub(crate) parent_threads: Option<Vec<ThreadId>>,
 }
 
 /// A reply checked against what its prompt showed: every id resolved, every cite a note of this
@@ -517,10 +518,14 @@ fn closes(seen: &Seen) -> Vec<Op> {
                 by: Author::User,
             },
         };
-        let mut named = seen
-            .threads
-            .iter()
-            .filter(|(_, standing)| standing.live && standing.title == *title);
+        let mut named = seen.threads.iter().filter(|(id, standing)| {
+            standing.live
+                && standing.title == *title
+                && note
+                    .parent_threads
+                    .as_ref()
+                    .is_none_or(|ts| ts.contains(id))
+        });
         if let Some((id, _)) = named.next()
             && named.next().is_none()
         {
