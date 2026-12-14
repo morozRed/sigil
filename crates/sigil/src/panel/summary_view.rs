@@ -2,12 +2,12 @@
 //!
 //! Top bar: deterministic headline on the left, `as of HH:MM` on the right.
 //! Main table: stream name (172 pt) | short gist (flex) | ball & due (right-aligned).
-//! Below: compact Landed and Resting ribbons so progress is visible above the fold, then the
-//! collapsed Parked band.
+//! Below: Landed wraps as needed, then Earlier thoughts lists resting threads one per row,
+//! followed by the collapsed Parked band. All three scroll with the streams.
 //!
 //! Clicking a stream (`▸`) expands its threads inline under the gist column. Clicking a thread
-//! picks it and reveals its detail (next step + note span); a picked Resting chip opens it under
-//! the ribbon with its actions. Hovering a thread cross-fades the right-hand meta into
+//! picks it and reveals its detail (next step + note span). Earlier thoughts shows the picked
+//! thread's actions below its title. Hovering a thread cross-fades the right-hand meta into
 //! `edit · done · drop · notes` without shifting layout.
 
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, spacer, text};

@@ -108,19 +108,23 @@ body {
 .summary .warn { color: var(--orange); }
 /* The Today Summary is a calm 3-column briefing (summary_view.rs): a deterministic headline + as-of bar,
    live Waiting agents in orange, then work streams (172px name | flex gist | 116px right-aligned ball/due)
-   and compact Landed / Resting ribbons above the fold. Clicking a stream (or → / ↵) expands its threads
+   and a wrapping Landed line followed by Earlier thoughts, one thread per row. Clicking a stream (or → / ↵) expands its threads
    inline under the gist column; hovering a thread cross-fades its right column to edit · done · notes.
    Notes → List rows also hover-reveal edit · open on the right; single click expands, second click or
    double-click edits in place via Effect::EditNote. */
 .sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0;
   max-height: 272px; overflow-y: auto;   /* the Notes list's height, so the body scrolls and the footer never covers it */
+  padding: 0 8px 24px; margin-inline: -8px; scroll-padding-bottom: 24px;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
 .sections dt { font-size: 13.5px; line-height: 22px; color: var(--ink-3); }
 .sections dd { margin: 0; min-width: 0; font-size: 15px; line-height: 22px; color: var(--ink-2); }
 .sections dd > span { display: block; min-width: 0; }
 .sections dd > span.np { display: grid; grid-template-columns: 20px 1fr; }
 .sections dd > span + span { margin-top: 4px; }
-.sections dd > span[data-thread] { margin-left: -8px; margin-right: -8px; padding: 0 8px; border-radius: 7px; }
+.sections dd > span[data-thread] { margin-left: -8px; margin-right: -8px; padding: 0 8px; border-radius: 7px; cursor: pointer; }
+.sections dd.landed { overflow-wrap: anywhere; color: var(--ink-3); font-size: 13px; line-height: 20px; }
+.sections .earlier { grid-column: 1 / -1; font-size: 13px; line-height: 20px; }
+.sections dd.earlier > span[data-thread] { padding-block: 5px; margin-top: 0; }
 .sections dd .tl { color: var(--ink-2); }
 .sections dd .tl.off { color: var(--ink-3); }
 .sections dd .tl.warn { color: var(--orange); }
@@ -348,8 +352,12 @@ const tabs = {
       ['Waiting', [{ ...T(null, 'claude-code in rune/docs', ' is waiting on you.'), warn: true }]],
       ['Open', [T('t4', 'Draft restore loses the cursor when the panel hides mid-word and the draft comes back on the next summon', '', 'hi', '', 'next: a failing test for the caret'), T('t5', 'Atlas for rune/docs', ' · due Friday', 'hi', '', 'next: get the outline reviewed')]],
       ['From agents', [T('t6', 'Tidy the export module and split its tests', '', 'agent', '', 'next: split the export tests')]],
-      ['Done recently', [T(null, 'Router race fixed', ' · today'), T(null, 'Focus return shipped', ' · Tue')]],
-      ['Gone quiet', [T('t7', 'Pricing page copy', ' · 9 days', 'hi', '', 'next: send the draft to design')]],
+      ['Landed', [T(null, 'Router race fixed'), T(null, 'Focus return shipped'), T(null, 'Documented the recovery steps for a failed export')], 'landed'],
+      ['Earlier thoughts · ⌘F search', [
+        T('t7', 'Pricing page copy', '', '', '', 'Send the draft to design'),
+        T('t8', 'Archive storage costs', '', '', '', 'Check retention rules with the platform team'),
+        T('t9', 'Review the migration plan and confirm which team owns the new storage buckets before the next release', '', '', '', '2 notes · Thu'),
+      ], 'earlier'],
     ],
     list: [['16:30', 'retro on the sync rewrite: batching halved the write time, but the retry path still counts a failed chunk twice\nask the storage owners about the quota alert\nwrite the empty-batch test first'], ['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
     /* notes.rs: ⌘F searches every note from the field (not mocked here). The List shows one day at a time, newest day first. ← and → with the field empty step to the
@@ -535,7 +543,10 @@ function renderBody() {
         : st.tab === 'today' && st.firstRun
         ? `<p class="sections-empty">Nothing yet</p>`
         : t.sections
-          ? `<dl class="sections">${t.sections.map(([name, items]) => `<dt>${name}</dt><dd>${items.map(line).join('')}</dd>`).join('')}</dl>`
+          ? `<dl class="sections">${t.sections.map(([name, items, cls = '']) => {
+              const rows = cls === 'landed' ? items.map(i => i.title).join(' · ') : items.map(line).join('');
+              return `<dt class="${cls}">${name}</dt><dd class="${cls}">${rows}</dd>`;
+            }).join('')}</dl>`
           : `<p class="summary">${t.summary.join('<br>')}</p>`)
       : '');
   }
@@ -557,7 +568,10 @@ function line(i) {
 const threadIds = () => [...new Set(tabs.today.sections.flatMap(([, items]) => items.filter(i => i.id).map(i => i.id)))];
 function pickThread(e) {
   const ids = threadIds(), i = ids.indexOf(st.thread), d = e.key === 'ArrowUp' ? -1 : 1;
-  st.thread = ids[i < 0 ? (d > 0 ? 0 : ids.length - 1) : (i + d + ids.length) % ids.length];
+  selectThread(ids[i < 0 ? (d > 0 ? 0 : ids.length - 1) : (i + d + ids.length) % ids.length]);
+}
+function selectThread(id) {
+  st.thread = id;
   renderBody();
   const p = body.querySelector('.pick');
   if (p) p.scrollIntoView({ block: 'nearest' });
@@ -851,7 +865,10 @@ document.addEventListener('keydown', e => {
 document.querySelector('.r-tabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if (!b) return; leaveMode(); goTab(b.dataset.tab); input.focus(); });
 $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
 // A click picks the row and does what Enter does, as in the panel.
-body.addEventListener('click', e => { const r = e.target.closest('[data-id]'); if (!r) return;
+body.addEventListener('click', e => {
+  const thread = e.target.closest('[data-thread]');
+  if (thread && !st.mode) { selectThread(thread.dataset.thread); return input.focus({ preventScroll: true }); }
+  const r = e.target.closest('[data-id]'); if (!r) return;
   if (st.mode === 'choose') { st.pick = r.dataset.id; commitValue(); renderBody(); return input.focus(); }
   if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
 document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });

@@ -212,6 +212,70 @@ fn long_lines_stay_one_line_and_the_last_section_scrolls_clear_of_the_footer() {
     assert!(landed[1] + landed[3] <= rect(&scrolled, "foot")[1]);
 }
 
+fn seed_summary_rows(home: &Path, count: usize, status: Value) {
+    with_fake_agent(home, REPLY);
+    let threads: Vec<_> = (1..=count)
+        .map(|id| {
+            json!({
+                "id": id, "status": status,
+                "title": format!("Project {id} · REVIEW THE MIGRATION PLAN AND CONFIRM OWNERSHIP OF THE NEW STORAGE BUCKETS WITH THE TEAM"),
+                "cites": [{"key": {"path": format!("{id}.md")}, "at": "2026-10-01T08:00:00Z", "author": "user"}],
+            })
+        })
+        .collect();
+    let state = json!({
+        "format": 6, "updated": NOW, "attempted": NOW, "reduced": [],
+        "next_thread": count + 1, "next_stream": 1, "streams": [], "threads": threads,
+    });
+    let dir = home.join("state/summary");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn resting_rows_scroll_to_the_last_title_and_reveal_its_actions_on_click() {
+    let home = tempfile::tempdir().unwrap();
+    seed_summary_rows(home.path(), 12, json!("open"));
+    let scroll = json!({"t": 1.0, "type": "wheel", "key": "summary-resting-0", "dy": -4000});
+    let click = json!({"t": 1.8, "type": "tap", "key": "thread-t12"});
+    let tree = panel(home.path(), summon(), &[scroll, click]);
+    let [x, y, width, height] = rect(&tree, "sections");
+    for i in 0..12 {
+        let [left, _, w, _] = rect(&tree, &format!("summary-resting-{i}"));
+        assert!(left >= x && left + w <= x + width, "row {i} overflows");
+    }
+    let title = rect(&tree, "summary-resting-11");
+    let detail = rect(&tree, "resting-detail");
+    assert!(
+        title[1] >= y && detail[1] + detail[3] <= y + height,
+        "the expanded row should be fully visible: {title:?}, {detail:?} in {y}..{}",
+        y + height
+    );
+    assert!(
+        title[3] > rect(&tree, "summary-resting-10")[3],
+        "the picked title wraps"
+    );
+    assert_eq!(element(&tree, "field")["focused"], true);
+}
+
+#[test]
+fn landed_titles_wrap_inside_the_scrollable_summary() {
+    let home = tempfile::tempdir().unwrap();
+    seed_summary_rows(
+        home.path(),
+        3,
+        json!({"done": {"on": "2026-11-13", "by": "user"}}),
+    );
+    let tree = panel(home.path(), summon(), &[]);
+    let landed = rect(&tree, "summary-landed-0");
+    let label = rect(&tree, "summary-landed-label");
+    assert!(
+        landed[3] > label[3],
+        "the list is cut to one line: {landed:?}"
+    );
+    assert_eq!(label[1], landed[1]);
+}
+
 #[test]
 fn a_picked_thread_opens_to_its_short_next_step() {
     let home = tempfile::tempdir().unwrap();

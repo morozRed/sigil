@@ -44,7 +44,7 @@ sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 ## Getting started
 
-The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.0) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
+The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.1) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
 
 **To build from source you need macOS 13 or later, [rustup](https://rustup.rs/) and the Xcode Command Line Tools.**
 

@@ -1,4 +1,4 @@
-//! What sits under the streams: the Landed and Resting ribbons, the Parked band, and the hint
+//! What sits under the streams: Landed, Earlier thoughts, the Parked band, and the hint
 //! about a blank `context.md`.
 
 use rune::{Color, El, Tx, col, row, text};
@@ -25,7 +25,7 @@ pub(super) fn landed_ribbon(brief: &Brief) -> El {
         .px(PICK_PAD)
         .py(2.0)
         .gap(COL_GAP)
-        .center_y()
+        .items_start()
         .child(
             text("Landed")
                 .key("summary-landed-label")
@@ -41,15 +41,16 @@ pub(super) fn landed_ribbon(brief: &Brief) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .wrap(),
         )
 }
 
 pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
+    let selected = state.picked_line();
     let items = brief.resting.iter().enumerate().map(|(at, thread)| {
         let tid = thread.id;
         let word = closed_word(state, tid);
-        let picked = state.picked_summary_item() == Some(SummaryPick::Thread(tid));
+        let picked = selected == Some(tid);
         let fill = if picked {
             SEG.into()
         } else {
@@ -59,11 +60,22 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
             Some(word) => format!("{} · {word}", thread.title),
             None => thread.title.clone(),
         };
-        let line = row()
+        let title = text(words)
+            .key(format!("summary-resting-{at}"))
+            .font(RIBBON_TYPE)
+            .color(INK_2.into())
+            .shrink()
+            .min_w(0.0);
+        // Give the selected title the full width, with the note preview below it.
+        let line = if picked {
+            col().gap(2.0).child(title.wrap())
+        } else {
+            row().gap(COL_GAP).child(title.truncate())
+        };
+        let line = line
             .w_full()
             .px(PICK_PAD)
             .py(5.0)
-            .gap(12.)
             .radius(6.0)
             .fill(fill)
             .hover(if picked {
@@ -79,15 +91,6 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
                 host.run(effects, tx);
                 tx.focus("field", false);
             })
-            .child(
-                text(words)
-                    .key(format!("summary-resting-{at}"))
-                    .font(RIBBON_TYPE)
-                    .color(INK_2.into())
-                    .truncate()
-                    .shrink()
-                    .min_w(0.0),
-            )
             .children(
                 thread
                     .latest_capture

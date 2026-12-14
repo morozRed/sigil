@@ -20,7 +20,7 @@ use super::opening::{self, OpeningState};
 use super::reload::ConfigState;
 use super::search::SearchState;
 use super::settings_io::ConfigEdit;
-use super::tabs::{Keyed, Tab};
+use super::tabs::{Keyed, Tab, summary_pick_key};
 use super::toast::{self, Toast};
 use super::trash::TrashedUndo;
 use crate::summary::CloseKind;
@@ -483,8 +483,9 @@ impl Panel {
         if self.holds_note() {
             return Vec::new();
         }
-        self.tabs.picked_summary = Some(crate::summary::view::SummaryPick::Thread(thread));
-        Vec::new()
+        let pick = crate::summary::view::SummaryPick::Thread(thread);
+        self.tabs.picked_summary = Some(pick);
+        vec![Effect::RevealLine(summary_pick_key(pick))]
     }
 
     /// Hover `done` on a Summary thread row.
