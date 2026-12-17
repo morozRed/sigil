@@ -9,7 +9,7 @@ use install::Uninstall;
 mod track;
 mod when;
 
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune 3b47d286)");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (rune 7274888e)");
 
 #[derive(Parser)]
 #[command(name = "sigil", version = VERSION, about = "One line, saved as a Markdown note.")]

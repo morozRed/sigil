@@ -17,18 +17,10 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7274888ee3ce0cceea409d66ffc70ce7ab9bbdfd" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "7274888ee3ce0cceea409d66ffc70ce7ab9bbdfd" }
 clap = { version = "4.5", features = ["derive"] }
 serde_json = "1"
-
-# Cargo does not inherit [patch.crates-io] from a dependency, so keep Rune's patches on the same rev.
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3b47d2867ec7d1c4d8f314da56cf63fac4e37896" }
 
 [profile.dev]
 debug = "line-tables-only"
