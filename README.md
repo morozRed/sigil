@@ -21,7 +21,7 @@ Sigil gives you a global macOS hotkey that opens a floating Markdown note panel:
 - **Local by default.** Notes never leave your Mac unless you enable an agent for Summary, run `sigil ask`, or enable an agent hook. Naming a Summary agent takes a second `Enter` in Settings or `--yes` on the CLI.
 
 <p align="center">
-  <img src="docs/assets/panel.png" width="720" alt="Sigil shows the last note about a query, the question that started it, an earlier idea and two questions.">
+  <img src="docs/assets/panel.png" width="720" alt="Sigil shows a follow-up about a reporting query, the question that started it and a few field guide notes.">
 </p>
 
 The same notes work from the terminal:
@@ -44,7 +44,7 @@ sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 ## Getting started
 
-The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.1) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
+The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.2) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
 
 **To build from source you need macOS 13 or later, [rustup](https://rustup.rs/) and the Xcode Command Line Tools.**
 
@@ -171,7 +171,11 @@ A thought shows your latest words and, when available, the line that started it.
 
 **Project summaries** are available when you [enable a Summary agent](#optional-setup) and it has a briefing. The date and newer-note count describe that briefing. Your local thoughts stay readable while it refreshes. The CLI's `sigil summary` command prints the agent briefing.
 
-- **Streams:** work is grouped by project or area, each `Active` or `Parked`.
+The star beside the capture field fills orange on hover. **Click to refresh** with new notes, or **Shift-click to rebuild** from all notes. The star turns immediately and keeps turning while the agent works. If nothing has changed, it turns 60° and skips the agent call. With Reduce Motion on, a solid star and a short message confirm the click.
+
+If you haven’t chosen an agent, clicking the star opens **Settings → Summary agent**. Nothing goes to a provider until you confirm your choice.
+
+- **Streams** group work by project or area. Click a stream to see its threads and the time of each thread’s latest note. Click a thread for its next step and sources.
 - **Earlier thoughts** lists quiet work vertically. Search for a thread title with `⌘F` to find its latest capture. Summary shows the last update, the number of newer notes and a link to Settings after a failed refresh.
 - **Your words win:** captures outrank agent session notes. A session never reopens a thread you closed, and session-only work stays out of your streams.
 - **Context:** describe yourself, your people and streams in `~/.sigil/context.md`.
@@ -184,6 +188,10 @@ A thought shows your latest words and, when available, the line that started it.
 | **Mark a thread done** | `⌘D` saves a `Done: <title>` note |
 | **Read new notes now** | `⌘R` or press the star |
 | **Rebuild from every note** | `⌘⇧R` or Shift-press the star |
+
+<p align="center">
+  <img src="landing/src/assets/panel.png" width="720" alt="The Release stream is open, with two time-stamped threads below its summary. The orange star is highlighted.">
+</p>
 
 The local view updates when the index catches up with a change. If you enabled an agent, Sigil requests a project summary 20 seconds after the last change.
 
@@ -304,8 +312,9 @@ sigil config unset summary.agent
 
 **Sigil is an experiment.** The note format, settings, CLI and panel can change without notice or a migration path.
 
-- **Typed text can lag after summon.** With Rune `1f3a9630`, keys appeared about `256 ms` after the hotkey. Native timing on `3b47d286` is still unverified. The target is that keys typed `60 ms` or later are never dropped.
-- **Cold offscreen benchmark.** The Rune upgrade raised median first-pixel time from 16.77 to 21.47 ms over 30 interleaved pairs. This measures a new process rendering offscreen. The timing for opening an already running panel remains unverified.
+- **Typed text can lag after summon.** With Rune `1f3a9630`, keys appeared about `256 ms` after the hotkey. First-key timing on `7274888e` is still unverified. The target is that keys typed `60 ms` or later are never dropped.
+- **First frame.** On 17 Dec 2026 the median time from the summon handler to the first drawn frame was 3.27 ms on Rune `3b47d286` and 3.34 ms on `7274888e`. We compared 15 alternating pairs of native builds using `sigil://summon`. The timer starts after macOS delivers the request.
+- **Cold offscreen benchmark.** Moving from Rune `3b47d286` to `7274888e` raised median first-pixel time from 20.87 to 24.74 ms over 30 alternating pairs at 720 × 500 points and 2× scale. The [benchmark](scripts/rune-first-pixels.py) starts a new process for each sample. Most of the extra time was in setup.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
 - **macOS 13+ only.**
 - **No Developer ID signature, Apple notarization or auto-updater.**
