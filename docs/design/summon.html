@@ -276,7 +276,7 @@ body {
 #panel[data-stage="field"] .r-input > *, #panel[data-stage="full"] .r-input > * { transition-delay: calc(140ms * var(--k)); }
 
 /* ---------- the sigil ---------- */
-/* Settled, the star is a button: hovering fills its silhouette in solid orange; a click reads the new notes
+/* Settled, the star is a button: hovering spreads solid orange from the center along its six arms; a click reads the new notes
    into the Summary now (as ⌘R does), ignoring summary.refresh_minutes, and Shift with the click (or ⌘⇧R)
    rebuilds it from every note. The field stays focused. It spins a sixth at a time while Sigil works (the
    summary agent, or a hook the user started), so every rest looks like the star at rest. No summary agent:
@@ -291,11 +291,18 @@ body {
     opacity calc(120ms * var(--k)) linear;
 }
 #badge svg { display: block; width: 28px; height: 28px; overflow: visible; }
-#badge .star { fill: transparent; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
-  transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1), fill 120ms ease-out; }
+#badge .star-fill { fill: var(--orange); stroke: none; clip-path: circle(0% at 50% 50%);
+  transition: clip-path calc(200ms * var(--k) / 1.4) ease-out; }
+#badge .star { fill: none; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
+  transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1); }
 #badge.drawn .star { stroke-dashoffset: 0; }
 #panel[data-stage="full"] #badge.button { pointer-events: auto; cursor: pointer; }
-#panel[data-stage="full"] #badge.button:hover .star { fill: var(--orange); }
+@media (hover: hover) and (pointer: fine) {
+  #panel[data-stage="full"] #badge.button:hover .star-fill {
+    clip-path: circle(57.14% at 50% 50%); /* 16pt radius in the 28pt mark */
+    transition-duration: calc(220ms * var(--k) / 1.4);
+  }
+}
 #badge.busy svg { animation: spin-sixth calc(900ms * var(--k)) infinite; }
 @keyframes spin-sixth {
   0% { rotate: 0deg; animation-timing-function: cubic-bezier(.32,.72,0,1); }
@@ -332,7 +339,12 @@ body {
   .seg, .keys, .stages { display: none; }
   .summary { font-size: 22px; line-height: 31px; }
 }
-@media (prefers-reduced-motion: reduce) { :root { --k: 0.001; } }
+@media (prefers-reduced-motion: reduce) {
+  :root { --k: 0.001; }
+  #badge .star-fill { transition: none; }
+  #badge.busy svg { animation: none; }
+  #badge.busy .star-fill { clip-path: none; }
+}
 </style>
 </head>
 <body>
@@ -371,7 +383,11 @@ body {
   </div>
   <div id="badge" class="button" role="button" aria-label="Refresh summary">
     <svg viewBox="0 0 26 26">
-      <path class="star" pathLength="1" stroke-linejoin="round" d="M10.70 9.02 L10.70 1.40 A2.3 2.3 0 0 1 15.30 1.40 L15.30 9.02 L21.90 5.21 A2.3 2.3 0 0 1 24.20 9.19 L17.60 13.00 L24.20 16.81 A2.3 2.3 0 0 1 21.90 20.79 L15.30 16.98 L15.30 24.60 A2.3 2.3 0 0 1 10.70 24.60 L10.70 16.98 L4.10 20.79 A2.3 2.3 0 0 1 1.80 16.81 L8.40 13.00 L1.80 9.19 A2.3 2.3 0 0 1 4.10 5.21 Z"/>
+      <defs>
+        <path id="sigil-star" pathLength="1" stroke-linejoin="round" d="M10.70 9.02 L10.70 1.40 A2.3 2.3 0 0 1 15.30 1.40 L15.30 9.02 L21.90 5.21 A2.3 2.3 0 0 1 24.20 9.19 L17.60 13.00 L24.20 16.81 A2.3 2.3 0 0 1 21.90 20.79 L15.30 16.98 L15.30 24.60 A2.3 2.3 0 0 1 10.70 24.60 L10.70 16.98 L4.10 20.79 A2.3 2.3 0 0 1 1.80 16.81 L8.40 13.00 L1.80 9.19 A2.3 2.3 0 0 1 4.10 5.21 Z"/>
+      </defs>
+      <use class="star-fill" href="#sigil-star"/>
+      <use class="star" href="#sigil-star"/>
     </svg>
   </div>
   <div id="toast" role="status"></div>
@@ -1001,7 +1017,7 @@ body.addEventListener('click', e => {
   const r = e.target.closest('[data-id]'); if (!r) return;
   if (st.mode === 'choose') { st.pick = r.dataset.id; commitValue(); renderBody(); return input.focus(); }
   if (st.mode) return; st.pick = r.dataset.id; renderBody(); if (st.tab === 'settings') enterRow(); input.focus(); });
-document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell') && !e.target.closest('.controls')) hide(); });
+document.addEventListener('pointerdown', e => { if (st.shown && !e.target.closest('#shell, #badge, .controls')) hide(); });
 $('#b-summon').addEventListener('click', () => (st.shown ? hide() : summon()));
 /* A click on the star reads the new notes into the Summary; Shift-click rebuilds it from every note (the mock only spins
    for either). A press keeps the field focused, and a run already going is not doubled. */

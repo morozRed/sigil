@@ -387,6 +387,7 @@ fn host(home: &std::path::Path) -> Host {
         arrival: Default::default(),
         modifiers: None,
         spin: Default::default(),
+        star_hover: Default::default(),
         checks: Default::default(),
     }
 }

@@ -52,8 +52,7 @@ pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     };
     opening::pose(&panel.opening, now)
         .spun(s.spin.turn(now))
-        .filled(s.spin.static_filled())
-        .apply(plate(row, below), Some(button))
+        .apply(plate(row, below), button, s.star_hover.reveal())
 }
 
 /// The star as the button that runs the Summary now, or with Shift rebuilds it. Hover fills the
@@ -82,7 +81,7 @@ fn star_control(star: El, label: &'static str) -> El {
         .focusable(false)
         .preserve_focus_on_press(true)
         .cursor(rune::Cursor::Pointer)
-        .hover_group_pointer()
+        .on_hover_change(|s: &mut Host, hovered, tx| s.on_star_hover(hovered, tx))
 }
 
 /// A column, so rows below the field extend the plate downward.

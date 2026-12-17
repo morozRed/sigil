@@ -44,7 +44,7 @@ sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 ## Getting started
 
-The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.2) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
+The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.3) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
 
 **To build from source you need macOS 13 or later, [rustup](https://rustup.rs/) and the Xcode Command Line Tools.**
 
@@ -171,7 +171,7 @@ A thought shows your latest words and, when available, the line that started it.
 
 **Project summaries** are available when you [enable a Summary agent](#optional-setup) and it has a briefing. The date and newer-note count describe that briefing. Your local thoughts stay readable while it refreshes. The CLI's `sigil summary` command prints the agent briefing.
 
-The star beside the capture field fills orange on hover. **Click to refresh** with new notes, or **Shift-click to rebuild** from all notes. The star turns immediately and keeps turning while the agent works. If nothing has changed, it turns 60° and skips the agent call. With Reduce Motion on, a solid star and a short message confirm the click.
+Hover over the star beside the capture field to see orange spread from the center to all six tips. **Click to refresh** with new notes, or **Shift-click to rebuild** from all notes. The star turns immediately and keeps turning while the agent works. If nothing has changed, it turns 60° and skips the agent call. With Reduce Motion on, the star fills instantly and a short message confirms the click.
 
 If you haven’t chosen an agent, clicking the star opens **Settings → Summary agent**. Nothing goes to a provider until you confirm your choice.
 

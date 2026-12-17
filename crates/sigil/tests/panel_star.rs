@@ -157,22 +157,29 @@ fn reduce_motion_click_shows_static_feedback_and_clears_when_idle() {
     );
     fs::write(paths.config_file(), &yaml).unwrap();
 
-    // Tap the star under Reduce Motion and inspect shortly after (while static ack + toast show).
-    let tap = json!({"t": 1.0, "type": "tap", "x": 28, "y": 24});
-    let active = run_panel(home.path(), true, std::slice::from_ref(&tap), 1.2);
+    // Leave after release so hover alone cannot satisfy the click feedback assertion.
+    let events = [
+        json!({"t": 1.0, "type": "tap", "x": 28, "y": 24}),
+        json!({"t": 1.12, "type": "move", "x": 90, "y": 24}),
+    ];
+    let active = run_panel(home.path(), true, &events, 1.25);
     assert_eq!(
         text(&active, "toast").as_deref(),
         Some("Refreshing summary")
     );
     assert_eq!(element(&active, "field").unwrap()["focused"], true);
     assert_eq!(
-        element(&active, "star-fill").unwrap()["opacity"],
-        json!(1.0),
+        element(&active, "star-fill-clip").unwrap()["rect"],
+        json!([12.0, 8.0, 32.0, 32.0]),
         "static filled orange mark shows under Reduce Motion"
     );
 
     // After the static acknowledgement and toast expire, the mark returns to outline and toast clears.
-    let settled = run_panel(home.path(), true, &[tap], 2.6);
+    let settled = run_panel(home.path(), true, &events, 2.6);
+    assert_eq!(
+        element(&settled, "star-fill-clip").unwrap()["rect"],
+        json!([28.0, 24.0, 0.0, 0.0])
+    );
     assert!(text(&settled, "toast").is_none());
     assert_eq!(element(&settled, "field").unwrap()["focused"], true);
 }

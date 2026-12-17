@@ -69,6 +69,7 @@ fn build_run(home: &Path, yaml: Option<&str>) -> Run<Host> {
         arrival: Default::default(),
         modifiers: None,
         spin: Default::default(),
+        star_hover: Default::default(),
         checks: Default::default(),
     };
     host.panel.config = super::reload::ConfigState::new(config.clone(), stamp);
@@ -132,72 +133,385 @@ fn star_box_background_fills(run: &Run<Host>) -> usize {
         .count()
 }
 
-fn star_outline_signature(run: &Run<Host>) -> Vec<[i32; 4]> {
+fn star_fill_clip_rect(run: &Run<Host>) -> [f32; 4] {
+    run.rt
+        .presented("star-fill-clip")
+        .expect("star-fill-clip is presented")
+        .0
+}
+
+fn assert_centered_circle_clip(rect: [f32; 4], context: &str) {
+    let [x, y, w, h] = rect;
+    assert!(
+        (w - h).abs() < 0.05,
+        "{context}: circular reveal clip must stay square: {rect:?}"
+    );
+    let cx = x + w / 2.0;
+    let cy = y + h / 2.0;
+    assert!(
+        (cx - 28.0).abs() < 0.05 && (cy - 24.0).abs() < 0.05,
+        "{context}: circular reveal clip must stay centered on the star (28, 24), got ({cx}, {cy}) from {rect:?}"
+    );
+}
+
+fn is_star_orange(fill: [f32; 4]) -> bool {
+    fill[3] > 0.05 && fill[0] > 0.9 * fill[3] && fill[2] < 0.2 * fill[3]
+}
+
+fn star_orange_instances_of_kind(run: &Run<Host>, kind: f32) -> Vec<&rune::render::Instance> {
     let [sx, sy, sw, sh] = star_rect(run);
-    let mut sig: Vec<[i32; 4]> = run
-        .rt
+    run.rt
         .instances
         .iter()
         .filter(|i| {
             let [x, y, w, h] = i.rect;
-            let orange =
-                i.fill[3] > 0.05 && i.fill[0] > 0.9 * i.fill[3] && i.fill[2] < 0.2 * i.fill[3];
-            orange
-                && x >= sx - 2.0
-                && y >= sy - 2.0
-                && x + w <= sx + sw + 2.0
-                && y + h <= sy + sh + 2.0
+            (i.params[1] - kind).abs() < 0.1
+                && is_star_orange(i.fill)
+                && x >= sx - 3.0
+                && y >= sy - 3.0
+                && x + w <= sx + sw + 3.0
+                && y + h <= sy + sh + 3.0
         })
+        .collect()
+}
+
+fn star_outline_signature(run: &Run<Host>) -> Vec<[i32; 4]> {
+    let mut sig: Vec<[i32; 4]> = star_orange_instances_of_kind(run, rune::render::KIND_SEGMENT)
+        .into_iter()
         .map(|i| i.rect.map(|v| (v * 100.0).round() as i32))
         .collect();
     sig.sort_unstable();
     sig
 }
 
+fn star_fill_geometry_signature(run: &Run<Host>) -> Vec<[i32; 8]> {
+    let mut sig: Vec<[i32; 8]> = star_orange_instances_of_kind(run, rune::render::KIND_TRIANGLE)
+        .into_iter()
+        .map(|i| {
+            [
+                (i.rect[0] * 100.0).round() as i32,
+                (i.rect[1] * 100.0).round() as i32,
+                (i.rect[2] * 100.0).round() as i32,
+                (i.rect[3] * 100.0).round() as i32,
+                (i.radii[0] * 100.0).round() as i32,
+                (i.radii[1] * 100.0).round() as i32,
+                (i.radii[2] * 100.0).round() as i32,
+                (i.radii[3] * 100.0).round() as i32,
+            ]
+        })
+        .collect();
+    sig.sort_unstable();
+    sig
+}
+
 #[test]
-fn hover_fills_the_star_silhouette_orange_with_no_hover_box_and_preserves_hit_target() {
+fn hover_reveals_star_fill_from_center_out_with_fixed_silhouette_and_recedes_on_exit() {
     let home = scratch_home();
     let record = home.join("acp.jsonl");
     let yaml = yaml_with_fake(&record, 0);
     let mut run = build_run(&home, Some(&yaml));
-
-    let rect = star_rect(&run);
-    assert_eq!(rect, [14.0, 10.0, 28.0, 28.0], "28x28 hit target preserved");
+    // Let the initial panel extension spring settle so rest measurements are truly at rest.
+    run.play(0.5);
     assert_eq!(
-        run.rt.presented("star-fill").expect("star-fill").1,
-        0.0,
-        "at rest only the outline shows"
+        run.rt.wake_deadline(),
+        None,
+        "settled panel has no idle wakeups before hover"
+    );
+
+    let expected_star = [14.0, 10.0, 28.0, 28.0];
+    assert_eq!(star_rect(&run), expected_star, "28x28 hit target preserved");
+    assert_eq!(
+        run.rt.presented("star-fill").expect("star-fill").0,
+        expected_star
+    );
+    assert_eq!(
+        run.rt.presented("star-outline").expect("star-outline").0,
+        expected_star
     );
     assert!(
         run.rt.presented("star-outline").expect("star-outline").1 > 0.99,
         "outline stays visible at rest"
     );
+    let rest_clip = star_fill_clip_rect(&run);
+    assert_centered_circle_clip(rest_clip, "at rest");
+    assert_eq!(rest_clip[2], 0.0, "circular fill clip is collapsed at rest");
+    assert!(
+        star_fill_geometry_signature(&run).is_empty(),
+        "no orange fill triangles paint at rest"
+    );
+    let rest_outline = star_outline_signature(&run);
+    assert!(!rest_outline.is_empty(), "outline segments draw at rest");
     assert_eq!(
         star_box_background_fills(&run),
         0,
         "no background box at rest"
     );
 
-    // Hover inside the 28x28 hit box near a corner (between arms).
+    // Moving into the 2pt clip bleed just outside the 28x28 hit box must NOT trigger hover.
+    run.act("hover-bleed-outside", |rt| rt.pointer_move(13.0, 24.0));
+    run.play(0.15);
+    assert_eq!(
+        star_fill_clip_rect(&run)[2],
+        0.0,
+        "2pt clip bleed outside the 28pt hit box must not trigger hover"
+    );
+    assert!(star_fill_geometry_signature(&run).is_empty());
+
+    // Hover inside the 28x28 hit box near a corner (between arms): reveal expands center-out.
     run.act("hover-corner", |rt| rt.pointer_move(15.5, 11.5));
-    run.play(0.35);
+    run.play(0.05);
+    let early_clip = star_fill_clip_rect(&run);
+    assert_centered_circle_clip(early_clip, "early hover");
     assert!(
-        run.rt.presented("star-fill").expect("star-fill").1 > 0.95,
-        "hovering anywhere in the 28x28 hit target fills the six-arm mark"
+        early_clip[2] > 2.0 && early_clip[2] < 24.0,
+        "early hover blooms visibly from the center: {early_clip:?}"
+    );
+    assert_eq!(star_rect(&run), expected_star);
+    assert_eq!(
+        run.rt.presented("star-fill").expect("star-fill").0,
+        expected_star
+    );
+    assert_eq!(
+        run.rt.presented("star-outline").expect("star-outline").0,
+        expected_star
+    );
+    assert_eq!(
+        star_outline_signature(&run),
+        rest_outline,
+        "thin orange outline stays absolutely still during early hover"
+    );
+    assert_eq!(star_box_background_fills(&run), 0);
+
+    run.play(0.06);
+    let mid_clip = star_fill_clip_rect(&run);
+    assert_centered_circle_clip(mid_clip, "mid hover");
+    assert!(
+        mid_clip[2] > early_clip[2] && mid_clip[2] < 31.5,
+        "mid hover continues spreading down all six arms: {early_clip:?} -> {mid_clip:?}"
+    );
+    let mid_tris = star_orange_instances_of_kind(&run, rune::render::KIND_TRIANGLE);
+    assert!(
+        !mid_tris.is_empty(),
+        "clipped fill triangles paint mid-hover"
+    );
+    let mid_fill_geom = star_fill_geometry_signature(&run);
+    for tri in &mid_tris {
+        assert_ne!(
+            tri.fade[3], 0,
+            "mid-hover fill triangles carry the circular rounded-clip SDF mask"
+        );
+        let clip_w = tri.clip[2] - tri.clip[0];
+        let clip_h = tri.clip[3] - tri.clip[1];
+        assert!(
+            (clip_w - mid_clip[2]).abs() < 0.25 && (clip_h - mid_clip[3]).abs() < 0.25,
+            "triangle clip {clip_w}x{clip_h} tracks centered reveal circle {mid_clip:?}"
+        );
+        let radii = rune::render::unpack_clip_radii(tri.fade[3]);
+        assert!(
+            radii.iter().all(|&r| (r - clip_w * 0.5).abs() < 0.6),
+            "rounded clip radii {radii:?} form a circle of radius {}",
+            clip_w * 0.5
+        );
+    }
+
+    // Settle past STAR_FILL_ENTER_SECS (220ms): full 32pt circle reveals all six arm tips and stops polling.
+    run.play(0.20);
+    let full_clip = star_fill_clip_rect(&run);
+    assert_centered_circle_clip(full_clip, "full hover");
+    assert!(
+        (full_clip[2] - sigil::ui::badge::FILL_CLIP_SIZE).abs() < 0.05,
+        "settled hover reaches full 32pt circular clip: {full_clip:?}"
+    );
+    let full_fill_geom = star_fill_geometry_signature(&run);
+    assert_eq!(
+        mid_fill_geom, full_fill_geom,
+        "mid-hover reveal clips the exact fixed final silhouette rather than scaling a smaller shape"
+    );
+    assert_eq!(
+        star_outline_signature(&run),
+        rest_outline,
+        "outline stays still at full hover"
     );
     assert_eq!(
         star_box_background_fills(&run),
         0,
         "hover must NOT paint a rounded-rect box behind the star"
     );
-
-    // Leave the star: outline preserved at rest.
-    run.act("leave", |rt| rt.pointer_move(200.0, 24.0));
-    run.play(0.35);
-    assert!(
-        run.rt.presented("star-fill").expect("star-fill").1 < 0.05,
-        "leaving restores the outline-only star"
+    assert_eq!(
+        run.rt.wake_deadline(),
+        None,
+        "no idle wakeups after hover fill settles"
     );
+
+    // Leave the star: fill recedes smoothly from tips back to center and returns to outline-only.
+    run.act("leave", |rt| rt.pointer_move(200.0, 24.0));
+    run.play(0.06);
+    let receding_clip = star_fill_clip_rect(&run);
+    assert_centered_circle_clip(receding_clip, "receding hover");
+    assert!(
+        receding_clip[2] > 2.0 && receding_clip[2] < full_clip[2] - 2.0,
+        "leaving recedes visibly rather than disappearing instantly: {receding_clip:?}"
+    );
+    assert_eq!(
+        run.rt.presented("star-fill").expect("star-fill").0,
+        expected_star
+    );
+    assert_eq!(star_outline_signature(&run), rest_outline);
+
+    run.play(0.25);
+    let exited_clip = star_fill_clip_rect(&run);
+    assert_centered_circle_clip(exited_clip, "exited hover");
+    assert!(
+        exited_clip[2] < 0.05,
+        "leaving restores the collapsed clip: {exited_clip:?}"
+    );
+    assert!(
+        star_fill_geometry_signature(&run).is_empty(),
+        "leaving restores the outline-only star with zero fill triangles"
+    );
+    assert_eq!(star_outline_signature(&run), rest_outline);
+    assert_eq!(
+        run.rt.wake_deadline(),
+        None,
+        "no idle wakeups after hover exit settles"
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn hover_reversal_mid_flight_is_smooth_and_stops_idle_polling() {
+    let home = scratch_home();
+    let record = home.join("acp.jsonl");
+    let yaml = yaml_with_fake(&record, 0);
+    let mut run = build_run(&home, Some(&yaml));
+
+    let (cx, cy) = star_center(&run);
+    run.act("enter", |rt| rt.pointer_move(cx, cy));
+    run.play(0.09);
+    let entering_w = star_fill_clip_rect(&run)[2];
+    assert!(
+        entering_w > 6.0 && entering_w < 28.0,
+        "mid-enter width: {entering_w}"
+    );
+
+    // Reverse out mid-flight: shrinks smoothly from the in-flight radius.
+    run.act("leave-mid", |rt| rt.pointer_move(200.0, 24.0));
+    run.play(0.04);
+    let reversing_out_w = star_fill_clip_rect(&run)[2];
+    assert!(
+        reversing_out_w > 0.5 && reversing_out_w < entering_w - 1.0,
+        "mid-flight exit recedes smoothly from {entering_w} to {reversing_out_w}"
+    );
+
+    // Reverse back in mid-recede: resumes expanding from the in-flight radius.
+    run.act("reenter-mid", |rt| rt.pointer_move(cx, cy));
+    run.play(0.05);
+    let reversing_in_w = star_fill_clip_rect(&run)[2];
+    assert!(
+        reversing_in_w > reversing_out_w + 1.0 && reversing_in_w < sigil::ui::badge::FILL_CLIP_SIZE,
+        "mid-flight re-enter expands smoothly from {reversing_out_w} to {reversing_in_w}"
+    );
+
+    run.play(0.25);
+    assert!(
+        (star_fill_clip_rect(&run)[2] - sigil::ui::badge::FILL_CLIP_SIZE).abs() < 0.05,
+        "re-enter settles at full clip"
+    );
+    assert_eq!(run.rt.wake_deadline(), None);
+
+    run.act("leave-final", |rt| rt.pointer_move(200.0, 24.0));
+    run.play(0.25);
+    assert!(star_fill_clip_rect(&run)[2] < 0.05);
+    assert_eq!(run.rt.wake_deadline(), None);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn hover_under_reduce_motion_fills_and_clears_instantly() {
+    let home = scratch_home();
+    let record = home.join("acp.jsonl");
+    let yaml = yaml_with_fake(&record, 0);
+    let mut run = build_run(&home, Some(&yaml));
+
+    // Path 1: Rune system reduced motion snaps live_w_frac/live_h_frac immediately.
+    run.rt.set_system_reduced_motion(true);
+    let (cx, cy) = star_center(&run);
+    run.act("enter-reduced", |rt| rt.pointer_move(cx, cy));
+    assert!(
+        (star_fill_clip_rect(&run)[2] - sigil::ui::badge::FILL_CLIP_SIZE).abs() < 0.05,
+        "system Reduce Motion fills the star immediately with no sweep"
+    );
+    assert_eq!(run.rt.wake_deadline(), None);
+
+    run.act("leave-reduced", |rt| rt.pointer_move(200.0, 24.0));
+    assert!(
+        star_fill_clip_rect(&run)[2] < 0.05,
+        "system Reduce Motion clears the star immediately on leave"
+    );
+    assert_eq!(run.rt.wake_deadline(), None);
+
+    // Path 2: Sigil's SIGIL_REDUCE_MOTION / macOS reduce_motion path snaps via Live::snap.
+    run.rt.set_system_reduced_motion(false);
+    run.act("enter-sigil-reduced", |rt| {
+        rt.update(|s, tx| s.on_star_hover_with_motion(true, false, tx));
+    });
+    assert!(
+        (star_fill_clip_rect(&run)[2] - sigil::ui::badge::FILL_CLIP_SIZE).abs() < 0.05,
+        "Sigil Reduce Motion snaps fill open immediately"
+    );
+    assert_eq!(run.rt.wake_deadline(), None);
+
+    run.act("leave-sigil-reduced", |rt| {
+        rt.update(|s, tx| s.on_star_hover_with_motion(false, false, tx));
+    });
+    assert!(
+        star_fill_clip_rect(&run)[2] < 0.05,
+        "Sigil Reduce Motion snaps fill closed immediately"
+    );
+    assert_eq!(run.rt.wake_deadline(), None);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn hover_fill_rotates_with_star_and_recedes_smoothly_while_spinning() {
+    let home = scratch_home();
+    let record = home.join("acp.jsonl");
+    let yaml = yaml_with_fake(&record, 0);
+    let mut run = build_run(&home, Some(&yaml));
+
+    let (cx, cy) = star_center(&run);
+    run.act("hover", |rt| rt.pointer_move(cx, cy));
+    run.play(0.30);
+    let rest_fill_geom = star_fill_geometry_signature(&run);
+    assert!(!rest_fill_geom.is_empty());
+
+    // Click while hovered: star rotates while keeping the full orange fill.
+    pointer_click(&mut run, cx, cy);
+    run.play(0.20);
+    assert!(run.rt.state.spin.turn(run.rt.state.frame_now) > 0.0);
+    assert!(
+        (star_fill_clip_rect(&run)[2] - sigil::ui::badge::FILL_CLIP_SIZE).abs() < 0.05,
+        "hover fill stays full while pointer stays on spinning star"
+    );
+    assert_ne!(
+        star_fill_geometry_signature(&run),
+        rest_fill_geom,
+        "filled silhouette rotates in lockstep with the outline"
+    );
+    assert!(run.rt.state.panel.edit.focused);
+
+    // Move pointer off while spinning: fill recedes smoothly without stopping rotation.
+    run.act("leave-while-spinning", |rt| rt.pointer_move(200.0, 24.0));
+    run.play(0.06);
+    let mid_recede = star_fill_clip_rect(&run)[2];
+    assert!(
+        mid_recede > 1.0 && mid_recede < sigil::ui::badge::FILL_CLIP_SIZE - 1.0,
+        "fill recedes smoothly while star keeps turning: {mid_recede}"
+    );
+    run.play(0.55);
+    assert!(star_fill_clip_rect(&run)[2] < 0.05);
+    assert_eq!(run.rt.state.spin.turn(run.rt.state.frame_now), 0.0);
+    assert_eq!(run.rt.wake_deadline(), None);
     let _ = fs::remove_dir_all(&home);
 }
 

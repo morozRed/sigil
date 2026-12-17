@@ -8,6 +8,12 @@ use rune::{El, LineCap, Path, Shape, canvas};
 use super::tokens::ORANGE;
 
 pub const SIZE: f32 = 28.0;
+/// Diameter of the circular hover-reveal clip centered on the star. The six rounded arm tips
+/// reach `(13.0 - 1.40 + 2.30) * 28 / 26 ≈ 14.97 pt` from the centre, so a `32 pt` (`16 pt`
+/// radius) circle clears the tips with anti-aliasing margin without clipping them.
+pub const FILL_CLIP_SIZE: f32 = 32.0;
+pub const FILL_CLIP_RADIUS: f32 = FILL_CLIP_SIZE / 2.0;
+pub const FILL_CLIP_BLEED: f32 = (FILL_CLIP_SIZE - SIZE) / 2.0;
 const STROKE: f32 = 1.3;
 /// The design's SVG viewBox is 26 units wide and draws at 28 pt.
 const SCALE: f32 = SIZE / 26.0;

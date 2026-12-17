@@ -75,6 +75,8 @@ struct Host {
     modifiers: Option<sigil_mac::ModifierMonitor>,
     /// The star's turn while Sigil works in the background.
     spin: spin::Spin,
+    /// Center-out circular hover reveal for the star's orange fill.
+    star_hover: opening::StarHover,
     /// The built-in agents being checked.
     checks: settings_host::AgentChecks,
 }
@@ -94,6 +96,7 @@ impl Host {
         for effect in effects {
             match effect {
                 Effect::Capture => {
+                    self.star_hover.reset();
                     let (now, context) = (self.now(tx), context::capture());
                     let roll = std::hash::BuildHasher::hash_one(
                         &std::hash::RandomState::new(),
@@ -121,6 +124,7 @@ impl Host {
                     self.watch_modifiers();
                 }
                 Effect::Hide => {
+                    self.star_hover.reset();
                     // A scripted window can also report visibility and play the close.
                     if opening::animates() && self.me.is_visible() {
                         self.panel.opening.start_close(self.now(tx));
@@ -217,6 +221,7 @@ impl Host {
 
     /// Hides the window, which hands focus back to the app the panel came over.
     fn hide_now(&mut self) {
+        self.star_hover.reset();
         self.panel.opening.end_close();
         self.me.hide();
         self.modifiers = None;
@@ -344,6 +349,15 @@ impl Host {
         accepted
     }
 
+    pub(super) fn on_star_hover(&mut self, hovered: bool, tx: &mut Tx) {
+        self.on_star_hover_with_motion(hovered, opening::animates(), tx);
+    }
+
+    fn on_star_hover_with_motion(&mut self, hovered: bool, animates: bool, tx: &mut Tx) {
+        self.star_hover.on_hover(hovered, animates);
+        tx.live_only();
+    }
+
     pub(super) fn press_star(&mut self, rebuild: bool, tx: &mut Tx) {
         self.press_star_with_motion(rebuild, opening::animates(), tx);
     }
@@ -354,6 +368,7 @@ impl Host {
             if let Some(after) = self.spin.nudge(self.now(tx), animates) {
                 tx.wake_after(after);
             }
+            self.star_hover.sync_static(self.spin.static_filled());
             if !animates && accepted {
                 let words = if rebuild {
                     "Rebuilding summary"
@@ -460,6 +475,7 @@ impl Setup {
             arrival,
             modifiers: None,
             spin: spin::Spin::default(),
+            star_hover: opening::StarHover::default(),
             checks: Default::default(),
         };
         host.panel.tabs.failed_follow_ups = follow_ups;
@@ -524,9 +540,11 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
 /// frames only until it rests again. Under Reduce Motion, holds a static filled state instead.
 fn spin_tick(s: &mut Host, now: Instant, tx: &mut Tx) -> bool {
     if !s.panel.shown {
+        s.star_hover.reset();
         return s.spin.stop();
     }
     let step = s.spin.update(s.panel.tabs.busy(), opening::animates(), now);
+    s.star_hover.sync_static(s.spin.static_filled());
     if let Some(after) = step.wake {
         tx.wake_after(after);
     }

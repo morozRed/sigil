@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use rune::{Anim, CubicBezier, Easing, El, Spring, Transition, Tx, col, el};
+use rune::{Anim, CubicBezier, Curve, Easing, El, Live, Spring, Transition, Tx, col, el};
 
 use sigil::ui::badge;
 use sigil::ui::tokens::{CORNER, EASE, FIELD_ROW, K, PLATE, PLATE_EDGE, ROLL, WIDTH};
@@ -45,6 +45,71 @@ const CLOSE_END: f32 = FOLD + UNROLL;
 
 /// Stage 4's downward extension of the plate and window.
 const EXTEND: Spring = Spring::new(0.25, 0.0);
+
+/// Duration of the star hover fill's center-out reveal and recede, with proportional reversal.
+const STAR_FILL_ENTER_SECS: f32 = 0.22;
+const STAR_FILL_EXIT_SECS: f32 = 0.20;
+
+/// Drives the star's center-out circular fill clip via a live size fraction (`0.0` at rest to
+/// `1.0` full reveal) so hover enter/exit runs on Rune's scene tracks with zero view commits and
+/// zero idle polling.
+#[derive(Clone, Debug)]
+pub struct StarHover {
+    hovered: bool,
+    static_filled: bool,
+    reveal: Live<f32>,
+}
+
+impl Default for StarHover {
+    fn default() -> Self {
+        Self {
+            hovered: false,
+            static_filled: false,
+            reveal: Live::new(0.0),
+        }
+    }
+}
+
+impl StarHover {
+    fn target(&self) -> f32 {
+        if self.hovered || self.static_filled {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    pub fn reveal(&self) -> &Live<f32> {
+        &self.reveal
+    }
+
+    pub fn on_hover(&mut self, hovered: bool, animates: bool) {
+        if self.hovered == hovered {
+            return;
+        }
+        self.hovered = hovered;
+        let target = self.target();
+        if animates && !self.static_filled {
+            self.reveal.set(target);
+        } else {
+            self.reveal.snap(target);
+        }
+    }
+
+    pub fn sync_static(&mut self, static_filled: bool) {
+        if self.static_filled == static_filled {
+            return;
+        }
+        self.static_filled = static_filled;
+        self.reveal.snap(self.target());
+    }
+
+    pub fn reset(&mut self) {
+        self.hovered = false;
+        self.static_filled = false;
+        self.reveal.snap(0.0);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -293,8 +358,6 @@ struct Star {
     left: f32,
     /// Turns done, 0 to 1. The star turns minus 360 degrees once.
     turn: f32,
-    /// Solid orange silhouette fill held statically (for Reduce Motion busy/click feedback).
-    filled: bool,
 }
 
 impl Pose {
@@ -315,7 +378,6 @@ impl Pose {
             drawn: 1.0,
             left: STAR_LEFT,
             turn: 1.0,
-            filled: false,
         },
     };
 
@@ -361,7 +423,6 @@ impl Pose {
                 drawn: curve(DRAW, 0.0, ms(260.0)),
                 left: lerp(star_from, STAR_LEFT, roll),
                 turn: roll,
-                filled: false,
             },
         }
     }
@@ -371,14 +432,6 @@ impl Pose {
     pub fn spun(mut self, turn: f32) -> Pose {
         if self.extended && turn != 0.0 {
             self.star.turn += turn;
-        }
-        self
-    }
-
-    /// Holds the settled star's silhouette filled orange statically (for Reduce Motion feedback).
-    pub fn filled(mut self, filled: bool) -> Pose {
-        if self.extended && filled {
-            self.star.filled = true;
         }
         self
     }
@@ -401,9 +454,8 @@ impl Pose {
     /// The tree is the same shape in every pose, so the field keeps its focus through the snap
     /// and no element mounts or leaves when the plate lands.
     ///
-    /// `button` makes the settled star a control. Until the panel settles, and without one, the
-    /// star lets presses through to whatever is under it.
-    pub fn apply(self, plate: El, button: Option<fn(El) -> El>) -> El {
+    /// Until the panel settles the star lets presses through to whatever is under it.
+    pub fn apply(self, plate: El, button: fn(El) -> El, reveal: &Live<f32>) -> El {
         let owned = |e: El| e.transition(Transition::none()).motion(Spring::NONE);
         let s = self.shell;
         let left = (WIDTH - s.width) / 2.0;
@@ -454,23 +506,35 @@ impl Pose {
             .opacity_motion(Anim::INSTANT)
             .scale(self.star.scale)
             .scale_motion(Anim::INSTANT);
-        let star = match button {
-            Some(button) if self.extended => button(star),
-            _ => star.inert(),
+        let star = if self.extended {
+            button(star)
+        } else {
+            star.inert()
         };
         let fill = owned(
             badge::star_fill(self.star.turn)
                 .key("star-fill")
-                .absolute(0.0, 0.0),
+                .absolute(badge::FILL_CLIP_BLEED, badge::FILL_CLIP_BLEED),
         )
+        .inert()
         .opacity_motion(Anim::INSTANT);
-        let fill = if self.star.filled {
-            fill.opacity(1.0)
-        } else {
-            fill.group_opacity(0.0, 1.0)
-        };
-        let outline = owned(badge::star(self.star.drawn, self.star.turn).key("star-outline"));
-        let star = owned(star).child(fill).child(outline);
+        // Only the circular clip changes size. The fill and outline always share one pose.
+        let enter = Curve::tween_proportional(STAR_FILL_ENTER_SECS, Easing::EASE_OUT);
+        let exit = Curve::tween_proportional(STAR_FILL_EXIT_SECS, Easing::EASE_OUT);
+        let fill_clip = owned(
+            el().key("star-fill-clip")
+                .inert()
+                .pixel_snap(false)
+                .absolute(-badge::FILL_CLIP_BLEED, -badge::FILL_CLIP_BLEED)
+                .size(badge::FILL_CLIP_SIZE, badge::FILL_CLIP_SIZE)
+                .clip_rounded(badge::FILL_CLIP_RADIUS)
+                .live_w_frac(reveal.smooth_with(enter).rest_with(exit))
+                .live_h_frac(reveal.smooth_with(enter).rest_with(exit)),
+        )
+        .child(fill);
+        let outline =
+            owned(badge::star(self.star.drawn, self.star.turn).key("star-outline")).inert();
+        let star = owned(star).child(fill_clip).child(outline);
 
         // The window is as tall as the root's in-flow children, and the shell is out of flow
         // until it lands, so a strut keeps the window at the settled field row meanwhile.
