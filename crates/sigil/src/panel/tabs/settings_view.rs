@@ -9,13 +9,16 @@ use super::settings::{Row, RowKind, Tone};
 use crate::panel::Host;
 use crate::panel::below::section_label;
 
-/// 7 pt above and below a 22 pt line.
+/// 8 pt above and below a 20 pt line.
 const ROW_HEIGHT: f32 = 36.0;
+const ROW_PAD: f32 = 8.0;
 /// A section label's row: the label sits low, so it reads as belonging to the rows after it.
 const LABEL_HEIGHT: f32 = 34.0;
 /// A longer list scrolls inside this many rows, so the panel stops growing.
 const VISIBLE_ROWS: usize = 8;
 const COLUMN_GAP: f32 = 12.0;
+/// Cap on a setting label when a value sits beside it, so neither column crushes the other.
+const LEFT_MAX: f32 = 260.0;
 /// The pick's highlight reaches this far past the text, so the text keeps its 20 pt inset.
 const PICK_PAD: f32 = 8.0;
 const ABOUT_TYPE: TextStyle = TextStyle::new(12.5, 400.0).features(FONT_FEATURES);
@@ -32,6 +35,8 @@ pub fn body(_state: &TabsState, rows: &[Row], picked: Option<&str>) -> El {
             .h(ROW_HEIGHT * VISIBLE_ROWS as f32)
             .ml(-PICK_PAD)
             .mr(-PICK_PAD)
+            .scroll_edge_fade(14.0)
+            .scroll_margin(14.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
@@ -80,10 +85,11 @@ fn line(item: &Row, picked: bool) -> El {
     let mut line = row()
         .key(item.id.clone())
         .w_full()
-        .h(ROW_HEIGHT)
+        .min_h(ROW_HEIGHT)
         .px(PICK_PAD)
+        .py(ROW_PAD)
         .gap(COLUMN_GAP)
-        .center_y()
+        .items_start()
         .radius(7.0)
         .fill(fill)
         .focusable(false);
@@ -94,22 +100,37 @@ fn line(item: &Row, picked: bool) -> El {
             .role("button")
             .on_press(press(item.id.clone()));
     }
-    line = line.child(
-        text(item.left.clone())
-            .key("left")
-            .font(ROW_TYPE)
-            .color(left_ink.into())
-            .truncate()
-            .grow(1.0),
-    );
+    let notice = matches!(item.kind, RowKind::ConfigError | RowKind::RestartNeeded);
+    let left = text(item.left.clone())
+        .key("left")
+        .font(ROW_TYPE)
+        .color(left_ink.into());
+    let left = if item.right.is_empty() {
+        if picked || notice {
+            left.wrap_anywhere().grow(1.0).shrink().min_w(0.0)
+        } else {
+            left.truncate().grow(1.0)
+        }
+    } else if picked {
+        left.wrap_anywhere().max_w(LEFT_MAX).shrink_by(0.0)
+    } else {
+        left.truncate().max_w(LEFT_MAX).shrink_by(0.0)
+    };
+    line = line.child(left);
     if !item.right.is_empty() {
-        line = line.child(
-            text(item.right.clone())
-                .key("right")
-                .font(ROW_TYPE)
-                .color(right_ink(item, picked))
-                .truncate(),
-        );
+        let right = text(item.right.clone())
+            .key("right")
+            .font(ROW_TYPE)
+            .color(right_ink(item, picked))
+            .align(rune::Align::End);
+        let right = if picked {
+            right.wrap_anywhere().grow(1.0).shrink().min_w(0.0)
+        } else if matches!(item.kind, RowKind::Setting(sigil_core::Setting::NotesDir)) {
+            right.truncate_middle().grow(1.0)
+        } else {
+            right.truncate().grow(1.0)
+        };
+        line = line.child(right);
     }
     // A chevron says the row opens an editor or a choice. A row that only flips or acts has
     // its value alone.

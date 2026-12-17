@@ -271,10 +271,10 @@ fn fill(picked: bool) -> Color {
 /// An expanded hook's field, indented under its title, or an action row. Both draw in the dim
 /// inks, and their right end holds the value.
 fn small_line(id: &str, left: &str, right: &str, picked: bool, indented: bool) -> El {
-    let height = if indented {
-        FIELD_HEIGHT
+    let (height, pad) = if indented {
+        (FIELD_HEIGHT, 6.0)
     } else {
-        ACTION_HEIGHT
+        (ACTION_HEIGHT, 8.0)
     };
     let inset = if indented {
         PICK_PAD + LIST.lead_width + LIST.gap
@@ -282,32 +282,39 @@ fn small_line(id: &str, left: &str, right: &str, picked: bool, indented: bool) -
         PICK_PAD
     };
     let ink = if indented { INK_3 } else { INK_2 };
+    let left_el = text(left.to_owned())
+        .key("left")
+        .font(LIST.text)
+        .color(ink.into());
+    let left_el = if right.is_empty() {
+        left_el.truncate().grow(1.0)
+    } else {
+        left_el.truncate().max_w(160.0).shrink_by(0.0)
+    };
     let mut line = row()
         .key(id.to_owned())
         .w_full()
-        .h(height)
+        .min_h(height)
         .pl(inset)
         .pr(PICK_PAD)
+        .py(pad)
         .gap(LIST.gap)
-        .center_y()
+        .items_start()
         .radius(7.0)
         .fill(fill(picked))
-        .child(
-            text(left.to_owned())
-                .key("left")
-                .font(LIST.text)
-                .color(ink.into())
-                .truncate()
-                .grow(1.0),
-        );
+        .child(left_el);
     if !right.is_empty() {
-        line = line.child(
-            text(right.to_owned())
-                .key("right")
-                .font(LIST.text)
-                .color(INK_3.into())
-                .truncate(),
-        );
+        let right_el = text(right.to_owned())
+            .key("right")
+            .font(LIST.text)
+            .color(INK_3.into())
+            .align(rune::Align::End);
+        let right_el = if picked {
+            right_el.wrap_anywhere().grow(1.0).shrink().min_w(0.0)
+        } else {
+            right_el.truncate().grow(1.0)
+        };
+        line = line.child(right_el);
     }
     line
 }

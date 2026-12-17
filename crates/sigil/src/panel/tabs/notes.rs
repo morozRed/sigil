@@ -504,7 +504,7 @@ pub fn note_row(s: &Host, line: &Row, picked: bool) -> El {
             .key("title")
             .font(LIST.text)
             .color(INK.into())
-            .wrap()
+            .wrap_anywhere()
             .max_lines(11)
     } else {
         text(line.first_line().to_owned())
@@ -555,7 +555,9 @@ pub fn note_row(s: &Host, line: &Row, picked: bool) -> El {
             text(line.time.clone())
                 .font(LIST.lead)
                 .color(INK_3.into())
-                .w(LIST.lead_width),
+                .w(LIST.lead_width)
+                .truncate()
+                .shrink_by(0.0),
         )
         .child(col().grow(1.0).shrink().min_w(0.0).child(words))
         .child(right_slot)

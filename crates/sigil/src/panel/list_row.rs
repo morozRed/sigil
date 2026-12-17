@@ -103,6 +103,7 @@ impl Line {
             match self.picked {
                 true => self.whole(look),
                 false => row()
+                    .w_full()
                     .min_w(0.0)
                     .child(
                         text(self.title)
@@ -121,7 +122,7 @@ impl Line {
                 .key("detail")
                 .font(DETAIL_TYPE)
                 .color(ink.into())
-                .wrap()
+                .wrap_anywhere()
                 .max_lines(OPEN_LINES)
                 .mt(DETAIL_GAP)
         });
@@ -138,6 +139,8 @@ impl Line {
                     .font(look.lead)
                     .color(ink.into())
                     .w(look.lead_width)
+                    .truncate()
+                    .shrink_by(0.0)
             }))
             .child(
                 col()
@@ -165,7 +168,7 @@ impl Line {
             .key(self.key.clone())
             .font(look.text)
             .color(self.ink.into())
-            .wrap()
+            .wrap_anywhere()
             .max_lines(OPEN_LINES)
     }
 }

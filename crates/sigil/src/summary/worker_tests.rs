@@ -46,8 +46,8 @@ fn a_press_without_a_summary_agent_does_nothing() {
     let home = home();
     let mut summary = TodaySummary::default();
     summary.attach(home.paths.clone(), Config::default());
-    summary.advance_now();
-    summary.rebuild_now();
+    assert!(!summary.advance_now());
+    assert!(!summary.rebuild_now());
     assert!(!summary.busy() && !summary.enabled());
 }
 
@@ -175,11 +175,46 @@ fn waiting_requests_run_once_as_the_greatest_of_them() {
         (Throttled, Throttled, Throttled),
     ] {
         let mut pending = Pending::default();
-        pending.push(None, first);
-        pending.push(None, second);
-        assert_eq!(pending.request.take().map(|r| r.mode), Some(runs));
+        pending.push(None, first, if first == Throttled { 0 } else { 1 });
+        pending.push(None, second, if second == Throttled { 0 } else { 2 });
+        let req = pending.request.take().unwrap();
+        assert_eq!(req.mode, runs);
+        let expected_seq = if second != Throttled {
+            2
+        } else if first != Throttled {
+            1
+        } else {
+            0
+        };
+        assert_eq!(req.manual_seq, expected_seq);
         assert!(pending.request.is_none());
     }
+}
+
+#[test]
+fn manual_advance_clears_busy_and_wakes_when_done_even_with_no_new_notes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let home = home();
+    let mut summary = TodaySummary::default();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let seen = wakes.clone();
+    summary.set_waker(Arc::new(move || {
+        seen.fetch_add(1, Ordering::Relaxed);
+    }));
+    summary.attach(home.paths.clone(), config());
+    summary.request();
+    landed(&mut summary);
+    let before_wakes = wakes.load(Ordering::Relaxed);
+
+    summary.advance_now();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while summary.busy() || wakes.load(Ordering::Relaxed) == before_wakes {
+        assert!(Instant::now() < deadline, "manual advance never settled");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!summary.busy());
+    assert!(wakes.load(Ordering::Relaxed) > before_wakes);
 }
 
 #[test]
@@ -205,5 +240,47 @@ fn advance_now_asks_inside_the_throttle_and_context_blank_follows_context_md() {
         assert!(Instant::now() < deadline, "the worker never looked again");
         summary.take();
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn rebuild_now_declines_while_busy_and_accepts_when_idle() {
+    let home = home();
+    capture(
+        &home.paths,
+        1,
+        "2026-11-12T10:00:00Z",
+        "Check rebuild acceptance while busy.",
+    );
+    let reply = r#"{"threads": [{"id": "+1", "title": "Rebuild check", "status": "open", "cite": ["n1"]}]}"#;
+    let yaml = format!(
+        "agents:\n  - id: fake\n    command: {:?}\n    args: [\"--delay-ms\", \"300\", \"--reply\", {}]\nsummary:\n  agent: fake\n",
+        sigil_acp::fake_agent_path().display().to_string(),
+        serde_json::to_string(reply).unwrap()
+    );
+    let config = Config::parse(&yaml).unwrap();
+    let mut summary = TodaySummary::default();
+    summary.attach(home.paths.clone(), config);
+
+    assert!(summary.rebuild_now(), "idle worker accepts rebuild");
+    assert!(summary.busy());
+    assert!(
+        !summary.rebuild_now(),
+        "busy worker declines a second rebuild"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while summary.busy() {
+        assert!(Instant::now() < deadline, "first rebuild never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        summary.rebuild_now(),
+        "worker accepts rebuild again once idle"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while summary.busy() {
+        assert!(Instant::now() < deadline, "second rebuild never finished");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

@@ -173,9 +173,10 @@ impl Panel {
     }
 
     /// What the field edits, shown as a chip in front of it while a mode holds the field.
+    /// Confirmations omit the chip so the provider warning keeps the full row width.
     pub fn editing_label(&self) -> Option<String> {
         let label = match &self.mode {
-            Mode::Capture | Mode::HookConfirm { .. } => return None,
+            Mode::Capture | Mode::Confirming { .. } | Mode::HookConfirm { .. } => return None,
             Mode::Editing { target, .. } => match target {
                 Target::Setting(setting) => setting.title().to_owned(),
                 Target::AddAgent => "Custom agent".to_owned(),
@@ -184,9 +185,9 @@ impl Panel {
                 Target::FollowUp { .. } => "Continue".to_owned(),
                 Target::Note { .. } => "Note".to_owned(),
             },
-            Mode::Confirming { setting, .. }
-            | Mode::Choosing { setting, .. }
-            | Mode::Recording { setting, .. } => setting.title().to_owned(),
+            Mode::Choosing { setting, .. } | Mode::Recording { setting, .. } => {
+                setting.title().to_owned()
+            }
             Mode::Searching => "Search".to_owned(),
         };
         Some(label)

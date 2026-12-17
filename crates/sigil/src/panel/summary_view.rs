@@ -1,16 +1,21 @@
 //! The Notes Summary: a calm 3-column briefing across the full 680 pt content width.
 //!
 //! Top bar: deterministic headline on the left, `as of HH:MM` on the right.
-//! Main table: stream name (172 pt) | short gist (flex) | ball & due (right-aligned).
+//! Main table: stream name (132 pt) | short gist (flex) | ball & due (right-aligned).
 //! Below: Landed wraps as needed, then Earlier thoughts lists resting threads one per row,
 //! followed by the collapsed Parked band. All three scroll with the streams.
 //!
-//! Clicking a stream (`▸`) expands its threads inline under the gist column. Clicking a thread
-//! picks it and reveals its detail (next step + note span). Earlier thoughts shows the picked
-//! thread's actions below its title. Hovering a thread cross-fades the right-hand meta into
-//! `edit · done · drop · notes` without shifting layout.
+//! Clicking a stream (`▸`) expands its threads under a thin orange rail (`10 pt` from left, flush
+//! below the open header) with a `14 pt` inset, `40 pt` local `HH:MM` capture time, `12 pt` gap,
+//! and full-wrapping titles. Clicking a thread picks it and reveals its detail (next step + note
+//! span); the open stream header keeps its rounded fill while a child is picked. Earlier thoughts
+//! shows the picked thread's actions below its title. Hovering a thread cross-fades the right-hand
+//! meta into `edit · done · drop · notes` without shifting layout.
 
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{
+    Anim, Color, El, ScrollSpec, Span, Spring, TextStyle, Transition, Tx, col, el, rich, row,
+    spacer, text,
+};
 use sigil::ui::tokens::{FONT_FEATURES, INK, INK_2, INK_3, ORANGE, Rgb, SEG, SEG_ON};
 
 use super::Host;
@@ -23,23 +28,52 @@ use ribbons::{landed_ribbon, parked_band, resting_ribbon};
 
 mod ribbons;
 
-const NAME_WIDTH: f32 = 172.0;
+const NAME_WIDTH: f32 = 132.0;
 const COL_GAP: f32 = 12.0;
-const META_WIDTH: f32 = 156.0;
-/// Between a stream's name, its chevron and its collapsed thread count.
+/// Wide enough to hold `edit · done · drop · notes` without clipping.
+const META_WIDTH: f32 = 176.0;
+/// Between a stream's name, its chevron and its thread count.
 const NAME_GAP: f32 = 6.0;
+/// Expanded stream rail offset from the header's left edge, and its line width.
+const RAIL_LEFT: f32 = 10.0;
+const RAIL_WIDTH: f32 = 1.0;
+/// Inset from the orange rail to the nested thread's timestamp column.
+const CHILD_INSET: f32 = 14.0;
+const TIME_WIDTH: f32 = 40.0;
+const STREAM_LINE: f32 = 22.0;
+const THREAD_LINE: f32 = 20.0;
+const CHILD_ROW_PAD_Y: f32 = 2.0;
 const RIBBON_LABEL: f32 = 68.0;
 const EDGE_FADE: f32 = 24.0;
 const RADIUS: f32 = 7.0;
 const ACTION_PAD: f32 = 4.0;
+const TABULAR_FEATURES: &str = "'cv11' 1, 'ss01' 1, 'tnum' 1";
+/// Softer title and timestamp inks for nested threads under an expanded stream.
+const CHILD_INK: Rgb = Rgb(0xb8b8b8);
+const CHILD_TIME_INK: Rgb = Rgb(0x767676);
 
 const HEAD_TYPE: TextStyle = TextStyle::new(13.5, 400.0).lh(20.0).features(FONT_FEATURES);
 const AS_OF_TYPE: TextStyle = TextStyle::new(12.5, 400.0)
     .lh(20.0)
-    .features("'cv11' 1, 'ss01' 1, 'tnum' 1");
-const NAME_TYPE: TextStyle = TextStyle::new(15.0, 400.0).lh(22.0).features(FONT_FEATURES);
-const GIST_TYPE: TextStyle = TextStyle::new(14.5, 400.0).lh(22.0).features(FONT_FEATURES);
-const META_TYPE: TextStyle = TextStyle::new(13.5, 400.0).lh(22.0).features(FONT_FEATURES);
+    .features(TABULAR_FEATURES);
+const NAME_TYPE: TextStyle = TextStyle::new(15.0, 400.0)
+    .lh(STREAM_LINE)
+    .features(FONT_FEATURES);
+const GIST_TYPE: TextStyle = TextStyle::new(14.5, 400.0)
+    .lh(STREAM_LINE)
+    .features(FONT_FEATURES);
+const META_TYPE: TextStyle = TextStyle::new(13.5, 400.0)
+    .lh(STREAM_LINE)
+    .features(FONT_FEATURES);
+const THREAD_TYPE: TextStyle = TextStyle::new(13.5, 400.0)
+    .lh(THREAD_LINE)
+    .features(FONT_FEATURES);
+const THREAD_META_TYPE: TextStyle = TextStyle::new(13.0, 400.0)
+    .lh(THREAD_LINE)
+    .features(FONT_FEATURES);
+const TIME_TYPE: TextStyle = TextStyle::new(12.5, 400.0)
+    .lh(THREAD_LINE)
+    .features(TABULAR_FEATURES);
 const DETAIL_TYPE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features(FONT_FEATURES);
 const RIBBON_TYPE: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0).features(FONT_FEATURES);
 const ACTION_TYPE: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0).features(FONT_FEATURES);
@@ -62,10 +96,13 @@ pub fn body(state: &TabsState) -> El {
         .then(ribbons::context_hint);
     let summary = &state.today_summary;
     let status = (summary.enabled() && summary.failed()).then(|| {
-        let line = row().key("summary-status").mb(5.).child(
+        let line = row().key("summary-status").w_full().mb(5.).child(
             text("Summary couldn’t refresh · Settings")
                 .font(DETAIL_TYPE)
-                .color(INK_2.into()),
+                .color(INK_2.into())
+                .shrink()
+                .min_w(0.0)
+                .wrap_anywhere(),
         );
         line.role("button")
             .cursor(rune::Cursor::Pointer)
@@ -116,21 +153,27 @@ fn headline_bar(headline: &str, as_of: Option<&str>) -> El {
         .w_full()
         .mb(10.0)
         .gap(COL_GAP)
-        .center_y()
+        .items_start()
         .child(
             text(headline.to_owned())
                 .key("label")
                 .font(HEAD_TYPE)
                 .color(INK_2.into())
-                .truncate()
                 .grow(1.0)
-                .shrink(),
+                .shrink()
+                .min_w(0.0)
+                .wrap_anywhere(),
         )
         .children(as_of.map(|at| {
-            text(format!("as of {at}"))
-                .key("as-of")
-                .font(AS_OF_TYPE)
-                .color(INK_3.into())
+            row().max_w(260.0).child(
+                text(format!("as of {at}"))
+                    .key("as-of")
+                    .font(AS_OF_TYPE)
+                    .color(INK_3.into())
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
         }))
 }
 
@@ -158,7 +201,7 @@ fn brief_view(state: &TabsState, published: &Published) -> El {
         .gap(2.0);
 
     if !brief.waiting.is_empty() {
-        sections = sections.child(waiting_block(brief));
+        sections = sections.child(waiting_block(brief).frame_motion(Anim::INSTANT));
     }
 
     for (at, stream) in brief.streams.iter().enumerate() {
@@ -166,15 +209,15 @@ fn brief_view(state: &TabsState, published: &Published) -> El {
     }
 
     if !brief.landed.is_empty() {
-        sections = sections.child(landed_ribbon(brief));
+        sections = sections.child(landed_ribbon(brief).frame_motion(Anim::INSTANT));
     }
 
     if !brief.resting.is_empty() {
-        sections = sections.child(resting_ribbon(state, brief));
+        sections = sections.child(resting_ribbon(state, brief).frame_motion(Anim::INSTANT));
     }
 
     if !brief.parked.is_empty() {
-        sections = sections.child(parked_band(state, brief));
+        sections = sections.child(parked_band(state, brief).frame_motion(Anim::INSTANT));
     }
 
     col()
@@ -189,16 +232,25 @@ fn waiting_block(brief: &Brief) -> El {
         .mb(6.0)
         .gap(2.0)
         .children(brief.waiting.iter().enumerate().map(|(at, name)| {
+            let suffix = " is waiting on you.";
+            let words = format!("{name}{suffix}");
+            let spans = vec![
+                Span::new(0, name.len()).color(INK.into()),
+                Span::new(name.len(), words.len()).color(ORANGE.into()),
+            ];
             row()
                 .key(format!("summary-waiting-{at}"))
                 .w_full()
                 .px(PICK_PAD)
                 .py(4.0)
-                .child(text(name.clone()).font(GIST_TYPE).color(INK.into()))
                 .child(
-                    text(" is waiting on you.")
+                    rich(words, spans)
                         .font(GIST_TYPE)
-                        .color(ORANGE.into()),
+                        .color(INK.into())
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
                 )
         }))
 }
@@ -222,7 +274,8 @@ fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
     };
     let picked = state.picked_summary_item() == Some(SummaryPick::Stream(sid));
     let expanded = state.expanded_stream == Some(sid);
-    let fill = if picked {
+    let active = picked || expanded;
+    let fill = if active {
         SEG.into()
     } else {
         Color::TRANSPARENT
@@ -230,16 +283,50 @@ fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
     let name_ink = if stream.yours { INK } else { INK_2 };
     let meta_ink = if stream.yours { INK } else { INK_3 };
 
+    let gist_words = if expanded && !stream.gist.is_empty() {
+        stream.gist.clone()
+    } else {
+        latest(state, stream).unwrap_or(&stream.gist).to_owned()
+    };
+    let gist = text(gist_words)
+        .key(format!("summary-gist-{at}"))
+        .font(GIST_TYPE)
+        .color(INK_2.into())
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    let gist = if active {
+        gist.wrap_anywhere()
+    } else {
+        gist.truncate()
+    };
+
+    let meta = (!stream.meta.is_empty()).then(|| {
+        let label = text(stream.meta.clone())
+            .key(format!("summary-meta-{at}"))
+            .font(META_TYPE)
+            .color(meta_ink.into())
+            .shrink()
+            .min_w(0.0);
+        let label = if active {
+            label.wrap_anywhere()
+        } else {
+            label.truncate()
+        };
+        row().max_w(META_WIDTH).items_start().child(label)
+    });
+
     let header = row()
         .key(summary_pick_key(SummaryPick::Stream(sid)))
         .w_full()
+        .frame_motion(Anim::INSTANT)
         .px(PICK_PAD)
         .py(5.0)
         .gap(COL_GAP)
-        .center_y()
+        .items_start()
         .radius(RADIUS)
         .fill(fill)
-        .hover(if picked {
+        .hover(if active {
             SEG_ON.into()
         } else {
             Color::WHITE.alpha(0.025)
@@ -252,76 +339,83 @@ fn stream_block(state: &TabsState, at: usize, stream: &StreamRow) -> El {
             host.run(effects, tx);
             tx.focus("field", false);
         })
-        .child(stream_name(at, stream, name_ink, expanded))
-        .child(
-            text(if expanded && !stream.gist.is_empty() {
-                stream.gist.clone()
-            } else {
-                latest(state, stream).unwrap_or(&stream.gist).to_owned()
-            })
-            .key(format!("summary-gist-{at}"))
-            .font(GIST_TYPE)
-            .color(INK_2.into())
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .truncate(),
-        )
-        .child(
-            row().w(META_WIDTH).center_y().child(spacer()).child(
-                text(stream.meta.clone())
-                    .key(format!("summary-meta-{at}"))
-                    .font(META_TYPE)
-                    .color(meta_ink.into())
-                    .truncate(),
-            ),
-        );
+        .child(stream_name(at, stream, name_ink, expanded, active))
+        .child(gist)
+        .children(meta);
 
-    if !expanded || stream.threads.is_empty() {
-        return header;
-    }
-
-    col()
-        .key(format!("stream-group-{sid}"))
-        .child(header)
-        .child(
-            col().pl(NAME_WIDTH + COL_GAP).pb(4.0).gap(1.0).children(
+    let threads = (expanded && !stream.threads.is_empty()).then(|| {
+        let has_times = stream
+            .threads
+            .iter()
+            .any(|thread| thread.latest_capture_at.is_some());
+        col()
+            .key(format!("stream-threads-{sid}"))
+            .frame_motion(Anim::INSTANT)
+            .transition(Transition::opacity())
+            .transition_motion(Spring::new(0.18, 0.0), Anim::INSTANT)
+            .ml(RAIL_LEFT)
+            .pl(CHILD_INSET - PICK_PAD)
+            .mb(4.0)
+            .gap(1.0)
+            .border_sides([0.0, 0.0, 0.0, RAIL_WIDTH], ORANGE.into())
+            .children(
                 stream
                     .threads
                     .iter()
                     .enumerate()
-                    .map(|(idx, thread)| nested_thread_row(state, at, idx, thread)),
-            ),
-        )
+                    .map(|(idx, thread)| nested_thread_row(state, at, idx, thread, has_times)),
+            )
+    });
+
+    col()
+        .key(format!("stream-group-{sid}"))
+        .w_full()
+        .frame_motion(Anim::INSTANT)
+        .child(header)
+        .children(threads)
 }
 
-/// The name column of a stream that opens: its name, a chevron, and while it is closed how many
-/// threads it holds.
-fn stream_name(at: usize, stream: &StreamRow, ink: Rgb, expanded: bool) -> El {
+/// The name column of a stream that opens: its name, a chevron (orange when open), and its
+/// muted thread count (retained while open).
+fn stream_name(at: usize, stream: &StreamRow, ink: Rgb, expanded: bool, wrap: bool) -> El {
     let count = stream.threads.len();
-    let quiet =
-        |words: String, key: String| text(words).key(key).font(META_TYPE).color(INK_3.into());
     let chevron = (count > 0).then(|| {
         let glyph = if expanded { "▾" } else { "▸" };
-        quiet(glyph.to_owned(), format!("summary-chevron-{at}"))
+        let color = if expanded { ORANGE } else { INK_3 };
+        text(glyph.to_owned())
+            .key(format!("summary-chevron-{at}"))
+            .font(META_TYPE)
+            .color(color.into())
     });
-    let held = (!expanded && count > 1)
-        .then(|| quiet(format!("· {count}"), format!("summary-count-{at}")));
+    let held = (count > 1).then(|| {
+        text(format!("· {count}"))
+            .key(format!("summary-count-{at}"))
+            .font(META_TYPE)
+            .color(INK_3.into())
+    });
+    let name = text(stream.name.clone())
+        .key(format!("summary-stream-{at}"))
+        .font(NAME_TYPE)
+        .color(ink.into())
+        .shrink()
+        .min_w(0.0);
+    let name = if wrap {
+        name.wrap_anywhere()
+    } else {
+        name.truncate()
+    };
     row()
         .w(NAME_WIDTH)
         .gap(NAME_GAP)
-        .center_y()
-        .child(
-            text(stream.name.clone())
-                .key(format!("summary-stream-{at}"))
-                .font(NAME_TYPE)
-                .color(ink.into())
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        )
+        .items_start()
+        .child(name)
         .children(chevron)
         .children(held)
+}
+
+fn capture_time(at: Option<jiff::Timestamp>) -> Option<String> {
+    let local = at?.to_zoned(jiff::tz::TimeZone::system());
+    Some(format!("{:02}:{:02}", local.hour(), local.minute()))
 }
 
 /// What the right column says for a thread, which a close by the user takes over at once.
@@ -363,42 +457,77 @@ fn standalone_row(state: &TabsState, at: usize, stream: &StreamRow, thread: &Thr
 
     let click_id = tid;
     let double_capture = thread.latest_capture.clone();
-    let top = row()
-        .w_full()
-        .gap(COL_GAP)
-        .center_y()
-        .child(
-            text(stream.name.clone())
-                .key(format!("summary-stream-{at}"))
-                .font(NAME_TYPE)
-                .color(name_ink.into())
-                .w(NAME_WIDTH)
-                .truncate(),
-        )
-        .child(
-            text(latest(state, stream).unwrap_or(&stream.gist).to_owned())
+    let gist_words = latest(state, stream).unwrap_or(&stream.gist);
+    let right = thread_right_slot(thread, &meta_text, meta_ink, closed, STREAM_LINE, META_TYPE);
+    let top = if picked {
+        let gist = (!gist_words.is_empty()).then(|| {
+            text(gist_words.to_owned())
                 .key(format!("summary-gist-{at}"))
                 .font(GIST_TYPE)
                 .color(INK_2.into())
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(thread_right_slot(thread, &meta_text, meta_ink, closed));
+                .wrap_anywhere()
+        });
+        row()
+            .w_full()
+            .gap(COL_GAP)
+            .items_start()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(stream.name.clone())
+                            .key(format!("summary-stream-{at}"))
+                            .font(NAME_TYPE)
+                            .color(name_ink.into())
+                            .wrap_anywhere(),
+                    )
+                    .children(gist),
+            )
+            .child(right)
+    } else {
+        row()
+            .w_full()
+            .gap(COL_GAP)
+            .center_y()
+            .child(
+                text(stream.name.clone())
+                    .key(format!("summary-stream-{at}"))
+                    .font(NAME_TYPE)
+                    .color(name_ink.into())
+                    .w(NAME_WIDTH)
+                    .truncate(),
+            )
+            .child(
+                text(gist_words.to_owned())
+                    .key(format!("summary-gist-{at}"))
+                    .font(GIST_TYPE)
+                    .color(INK_2.into())
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(right)
+    };
 
     let detail = (picked && !thread.detail.is_empty()).then(|| {
         text(thread.detail.clone())
             .key("detail")
             .font(DETAIL_TYPE)
             .color(INK_2.into())
-            .wrap()
+            .wrap_anywhere()
             .mt(2.0)
+            .transition(Transition::opacity())
+            .transition_motion(Spring::new(0.18, 0.0), Anim::INSTANT)
     });
 
     col()
         .key(summary_pick_key(SummaryPick::Thread(tid)))
         .w_full()
+        .frame_motion(Anim::INSTANT)
         .px(PICK_PAD)
         .py(5.0)
         .radius(RADIUS)
@@ -428,7 +557,13 @@ fn standalone_row(state: &TabsState, at: usize, stream: &StreamRow, thread: &Thr
         .children(detail)
 }
 
-fn nested_thread_row(state: &TabsState, stream_at: usize, idx: usize, thread: &ThreadRow) -> El {
+fn nested_thread_row(
+    state: &TabsState,
+    stream_at: usize,
+    idx: usize,
+    thread: &ThreadRow,
+    has_times: bool,
+) -> El {
     let tid = thread.id;
     let word = closed_word(state, tid);
     let closed = word.is_some();
@@ -440,8 +575,10 @@ fn nested_thread_row(state: &TabsState, stream_at: usize, idx: usize, thread: &T
     };
     let title_ink = if closed {
         INK_3
-    } else if thread.yours {
+    } else if picked {
         INK
+    } else if thread.yours {
+        CHILD_INK
     } else {
         INK_2
     };
@@ -454,37 +591,63 @@ fn nested_thread_row(state: &TabsState, stream_at: usize, idx: usize, thread: &T
         INK_3
     };
 
+    let time_slot = has_times.then(|| match capture_time(thread.latest_capture_at) {
+        Some(hhmm) => text(hhmm)
+            .key(format!("summary-thread-time-{stream_at}-{idx}"))
+            .font(TIME_TYPE)
+            .color(CHILD_TIME_INK.into())
+            .w(TIME_WIDTH),
+        None => el().w(TIME_WIDTH).h(THREAD_LINE),
+    });
+
     let double_capture = thread.latest_capture.clone();
     let top = row()
         .w_full()
         .gap(COL_GAP)
-        .center_y()
+        .items_start()
+        .children(time_slot)
         .child(
             text(thread.title.clone())
                 .key(format!("summary-thread-{stream_at}-{idx}"))
-                .font(GIST_TYPE)
+                .font(THREAD_TYPE)
                 .color(title_ink.into())
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .wrap_anywhere(),
         )
-        .child(thread_right_slot(thread, &meta_text, meta_ink, closed));
+        .child(thread_right_slot(
+            thread,
+            &meta_text,
+            meta_ink,
+            closed,
+            THREAD_LINE,
+            THREAD_META_TYPE,
+        ));
 
     let detail = (picked && !thread.detail.is_empty()).then(|| {
-        text(thread.detail.clone())
-            .key("detail")
-            .font(DETAIL_TYPE)
-            .color(INK_2.into())
-            .wrap()
+        let indent = if has_times { TIME_WIDTH + COL_GAP } else { 0.0 };
+        col()
+            .key("detail-box")
+            .pl(indent)
             .mt(2.0)
+            .transition(Transition::opacity())
+            .transition_motion(Spring::new(0.18, 0.0), Anim::INSTANT)
+            .child(
+                text(thread.detail.clone())
+                    .key("detail")
+                    .font(DETAIL_TYPE)
+                    .color(INK_2.into())
+                    .wrap_anywhere(),
+            )
     });
 
     col()
         .key(summary_pick_key(SummaryPick::Thread(tid)))
         .w_full()
+        .frame_motion(Anim::INSTANT)
         .px(PICK_PAD)
-        .py(3.0)
+        .py(CHILD_ROW_PAD_Y)
         .radius(RADIUS)
         .fill(fill)
         .hover_group()
@@ -512,26 +675,35 @@ fn nested_thread_row(state: &TabsState, stream_at: usize, idx: usize, thread: &T
         .children(detail)
 }
 
-fn thread_right_slot(thread: &ThreadRow, meta_text: &str, meta_ink: Rgb, closed: bool) -> El {
+fn thread_right_slot(
+    thread: &ThreadRow,
+    meta_text: &str,
+    meta_ink: Rgb,
+    closed: bool,
+    slot_height: f32,
+    meta_style: TextStyle,
+) -> El {
     let meta_layer = row()
         .absolute(0.0, 0.0)
         .w(META_WIDTH)
-        .h(22.0)
+        .h(slot_height)
         .center_y()
         .group_opacity(1.0, 0.0)
         .child(spacer())
         .child(
             text(meta_text.to_owned())
                 .key("meta")
-                .font(META_TYPE)
+                .font(meta_style)
                 .color(meta_ink.into())
+                .shrink()
+                .min_w(0.0)
                 .truncate(),
         );
 
     let actions_layer = row()
         .absolute(0.0, 0.0)
         .w(META_WIDTH)
-        .h(22.0)
+        .h(slot_height)
         .center_y()
         .gap(2.0)
         .group_opacity(0.0, 1.0)
@@ -539,7 +711,7 @@ fn thread_right_slot(thread: &ThreadRow, meta_text: &str, meta_ink: Rgb, closed:
         .children(thread_actions(thread, closed));
 
     el().w(META_WIDTH)
-        .h(22.0)
+        .h(slot_height)
         .child(meta_layer)
         .child(actions_layer)
 }

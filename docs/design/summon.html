@@ -107,11 +107,61 @@ body {
 .summary .hi { color: var(--ink); }
 .summary .warn { color: var(--orange); }
 /* The Today Summary is a calm 3-column briefing (summary_view.rs): a deterministic headline + as-of bar,
-   live Waiting agents in orange, then work streams (172px name | flex gist | 116px right-aligned ball/due)
-   and a wrapping Landed line followed by Earlier thoughts, one thread per row. Clicking a stream (or → / ↵) expands its threads
-   inline under the gist column; hovering a thread cross-fades its right column to edit · done · notes.
+   live Waiting agents in orange, then work streams (132px name | flex gist | right-aligned ball/due)
+   and a wrapping Landed line followed by Earlier thoughts, one thread per row. Clicking a stream (or → / ↵)
+   expands its threads under a thin orange rail (10px from left, flush below the open SEG header with an
+   orange ▾, retained muted · count, and subdued gist): 14px inset, muted 40px HH:MM local capture time
+   (#767676), 12px gap, and full-wrapping 13.5px #b8b8b8 titles (brighter when picked) aligned to the first
+   line (~25px row step). Hovering a thread cross-fades its right column to edit · done · drop · notes
+   (176px slot) without shifting layout.
    Notes → List rows also hover-reveal edit · open on the right; single click expands, second click or
    double-click edits in place via Effect::EditNote. */
+.phead { display: flex; align-items: flex-start; gap: 12px; margin: 0 0 10px; }
+.phead .plabel { flex: 1; min-width: 0; font-size: 13.5px; line-height: 20px; color: var(--ink-2); overflow-wrap: anywhere; }
+.phead .pasof { flex: none; max-width: 260px; font-size: 12.5px; line-height: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.psections { display: flex; flex-direction: column; gap: 2px; max-height: 272px; overflow-y: auto;
+  padding: 0 8px 24px; margin-inline: -8px; scroll-padding-bottom: 24px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+.pstream, .pstandalone { width: 100%; padding: 5px 8px; border-radius: 7px; cursor: pointer; }
+.pstream:hover, .pstandalone:hover, .pthread:hover { background: rgba(255,255,255,.025); }
+.pstream.open, .pstream.pick, .pstandalone.pick, .pthread.pick { background: var(--seg); }
+.pstream.open:hover, .pstream.pick:hover, .pstandalone.pick:hover, .pthread.pick:hover { background: var(--seg-on); }
+.pstream { display: flex; align-items: flex-start; gap: 12px; }
+.pname-col { width: 132px; flex: none; display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.pname { font-size: 15px; line-height: 22px; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pname.dim { color: var(--ink-2); }
+.pstream.open .pname, .pstream.pick .pname { white-space: normal; overflow-wrap: anywhere; }
+.pchev { flex: none; font-size: 13.5px; line-height: 22px; color: var(--ink-3); }
+.pstream.open .pchev { color: var(--orange); }
+.pcount { flex: none; font-size: 13.5px; line-height: 22px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.pgist { flex: 1; min-width: 0; font-size: 14.5px; line-height: 22px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pstream.open .pgist, .pstream.pick .pgist, .pstandalone.pick .pgist { white-space: normal; overflow-wrap: anywhere; }
+.pmeta-hdr { flex: none; max-width: 176px; font-size: 13.5px; line-height: 22px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pmeta-hdr.dim { color: var(--ink-3); }
+.pstream.open .pmeta-hdr, .pstream.pick .pmeta-hdr { white-space: normal; overflow-wrap: anywhere; }
+.pstream-children { margin: 0 0 4px 10px; padding-left: 6px; border-left: 1px solid var(--orange); display: flex; flex-direction: column; gap: 1px; }
+.pthread { width: 100%; padding: 2px 8px; border-radius: 7px; cursor: pointer; }
+.pthread-top, .pstandalone-top { display: flex; align-items: flex-start; gap: 12px; width: 100%; }
+.ptime { width: 40px; flex: none; font-size: 12.5px; line-height: 20px; color: #767676; font-variant-numeric: tabular-nums; }
+.ptitle { flex: 1; min-width: 0; font-size: 13.5px; line-height: 20px; color: #b8b8b8; overflow-wrap: anywhere; }
+.ptitle.dim { color: var(--ink-2); }
+.pthread.pick .ptitle { color: var(--ink); }
+.pstandalone-name { width: 132px; flex: none; font-size: 15px; line-height: 22px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pstandalone-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pstandalone.pick .pstandalone-name { width: auto; white-space: normal; overflow-wrap: anywhere; }
+.pslot { position: relative; width: 176px; height: 20px; flex: none; }
+.pstandalone .pslot { height: 22px; }
+.pslot-meta, .pslot-actions { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; transition: opacity 120ms; }
+.pslot-meta { font-size: 13px; line-height: 20px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pstandalone .pslot-meta { font-size: 13.5px; line-height: 22px; }
+.pslot-meta.dim { color: var(--ink-3); }
+.pslot-actions { gap: 2px; opacity: 0; pointer-events: none; }
+.pthread:hover .pslot-meta, .pstandalone:hover .pslot-meta { opacity: 0; }
+.pthread:hover .pslot-actions, .pstandalone:hover .pslot-actions { opacity: 1; pointer-events: auto; }
+.pact { font-size: 13px; line-height: 18px; color: var(--ink-2); padding: 1px 4px; border-radius: 5px; }
+.pact:hover { background: rgba(255,255,255,.05); color: var(--ink); }
+.pdetail { margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--ink-2); overflow-wrap: anywhere; }
+.pstream-children .pdetail.indented { padding-left: 52px; }
 .sections { display: grid; grid-template-columns: 104px 1fr; column-gap: 12px; row-gap: 12px; margin: 0;
   max-height: 272px; overflow-y: auto;   /* the Notes list's height, so the body scrolls and the footer never covers it */
   padding: 0 8px 24px; margin-inline: -8px; scroll-padding-bottom: 24px;
@@ -226,9 +276,11 @@ body {
 #panel[data-stage="field"] .r-input > *, #panel[data-stage="full"] .r-input > * { transition-delay: calc(140ms * var(--k)); }
 
 /* ---------- the sigil ---------- */
-/* Settled, the star is a button: a click reads the new notes into the Summary now (as ⌘R does), ignoring
-   summary.refresh_minutes, and Shift with the click (or ⌘⇧R) rebuilds it from every note. The field stays focused. It spins a sixth at a time while Sigil works (the summary agent, or a hook the user
-   started), so every rest looks like the star at rest. No summary agent: it is not a button. */
+/* Settled, the star is a button: hovering fills its silhouette in solid orange; a click reads the new notes
+   into the Summary now (as ⌘R does), ignoring summary.refresh_minutes, and Shift with the click (or ⌘⇧R)
+   rebuilds it from every note. The field stays focused. It spins a sixth at a time while Sigil works (the
+   summary agent, or a hook the user started), so every rest looks like the star at rest. No summary agent:
+   clicking the star opens Settings at the Summary agent row without bypassing consent. */
 #badge {
   position: absolute; top: 10px; left: 14px; width: 28px; height: 28px; pointer-events: none;
   translate: calc(var(--w) / 2 - 28px) 0; rotate: 0deg; scale: .7; opacity: 0;
@@ -239,10 +291,11 @@ body {
     opacity calc(120ms * var(--k)) linear;
 }
 #badge svg { display: block; width: 28px; height: 28px; overflow: visible; }
-#badge .star { fill: none; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
-  transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1); }
+#badge .star { fill: transparent; stroke: var(--orange); stroke-width: 1.3; stroke-dasharray: 1.02 1.02; stroke-dashoffset: 1.02;
+  transition: stroke-dashoffset calc(260ms * var(--k)) cubic-bezier(.45,0,.2,1), fill 120ms ease-out; }
 #badge.drawn .star { stroke-dashoffset: 0; }
 #panel[data-stage="full"] #badge.button { pointer-events: auto; cursor: pointer; }
+#panel[data-stage="full"] #badge.button:hover .star { fill: var(--orange); }
 #badge.busy svg { animation: spin-sixth calc(900ms * var(--k)) infinite; }
 @keyframes spin-sixth {
   0% { rotate: 0deg; animation-timing-function: cubic-bezier(.32,.72,0,1); }
@@ -359,6 +412,31 @@ const tabs = {
         T('t9', 'Review the migration plan and confirm which team owns the new storage buckets before the next release', '', '', '', '2 notes · Thu'),
       ], 'earlier'],
     ],
+    projects: {
+      headline: 'Fri afternoon · 2 active',
+      asOf: 'as of 14:12',
+      streams: [
+        {
+          id: 's1', name: 'Release', gist: 'Review #482, then the flaky CI test', meta: 'you', yours: true,
+          threads: [
+            { id: 'pt1', time: '14:03', title: 'Review requested on #482, retry policy', meta: 'you', yours: true, detail: 'next: verify backoff cap before merge · 2 notes · Fri' },
+            { id: 'pt2', time: '14:03', title: 'Flaky CI test is blocking the release across macOS and Linux runners when parallel jobs contend on the cache lock', meta: 'you', yours: true, detail: 'next: isolate the cache directory per job · 1 note · Fri' },
+          ],
+        },
+        {
+          id: 's2', name: 'Integrations', gist: 'CSV in review · mappers next', meta: 'Noor · you', yours: true,
+          threads: [
+            { id: 'pt3', time: '11:20', title: 'Integration mappers', meta: 'you', yours: true, detail: '1 note · Fri' },
+            { id: 'pt4', time: '', title: 'CSV import schema check', meta: 'Noor', yours: false, detail: '1 session' },
+          ],
+        },
+        {
+          id: 'pt5', standalone: true, name: 'Move export job to the new storage bucket before the archive retention deadline',
+          gist: 'Ask the platform team which bucket policy covers the archive', meta: 'due today', yours: true,
+          detail: 'next: ask the platform team which bucket policy covers the archive · 2 notes · Thu–Fri',
+        },
+      ],
+    },
     list: [['16:30', 'retro on the sync rewrite: batching halved the write time, but the retry path still counts a failed chunk twice\nask the storage owners about the quota alert\nwrite the empty-batch test first'], ['16:05', 'fixed auth token refresh race in router'], ['15:40', '<span class="warn">codex asked which retry policy to keep</span>'], ['14:12', 'claude-code started the atlas on rune/docs'], ['11:30', 'want to benchmark virtual_rows tomorrow']],
     /* notes.rs: ⌘F searches every note from the field (not mocked here). The List shows one day at a time, newest day first. ← and → with the field empty step to the
        nearest day that has notes, never past today, and a summon starts on today. */
@@ -402,7 +480,7 @@ function nextPrompt() {
    st.mode is the field's mode: null (the capture field), edit, confirm or record.
    The capture draft lives in `draft` while a mode owns the field, and comes back untouched. */
 const st = { tab: 'today', view: 'summary', day: 0, shown: false, pick: null, mode: null, target: null, problem: '', notices: false, open: null, summaryFailed: false, saved: false, firstRun: false,
-  thread: null, closed: new Set() };
+  thread: null, closed: new Set(), projects: false, expandedStream: null, projectPick: null };
 let draft = '';
 
 /* Settings: the real labels and value formats (settings.rs). Raw values are what config.yaml holds. */
@@ -536,6 +614,44 @@ function renderBody() {
     body.innerHTML = `<p class="label">${day}</p><ul class="list" id="rows">${list.map(note).join('')}</ul>`;
   } else if (st.tab === 'agents' && st.view === 'list') {
     body.innerHTML = `<p class="label">${t.label}</p><ul class="list" id="rows">${agentItems().map(({ id, session: a }) => `<li data-id="${id}"${st.pick === id ? ' class="pick"' : ''}><time>${a.tool}</time><span>${oneRow(a.title, a.tail, a.more, { tcls: a.warn ? 'warn' : '' })}</span></li>`).join('')}</ul>`;
+  } else if (st.tab === 'today' && st.view === 'summary' && st.projects) {
+    const p = t.projects;
+    const actions = '<span class="pslot-actions"><span class="pact">edit</span><span class="pact">done</span><span class="pact">drop</span><span class="pact">notes</span></span>';
+    const slot = (meta, yours) => `<span class="pslot"><span class="pslot-meta${yours ? '' : ' dim'}">${meta}</span>${actions}</span>`;
+    const rows = p.streams.map(s => {
+      if (s.standalone) {
+        const picked = st.projectPick === s.id;
+        return `<div class="pstandalone${picked ? ' pick' : ''}" data-pitem="${s.id}">`
+          + `<div class="pstandalone-top">`
+          + (picked
+            ? `<div class="pstandalone-body"><span class="pstandalone-name">${s.name}</span>${s.gist ? `<span class="pgist">${s.gist}</span>` : ''}</div>`
+            : `<span class="pstandalone-name">${s.name}</span><span class="pgist">${s.gist}</span>`)
+          + slot(s.meta, s.yours)
+          + `</div>`
+          + (picked && s.detail ? `<div class="pdetail">${s.detail}</div>` : '')
+          + `</div>`;
+      }
+      const open = st.expandedStream === s.id;
+      const picked = st.projectPick === s.id;
+      const count = s.threads.length > 1 ? `<span class="pcount">· ${s.threads.length}</span>` : '';
+      const hdr = `<div class="pstream${open ? ' open' : ''}${picked ? ' pick' : ''}" data-pstream="${s.id}">`
+        + `<span class="pname-col"><span class="pname${s.yours ? '' : ' dim'}">${s.name}</span><span class="pchev">${open ? '▾' : '▸'}</span>${count}</span>`
+        + `<span class="pgist">${s.gist}</span>`
+        + (s.meta ? `<span class="pmeta-hdr${s.yours ? '' : ' dim'}">${s.meta}</span>` : '')
+        + `</div>`;
+      if (!open) return hdr;
+      const hasTimes = s.threads.some(th => th.time);
+      const children = s.threads.map(th => {
+        const tp = st.projectPick === th.id;
+        const time = hasTimes ? `<span class="ptime">${th.time}</span>` : '';
+        return `<div class="pthread${tp ? ' pick' : ''}" data-pitem="${th.id}">`
+          + `<div class="pthread-top">${time}<span class="ptitle${th.yours ? '' : ' dim'}">${th.title}</span>${slot(th.meta, th.yours)}</div>`
+          + (tp && th.detail ? `<div class="pdetail${hasTimes ? ' indented' : ''}">${th.detail}</div>` : '')
+          + `</div>`;
+      }).join('');
+      return `<div>${hdr}<div class="pstream-children">${children}</div></div>`;
+    }).join('');
+    body.innerHTML = `<div class="phead"><span class="plabel">${p.headline}</span><span class="pasof">${p.asOf}</span></div><div class="psections">${rows}</div>`;
   } else {
     body.innerHTML = `<p class="label">${t.label}</p>` + (st.view === 'summary'
       ? (st.tab === 'today' && st.summaryFailed
@@ -866,6 +982,20 @@ document.querySelector('.r-tabs').addEventListener('click', e => { const b = e.t
 $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.view = b.dataset.view; renderBody(); input.focus(); });
 // A click picks the row and does what Enter does, as in the panel.
 body.addEventListener('click', e => {
+  const ps = e.target.closest('[data-pstream]');
+  if (ps && !st.mode) {
+    const id = ps.dataset.pstream;
+    st.projectPick = id;
+    st.expandedStream = st.expandedStream === id ? null : id;
+    renderBody();
+    return input.focus({ preventScroll: true });
+  }
+  const pi = e.target.closest('[data-pitem]');
+  if (pi && !st.mode) {
+    st.projectPick = pi.dataset.pitem;
+    renderBody();
+    return input.focus({ preventScroll: true });
+  }
   const thread = e.target.closest('[data-thread]');
   if (thread && !st.mode) { selectThread(thread.dataset.thread); return input.focus({ preventScroll: true }); }
   const r = e.target.closest('[data-id]'); if (!r) return;
@@ -891,6 +1021,9 @@ const mocks = {
   'Notes: editing a note': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); enterRow(); },
   'Notes: the summary agent failed': () => { st.summaryFailed = true; goTab('today'); },
   'Notes: a thread picked': () => { st.view = 'summary'; st.thread = 't4'; goTab('today'); },
+  'Notes: project stream expanded': () => { st.view = 'summary'; st.projects = true; st.expandedStream = 's1'; st.projectPick = 's1'; goTab('today'); },
+  'Notes: project stream child picked': () => { st.view = 'summary'; st.projects = true; st.expandedStream = 's1'; st.projectPick = 'pt1'; goTab('today'); },
+  'Notes: standalone thread picked': () => { st.view = 'summary'; st.projects = true; st.expandedStream = null; st.projectPick = 'pt5'; goTab('today'); },
   'Notes: the first summary is building': () => { st.firstRun = true; badge.classList.add('busy'); goTab('today'); },
   'Notes: refreshing the summary': () => { badge.classList.add('busy'); goTab('today'); },
   'Notes: a long note picked': () => { st.view = 'list'; st.pick = 'note-0'; goTab('today'); },
@@ -911,7 +1044,7 @@ const mocks = {
 };
 function applyMock(name) {
   leaveMode(); st.day = 0; st.notices = false; st.open = null; st.summaryFailed = false; st.saved = false; st.firstRun = false;
-  st.thread = null; st.closed.clear();
+  st.thread = null; st.closed.clear(); st.projects = false; st.expandedStream = null; st.projectPick = null;
   badge.classList.remove('busy');
   mocks[name]();
 }

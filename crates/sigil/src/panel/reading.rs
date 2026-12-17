@@ -203,18 +203,22 @@ fn derive(tabs: &TabsState, now: &Zoned) -> Vec<Thought> {
 
 const CAPTION: TextStyle = TextStyle::new(13., 450.).lh(19.).features(FONT_FEATURES);
 const LINE: TextStyle = TextStyle::new(16., 450.).lh(23.).features(FONT_FEATURES);
+/// Room for all three local sections (up to 7 thoughts) without clipping the last line, while
+/// still bounding height so long picked thoughts scroll cleanly.
+const MAX_HEIGHT: f32 = 380.0;
+const EDGE_FADE: f32 = 10.0;
 
 pub fn body(state: &TabsState) -> El {
     let mut list = col()
         .key("sections")
-        .max_h(super::list_row::MAX_HEIGHT)
+        .max_h(MAX_HEIGHT)
         .ml(-8.)
         .mr(-8.)
-        .scroll_edge_fade(10.)
+        .scroll_edge_fade(EDGE_FADE)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .scroll_margin(8.)
+        .scroll_margin(EDGE_FADE)
         .gap(2.);
     let mut section = None;
     for thought in &state.reading.rows {
@@ -274,16 +278,26 @@ pub fn body(state: &TabsState) -> El {
                 row()
                     .w_full()
                     .gap(12.)
-                    .center_y()
-                    .child(if picked { line.wrap() } else { line.truncate() })
-                    .child(text(thought.date.clone()).font(CAPTION).color(INK_3.into())),
+                    .items_start()
+                    .child(if picked {
+                        line.wrap_anywhere()
+                    } else {
+                        line.truncate()
+                    })
+                    .child(
+                        text(thought.date.clone())
+                            .font(CAPTION)
+                            .color(INK_3.into())
+                            .mt(2.),
+                    ),
             )
             .children(thought.context.as_ref().map(|s| {
-                text(s.clone())
-                    .font(CAPTION)
-                    .color(INK_2.into())
-                    .truncate()
-                    .min_w(0.)
+                let context = text(s.clone()).font(CAPTION).color(INK_2.into()).min_w(0.);
+                if picked {
+                    context.wrap_anywhere()
+                } else {
+                    context.truncate()
+                }
             }));
         if picked {
             item = item.fill(SEG.into());

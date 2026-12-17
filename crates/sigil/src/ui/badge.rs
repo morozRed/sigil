@@ -31,14 +31,35 @@ pub fn star(progress: f32, turns: f32) -> El {
     }
 }
 
+/// The star filled orange in its exact six-arm silhouette, turned `turns` times
+/// counter-clockwise.
+pub fn star_fill(turns: f32) -> El {
+    let whole = turns.fract() == 0.0;
+    if whole {
+        canvas(filled_shape().clone()).size(SIZE, SIZE)
+    } else {
+        canvas(filled(turns)).size(SIZE, SIZE)
+    }
+}
+
 /// The star at rest, turned a whole number of times.
 pub fn shape() -> &'static Shape {
     static STAR: OnceLock<Shape> = OnceLock::new();
     STAR.get_or_init(|| outline(0.0))
 }
 
+/// The filled star at rest, turned a whole number of times.
+pub fn filled_shape() -> &'static Shape {
+    static FILLED: OnceLock<Shape> = OnceLock::new();
+    FILLED.get_or_init(|| filled(0.0))
+}
+
 fn outline(turns: f32) -> Shape {
     Shape::new().stroke_path(&path(turns * TAU), STROKE, LineCap::Round, ORANGE.into())
+}
+
+fn filled(turns: f32) -> Shape {
+    Shape::new().fill_path(&path(turns * TAU), ORANGE.into())
 }
 
 /// The six arms in the order the SVG path visits them: the inner corner, the arm's tip as a
@@ -61,8 +82,11 @@ fn path(angle: f32) -> Path {
         ]
     };
     let mut path = Path::new().move_to(at(ARMS[0].0));
-    for (corner, from, to) in ARMS {
-        path = path.line_to(at(corner)).line_to(at(from));
+    for (i, (corner, from, to)) in ARMS.into_iter().enumerate() {
+        if i > 0 {
+            path = path.line_to(at(corner));
+        }
+        path = path.line_to(at(from));
         let centre = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
         let start = (from[1] - centre[1]).atan2(from[0] - centre[0]);
         for quarter in 0..2 {
@@ -88,3 +112,7 @@ fn path(angle: f32) -> Path {
     }
     path.close()
 }
+
+#[cfg(test)]
+#[path = "badge_tests.rs"]
+mod tests;

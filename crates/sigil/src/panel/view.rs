@@ -45,34 +45,44 @@ pub fn view(s: &Host, _: &mut Cx<Host>) -> El {
     } else {
         below::view(panel, &settings, highlight.as_deref(), now)
     };
-    let button = panel
-        .tabs
-        .today_summary
-        .enabled()
-        .then_some(refresh_button as fn(El) -> El);
+    let button: fn(El) -> El = if panel.tabs.today_summary.enabled() {
+        refresh_button
+    } else {
+        configure_button
+    };
     opening::pose(&panel.opening, now)
         .spun(s.spin.turn(now))
-        .apply(plate(row, below), button)
+        .filled(s.spin.static_filled())
+        .apply(plate(row, below), Some(button))
 }
 
-/// The star as the button that runs the Summary now, or with Shift rebuilds it. Like the plate,
-/// a press leaves the field focused.
+/// The star as the button that runs the Summary now, or with Shift rebuilds it. Hover fills the
+/// six-arm silhouette orange without a background box, and a press leaves the field focused.
 fn refresh_button(star: El) -> El {
+    star_control(star, "Refresh summary")
+        .on_press_with(rune::Mods::SHIFT, |s: &mut Host, tx: &mut Tx| {
+            s.press_star(true, tx);
+        })
+        .on_press(|s: &mut Host, tx: &mut Tx| {
+            s.press_star(s.panel.shift_held, tx);
+        })
+}
+
+/// When no Summary agent is configured yet, clicking the star opens Settings at the Summary agent
+/// row without bypassing consent.
+fn configure_button(star: El) -> El {
+    star_control(star, "Configure summary in Settings").on_press(|s: &mut Host, tx: &mut Tx| {
+        s.press_star(false, tx);
+    })
+}
+
+fn star_control(star: El, label: &'static str) -> El {
     star.role("button")
-        .label("Refresh summary")
+        .label(label)
         .focusable(false)
         .preserve_focus_on_press(true)
         .cursor(rune::Cursor::Pointer)
-        .radius(7.0)
-        .hover(Color::WHITE.alpha(0.06))
-        .on_press(|s: &mut Host, tx: &mut Tx| {
-            if s.panel.shift_held {
-                s.panel.tabs.today_summary.rebuild_now();
-            } else {
-                s.panel.tabs.today_summary.advance_now();
-            }
-            tx.focus("field", false);
-        })
+        .hover_group_pointer()
 }
 
 /// A column, so rows below the field extend the plate downward.
@@ -91,6 +101,20 @@ fn plate(field_row: El, below: Option<El>) -> El {
         .child(field_row)
         .children(below)
 }
+
+/// Room the field always keeps even when a long confirmation note or user-supplied text sits in
+/// the tail.
+const FIELD_MIN_W: f32 = 64.0;
+
+/// Cap the save hint so many inline `#tags` truncate instead of crowding the capture field.
+const HINT_MAX_W: f32 = 300.0;
+
+/// Cap plain-words notes (warnings and refusals with no keycaps) so the field stays roomy.
+const NOTE_WORDS_MAX_W: f32 = 340.0;
+
+/// Real key hints in `note` have short action labels; longer segments are treated as prose so a
+/// user-supplied message starting with a key word still truncates instead of overflowing.
+const MAX_KEY_HINT_CHARS: usize = 32;
 
 fn field_row(
     badge: Option<El>,
@@ -120,15 +144,23 @@ fn field_row(
         None => row.pl(FIELD_PAD),
     };
     let chip = chip.map(|c| c.motion(Spring::DEFAULT));
+    let field = field.min_w(FIELD_MIN_W);
+    let tail_content = if tail.key_ref() == Some("hint") {
+        tail.truncate().max_w(HINT_MAX_W)
+    } else {
+        tail.truncate()
+    };
     let tail = el()
         .key("tail")
         .h(FIELD_LINE)
         .center_y()
+        .justify_end()
         .mt(12.0)
         .ml(FIELD_GAP)
+        .shrink()
         .motion(Spring::DEFAULT)
         .motion_intent(MotionIntent::COMPOSITE)
-        .child(tail);
+        .child(tail_content.ride_trailing());
     row.children(chip).child(field).child(tail)
 }
 
@@ -156,20 +188,41 @@ fn chip(label: &str) -> El {
 fn note(note: &Option<FieldNote>) -> Option<El> {
     note.as_ref().map(|note| {
         let ink = if note.warn { ORANGE } else { INK_3 };
-        row()
-            .key("note")
-            .gap(12.0)
-            .center_y()
-            .label(note.words.clone())
-            .children(keycap::parts(&note.words).into_iter().map(|part| {
-                match part {
+        let mut keys_shown = 0usize;
+        let children = keycap::parts(&note.words)
+            .into_iter()
+            .map(|part| {
+                let child = match part {
+                    Part::Key(key, does)
+                        if keys_shown < 2 && does.chars().count() <= MAX_KEY_HINT_CHARS =>
+                    {
+                        keys_shown += 1;
+                        keycap::hint(key, does)
+                    }
+                    Part::Key(key, does) => rune::text(format!("{key} {does}"))
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(ink.into())
+                        .truncate(),
                     Part::Words(words) => rune::text(words.to_owned())
                         .font(TextStyle::new(13.0, 400.0))
                         .color(ink.into())
                         .truncate(),
-                    Part::Key(key, does) => keycap::hint(key, does),
-                }
-            }))
+                };
+                child.ride_trailing()
+            })
+            .collect::<Vec<_>>();
+        let row = row()
+            .key("note")
+            .gap(12.0)
+            .center_y()
+            .shrink()
+            .label(note.words.clone())
+            .children(children);
+        if keys_shown > 0 {
+            row.max_w_full()
+        } else {
+            row.max_w(NOTE_WORDS_MAX_W)
+        }
     })
 }
 

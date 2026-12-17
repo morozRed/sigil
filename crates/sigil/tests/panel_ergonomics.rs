@@ -286,7 +286,7 @@ fn a_stream_shows_a_chevron_and_a_row_can_be_dropped() {
 
     let open = panel(home.path(), &[tap("stream-s1")]);
     assert_eq!(open.text("summary-chevron-0"), Some("▾"));
-    assert!(open.element("summary-count-0").is_none());
+    assert_eq!(open.text("summary-count-0"), Some("· 2"));
 
     let dropped = panel(home.path(), &[tap("action-drop")]);
     assert_eq!(dropped.text("meta"), Some("dropped"));
@@ -450,4 +450,146 @@ fn summary_is_readable_without_an_agent_or_a_filing_step() {
         reading.texts()
     );
     assert!(reading.element("continue").is_some());
+}
+
+fn rect(el: &Value) -> [f64; 4] {
+    serde_json::from_value(el["rect"].clone()).unwrap()
+}
+
+#[test]
+fn local_summary_fits_open_questions_without_clipping_and_wraps_picked_unbroken_titles() {
+    let (home, paths) = home();
+    let store = Store::new(paths.clone());
+    let first = seed(
+        &paths,
+        "Why does the reporting query scan six months of data?",
+        "2026-11-01T10:00:00Z",
+    );
+    let mut mid = Note::new("Added an index on created_at", Source::Panel);
+    mid.created = "2026-11-11T10:00:00Z".parse().unwrap();
+    mid.extra.insert(
+        "continues".into(),
+        store
+            .read(&first)
+            .unwrap()
+            .1
+            .id()
+            .unwrap()
+            .to_string()
+            .into(),
+    );
+    let mid_path = store.commit(&mid).unwrap();
+    let mut latest = Note::new("The new query can be tested now.", Source::Panel);
+    latest.created = "2026-11-12T10:00:00Z".parse().unwrap();
+    latest.extra.insert(
+        "continues".into(),
+        store
+            .read(&mid_path)
+            .unwrap()
+            .1
+            .id()
+            .unwrap()
+            .to_string()
+            .into(),
+    );
+    store.commit(&latest).unwrap();
+    seed(
+        &paths,
+        "The field guide reads better with sketches in the margins.",
+        "2026-11-11T09:00:00Z",
+    );
+    seed(
+        &paths,
+        "Idea: start the guide with the first bird I heard this spring.",
+        "2026-10-20T09:00:00Z",
+    );
+    seed(
+        &paths,
+        "How do starlings agree on a direction?",
+        "2026-11-09T09:00:00Z",
+    );
+    let last_path = seed(
+        &paths,
+        "Could the smallest prototype work offline?",
+        "2026-11-08T09:00:00Z",
+    );
+    let last_id = store.read(&last_path).unwrap().1.id().unwrap();
+
+    let summary = panel(home.path(), &[tap("view-summary")]);
+    let sections = rect(summary.element("sections").unwrap());
+    let last_line = rect(summary.element(&format!("original-{last_id}")).unwrap());
+    assert!(
+        last_line[1] >= sections[1] && last_line[1] + last_line[3] <= sections[1] + sections[3],
+        "final Open questions line must fit inside sections without clipping: {last_line:?} in {sections:?}"
+    );
+
+    let (home, paths) = self::home();
+    let store = Store::new(paths.clone());
+    let unbroken = "https://example.com/very/long/unbroken/path/without/any/spaces/at/all/to/check/clipping/behavior/in/sigil/panel/reading_view.rs";
+    let note_path = seed(&paths, unbroken, "2026-11-12T10:00:00Z");
+    let note_id = store.read(&note_path).unwrap().1.id().unwrap();
+    let key_name = format!("original-{note_id}");
+
+    let collapsed = panel(home.path(), &[tap("view-summary")]);
+    let collapsed_line = rect(collapsed.element(&key_name).unwrap());
+    assert_eq!(collapsed_line[3], 23.0, "unpicked row stays one line");
+
+    let picked = panel(home.path(), &[tap("view-summary"), key("Down")]);
+    let picked_line = rect(picked.element(&key_name).unwrap());
+    let date = rect(
+        elements(&picked.tree)
+            .iter()
+            .find(|e| e["text"] == "Yesterday")
+            .unwrap(),
+    );
+    assert!(
+        picked_line[3] > 23.0,
+        "picked unbroken title wraps: {picked_line:?}"
+    );
+    assert!(
+        picked_line[0] + picked_line[2] <= date[0],
+        "wrapped title stays clear of date: {picked_line:?} vs {date:?}"
+    );
+}
+
+#[test]
+fn notes_list_and_history_wrap_unbroken_paths_without_colliding_with_actions() {
+    let (home, paths) = home();
+    let unbroken = "https://example.com/very/long/unbroken/path/without/any/spaces/at/all/to/check/clipping/behavior/in/sigil/panel/notes_view.rs";
+    seed(&paths, unbroken, NOW);
+
+    let collapsed = panel(home.path(), &[]);
+    let collapsed_title = rect(collapsed.element("title").unwrap());
+    let action = rect(collapsed.element("action-link").unwrap());
+    assert_eq!(collapsed_title[3], 20.0, "unpicked row stays one line");
+    assert!(
+        collapsed_title[0] + collapsed_title[2] < action[0],
+        "unpicked title stays clear of trailing actions: {collapsed_title:?} vs {action:?}"
+    );
+
+    let picked = panel(home.path(), &[key("Down")]);
+    let picked_title = rect(picked.element("title").unwrap());
+    let picked_action = rect(picked.element("action-link").unwrap());
+    assert!(
+        picked_title[3] > 20.0,
+        "picked unbroken URL wraps inside its column: {picked_title:?}"
+    );
+    assert!(
+        picked_title[0] + picked_title[2] <= picked_action[0],
+        "wrapped note stays clear of trailing actions: {picked_title:?} vs {picked_action:?}"
+    );
+
+    let history = panel(home.path(), &[key("Down"), cmd("Enter")]);
+    let list = rect(history.element("list").unwrap());
+    let body = rect(
+        elements(&history.tree)
+            .iter()
+            .find(|e| e["text"] == unbroken)
+            .unwrap(),
+    );
+    assert!(body[3] > 22.0, "history wraps unbroken text: {body:?}");
+    assert!(
+        body[0] + body[2] <= list[0] + list[2],
+        "history text stays inside list: {body:?} in {list:?}"
+    );
 }

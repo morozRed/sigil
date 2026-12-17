@@ -41,7 +41,7 @@ pub(super) fn landed_ribbon(brief: &Brief) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -68,7 +68,7 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
             .min_w(0.0);
         // Give the selected title the full width, with the note preview below it.
         let line = if picked {
-            col().gap(2.0).child(title.wrap())
+            col().gap(2.0).child(title.wrap_anywhere())
         } else {
             row().gap(COL_GAP).child(title.truncate())
         };
@@ -97,12 +97,16 @@ pub(super) fn resting_ribbon(state: &TabsState, brief: &Brief) -> El {
                     .as_ref()
                     .and_then(|k| state.notes.capture(k))
                     .map(|c| {
-                        text(c.title.clone())
+                        let preview = text(c.title.clone())
                             .font(RIBBON_TYPE)
                             .color(INK_3.into())
-                            .truncate()
                             .min_w(0.)
-                            .shrink()
+                            .shrink();
+                        if picked {
+                            preview.wrap_anywhere()
+                        } else {
+                            preview.truncate()
+                        }
                     }),
             );
         col()
@@ -135,7 +139,7 @@ fn resting_detail(thread: &ThreadRow, closed: bool) -> El {
                 .key("detail")
                 .font(DETAIL_TYPE)
                 .color(INK_2.into())
-                .wrap()
+                .wrap_anywhere()
         }))
         .child(
             row()
@@ -211,6 +215,7 @@ pub(super) fn context_hint() -> El {
     row()
         .key("context-hint")
         .role("button")
+        .w_full()
         .mt(6.0)
         .py(2.0)
         .radius(RADIUS)
@@ -227,6 +232,9 @@ pub(super) fn context_hint() -> El {
             text("Add your projects in context.md for sharper streams")
                 .key("context-hint-text")
                 .font(RIBBON_TYPE)
-                .color(INK_3.into()),
+                .color(INK_3.into())
+                .shrink()
+                .min_w(0.0)
+                .wrap_anywhere(),
         )
 }

@@ -305,6 +305,7 @@ pub fn button(
     let words = words.into();
     row()
         .key(key.into())
+        .min_w(0.)
         .label(words.clone())
         .role("button")
         .focusable(false)
@@ -380,7 +381,8 @@ pub fn body(panel: &Panel) -> El {
                 .key("parent")
                 .font(BODY)
                 .color(INK.into())
-                .truncate(),
+                .wrap_anywhere()
+                .max_lines(4),
             );
     }
     let Some(h) = &tabs.history else { return body };
@@ -452,6 +454,8 @@ pub fn body(panel: &Panel) -> El {
     let mut list = col()
         .key("list")
         .max_h(super::list_row::MAX_HEIGHT)
+        .scroll_edge_fade(14.)
+        .scroll_margin(14.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -505,7 +509,7 @@ pub fn body(panel: &Panel) -> El {
                 text(tabs.notes.originals.get(&id).unwrap_or(&c.title).clone())
                     .font(BODY)
                     .color(if picked { INK } else { INK_2 }.into())
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         if picked {
             item = item.fill(SEG.into())

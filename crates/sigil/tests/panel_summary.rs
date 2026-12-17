@@ -12,6 +12,10 @@ fn summon() -> Value {
 }
 
 fn panel(home: &Path, opening: Value, events: &[Value]) -> Value {
+    panel_in_tz(home, "UTC", opening, events)
+}
+
+fn panel_in_tz(home: &Path, tz: &str, opening: Value, events: &[Value]) -> Value {
     let script = home.join("summary-lane.json");
     let tree = home.join("summary-tree.json");
     let ending = json!({"t": 2.5, "type": "mark", "name": "result"});
@@ -32,7 +36,7 @@ fn panel(home: &Path, opening: Value, events: &[Value]) -> Value {
         .env("SIGIL_LOGIN_PATH", "off")
         .env("SIGIL_HOME", home)
         .env("SIGIL_NOW", NOW)
-        .env("TZ", "UTC")
+        .env("TZ", tz)
         .env("SIGIL_REDUCE_MOTION", "1")
         .env_remove("SIGIL_PERF")
         .args(["panel", "--script"])
@@ -437,10 +441,12 @@ fn the_star_keeps_focus_and_local_captures_visible_during_first_refresh() {
     note.created = NOW.parse().unwrap();
     Store::new(paths.clone()).commit(&note).unwrap();
     let off = panel(home.path(), summon(), &[]);
+    let off_star = element(&off, "star");
+    assert_eq!(off_star["role"], "button");
+    assert_eq!(off_star["inert"], false);
     assert_eq!(
-        element(&off, "star")["inert"],
-        true,
-        "no summary agent, no button"
+        off_star["label"], "Configure summary in Settings",
+        "no summary agent still offers a button that opens Settings"
     );
 
     let yaml = format!(
@@ -611,4 +617,314 @@ fn parked_streams_fold_under_resting_and_a_blank_context_says_so() {
     fs::write(paths.context_file(), "- Role: engineer\n").unwrap();
     let filled = panel(home.path(), summon(), &[]);
     assert!(text(&filled, "context-hint-text").is_none());
+}
+
+/// Finds an element with `key` whose rect lies vertically inside `container`.
+fn rect_within(tree: &Value, key: &str, container: [f64; 4]) -> [f64; 4] {
+    tree["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|el| el["key"] == key)
+        .map(|el| serde_json::from_value::<[f64; 4]>(el["rect"].clone()).unwrap())
+        .find(|r| r[1] >= container[1] - 0.5 && r[1] + r[3] <= container[1] + container[3] + 0.5)
+        .unwrap_or_else(|| panic!("{key} inside {container:?}"))
+}
+
+#[test]
+fn expanded_stream_uses_rail_local_times_compact_step_and_first_line_alignment() {
+    let home = tempfile::tempdir().unwrap();
+    with_fake_agent(home.path(), REPLY);
+    let state = json!({
+        "format": 6, "updated": "2026-11-13T08:30:00Z", "reduced": [],
+        "attempted": "2026-11-13T08:30:00Z", "next_thread": 5, "next_stream": 2,
+        "focus": null, "plan": null,
+        "streams": [
+            {"id": 1, "name": "Release", "gist": "Review #482, then the flaky CI test"}
+        ],
+        "threads": [
+            {
+                "id": 1, "title": "Review requested on #482, retry policy",
+                "status": "open", "with": "you", "stream": 1,
+                "next": "verify backoff cap before merge", "due": null,
+                "cites": [{"key": {"path": "a.md"}, "at": "2026-11-13T08:03:00Z", "author": "user"}]
+            },
+            {
+                "id": 2, "title": "Flaky CI test is blocking the release",
+                "status": "open", "with": "you", "stream": 1,
+                "next": null, "due": null,
+                "cites": [{"key": {"path": "b.md"}, "at": "2026-11-13T08:03:00Z", "author": "user"}]
+            },
+            {
+                "id": 3,
+                "title": "Investigate why macOS and Linux release runners time out when parallel cache restoration hits superlongidentifierwithoutanybreakshereatall",
+                "status": "open", "with": "you", "stream": 1,
+                "next": null, "due": null,
+                "cites": [{"key": {"path": "c.md"}, "at": "2026-11-13T07:45:00Z", "author": "user"}]
+            },
+            {
+                "id": 4, "title": "Agent-only changelog sweep",
+                "status": "open", "with": "agent", "stream": 1,
+                "next": null, "due": null,
+                "cites": [{"key": {"path": "d.md"}, "at": "2026-11-13T07:30:00Z", "author": "agent"}]
+            }
+        ]
+    });
+    let dir = home.path().join("state/summary");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+
+    // Europe/Berlin in November is CET (UTC+1): 08:03Z -> 09:03, 07:45Z -> 08:45.
+    let click_stream = json!({"t": 1.0, "type": "tap", "key": "stream-s1"});
+    let open = panel_in_tz(
+        home.path(),
+        "Europe/Berlin",
+        summon(),
+        std::slice::from_ref(&click_stream),
+    );
+
+    assert_eq!(text(&open, "summary-chevron-0").as_deref(), Some("▾"));
+    assert_eq!(text(&open, "summary-count-0").as_deref(), Some("· 4"));
+    assert_eq!(
+        text(&open, "summary-gist-0").as_deref(),
+        Some("Review #482, then the flaky CI test")
+    );
+    assert_eq!(
+        text(&open, "summary-thread-time-0-0").as_deref(),
+        Some("09:03")
+    );
+    assert_eq!(
+        text(&open, "summary-thread-time-0-1").as_deref(),
+        Some("09:03")
+    );
+    assert_eq!(
+        text(&open, "summary-thread-time-0-2").as_deref(),
+        Some("08:45")
+    );
+    assert!(
+        text(&open, "summary-thread-time-0-3").is_none(),
+        "agent-only thread with missing latest_capture_at omits time text"
+    );
+
+    let sections = rect(&open, "sections");
+    let header = rect(&open, "stream-s1");
+    let threads = rect(&open, "stream-threads-s1");
+    assert!(
+        (threads[0] - (header[0] + 10.0)).abs() <= 0.5,
+        "rail sits ~10pt from header left: header={header:?}, threads={threads:?}"
+    );
+    assert!(
+        (threads[1] - (header[1] + header[3])).abs() <= 0.5,
+        "rail starts flush below header: header={header:?}, threads={threads:?}"
+    );
+    assert!(
+        threads[0] + threads[2] <= header[0] + header[2] + 0.5,
+        "rail container must not overflow header right edge: header={header:?}, threads={threads:?}"
+    );
+
+    let time0 = rect(&open, "summary-thread-time-0-0");
+    let title0 = rect(&open, "summary-thread-0-0");
+    let row0 = rect(&open, "thread-t1");
+    let row1 = rect(&open, "thread-t2");
+    assert!(
+        (time0[0] - (threads[0] + 14.0)).abs() <= 0.5,
+        "time has 14pt inset from rail: threads={threads:?}, time0={time0:?}"
+    );
+    assert!(
+        (time0[2] - 40.0).abs() <= 0.5,
+        "time column is 40pt wide: time0={time0:?}"
+    );
+    assert!(
+        (title0[0] - (time0[0] + time0[2] + 12.0)).abs() <= 0.5,
+        "12pt gap between time and title: time0={time0:?}, title0={title0:?}"
+    );
+    let step = row1[1] - row0[1];
+    assert!(
+        (step - 25.0).abs() <= 1.5,
+        "compact ~25pt row step between single-line child rows: row0={row0:?}, row1={row1:?}, step={step}"
+    );
+
+    // Long wrapping title aligns time and meta to its first line and stays within sections.
+    let row_long = rect(&open, "thread-t3");
+    let time_long = rect(&open, "summary-thread-time-0-2");
+    let title_long = rect(&open, "summary-thread-0-2");
+    let meta_long = rect_within(&open, "meta", row_long);
+    assert!(
+        title_long[3] > title0[3],
+        "long nested title wraps: title0={title0:?}, title_long={title_long:?}"
+    );
+    assert!(
+        title_long[0] + title_long[2] <= sections[0] + sections[2] + 0.5,
+        "wrapped nested title stays inside sections: {title_long:?} in {sections:?}"
+    );
+    assert!(
+        (time_long[1] - title_long[1]).abs() <= 0.5,
+        "time aligns to first line of wrapped title: time={time_long:?}, title={title_long:?}"
+    );
+    assert!(
+        (meta_long[1] - title_long[1]).abs() <= 1.5,
+        "meta aligns to first line of wrapped title: meta={meta_long:?}, title={title_long:?}"
+    );
+
+    // Missing latest_capture_at keeps the title aligned with sibling titles.
+    let title_missing = rect(&open, "summary-thread-0-3");
+    assert!(
+        (title_missing[0] - title0[0]).abs() <= 0.5,
+        "missing-time row aligns title with timed siblings: title0={title0:?}, missing={title_missing:?}"
+    );
+
+    // Picking a child keeps the open header expanded (chevron + count) and aligns detail under title.
+    let click_child = json!({"t": 1.6, "type": "tap", "key": "thread-t1"});
+    let child_picked = panel_in_tz(
+        home.path(),
+        "Europe/Berlin",
+        summon(),
+        &[click_stream, click_child],
+    );
+    assert_eq!(
+        text(&child_picked, "summary-chevron-0").as_deref(),
+        Some("▾")
+    );
+    assert_eq!(
+        text(&child_picked, "summary-count-0").as_deref(),
+        Some("· 4")
+    );
+    let picked_title = rect(&child_picked, "summary-thread-0-0");
+    let detail = rect(&child_picked, "detail");
+    assert!(
+        detail[1] >= picked_title[1] + picked_title[3] - 0.5,
+        "detail sits under child title: detail={detail:?}, title={picked_title:?}"
+    );
+    assert!(
+        (detail[0] - picked_title[0]).abs() <= 0.5,
+        "detail aligns under child title: detail={detail:?}, title={picked_title:?}"
+    );
+    assert_eq!(element(&child_picked, "field")["focused"], true);
+}
+
+#[test]
+fn project_summary_long_strings_wrap_and_actions_fit_without_clipping() {
+    let home = tempfile::tempdir().unwrap();
+    with_fake_agent(home.path(), REPLY);
+    let state = json!({
+        "format": 6, "updated": "2026-11-13T08:30:00Z", "reduced": [],
+        "attempted": "2026-11-13T08:30:00Z", "next_thread": 4, "next_stream": 3,
+        "focus": null, "plan": null,
+        "streams": [
+            {
+                "id": 1,
+                "name": "Platform Infrastructure and Release Pipeline Hardening",
+                "gist": "Audit https://example.com/very/long/unbroken/pipeline/path/for/release-verification before tagging"
+            },
+            {
+                "id": 2,
+                "name": "Agent Background",
+                "gist": "Automated sweeps"
+            }
+        ],
+        "threads": [
+            {
+                "id": 1, "title": "Verify signing step",
+                "status": "open", "with": "you", "stream": 1,
+                "next": null, "due": "2026-11-13",
+                "cites": [{"key": {"path": "a.md"}, "at": "2026-11-13T08:00:00Z", "author": "user"}]
+            },
+            {
+                "id": 2,
+                "title": "REVIEW STORAGE MIGRATION AND BUCKET POLICY https://example.com/archive/retention-policy-2026-11",
+                "status": "open", "with": "you", "stream": null,
+                "next": "confirm retention window with storage owners", "due": "2026-11-14",
+                "cites": [{"key": {"path": "b.md"}, "at": "2026-11-13T08:15:00Z", "author": "user"}]
+            },
+            {
+                "id": 3, "title": "Agent-only sweep",
+                "status": "open", "with": "agent", "stream": 2,
+                "next": null, "due": null,
+                "cites": [{"key": {"path": "c.md"}, "at": "2026-11-13T08:20:00Z", "author": "agent"}]
+            }
+        ]
+    });
+    let dir = home.path().join("state/summary");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+
+    // Expand stream 1 and verify long header strings wrap cleanly inside sections,
+    // and all four thread actions fit without clipping or overlap.
+    let click_s1 = json!({"t": 1.0, "type": "tap", "key": "stream-s1"});
+    let s1_open = panel(home.path(), summon(), &[click_s1]);
+    let sections = rect(&s1_open, "sections");
+    let hdr_name = rect(&s1_open, "summary-stream-0");
+    let hdr_gist = rect(&s1_open, "summary-gist-0");
+    assert!(
+        hdr_name[3] > 22.0 && hdr_gist[3] > 22.0,
+        "expanded stream header wraps long name and gist: name={hdr_name:?}, gist={hdr_gist:?}"
+    );
+    assert!(
+        hdr_name[0] >= sections[0] && hdr_gist[0] + hdr_gist[2] <= sections[0] + sections[2] + 0.5,
+        "header text stays inside sections: name={hdr_name:?}, gist={hdr_gist:?} in {sections:?}"
+    );
+
+    let child_row = rect(&s1_open, "thread-t1");
+    let actions = ["action-edit", "action-done", "action-drop", "action-notes"]
+        .map(|k| rect_within(&s1_open, k, child_row));
+    for (idx, a) in actions.iter().enumerate() {
+        assert!(a[2] > 10.0 && a[3] > 10.0, "action {idx} has size: {a:?}");
+        assert!(
+            a[0] >= child_row[0] && a[0] + a[2] <= child_row[0] + child_row[2] + 0.5,
+            "action {idx} fits inside row: {a:?} in {child_row:?}"
+        );
+    }
+    for pair in actions.windows(2) {
+        assert!(
+            pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
+            "actions must not overlap: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+
+    // Pick standalone thread and verify its long title wraps instead of clipping at 172pt,
+    // and its actions also fit without clipping.
+    let click_standalone = json!({"t": 1.0, "type": "tap", "key": "thread-t2"});
+    let picked = panel(home.path(), summon(), &[click_standalone]);
+    let sections = rect(&picked, "sections");
+    let standalone_row = rect(&picked, "thread-t2");
+    let standalone_title = rect(&picked, "summary-stream-1");
+    let standalone_detail = rect(&picked, "detail");
+    assert!(
+        standalone_title[3] > 22.0,
+        "selected standalone title wraps instead of clipping: {standalone_title:?}"
+    );
+    assert!(
+        standalone_title[0] + standalone_title[2] <= sections[0] + sections[2] + 0.5
+            && standalone_detail[0] + standalone_detail[2] <= sections[0] + sections[2] + 0.5,
+        "selected standalone stays inside sections: title={standalone_title:?}, detail={standalone_detail:?}, sections={sections:?}"
+    );
+    let standalone_actions = ["action-edit", "action-done", "action-drop", "action-notes"]
+        .map(|k| rect_within(&picked, k, standalone_row));
+    for pair in standalone_actions.windows(2) {
+        assert!(
+            pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
+            "standalone actions must not overlap: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    assert!(
+        standalone_actions[3][0] + standalone_actions[3][2]
+            <= standalone_row[0] + standalone_row[2] + 0.5,
+        "standalone notes action fits inside row: {:?} in {standalone_row:?}",
+        standalone_actions[3]
+    );
+
+    // Expanding an all-agent-only stream (no latest_capture_at on any thread) omits the time gutter cleanly.
+    let click_s2 = json!({"t": 1.0, "type": "tap", "key": "stream-s2"});
+    let s2_open = panel(home.path(), summon(), &[click_s2]);
+    assert!(text(&s2_open, "summary-thread-time-2-0").is_none());
+    let s2_threads = rect(&s2_open, "stream-threads-s2");
+    let s2_title = rect(&s2_open, "summary-thread-2-0");
+    assert!(
+        (s2_title[0] - (s2_threads[0] + 14.0)).abs() <= 0.5,
+        "all-missing-time stream omits empty time gutter: threads={s2_threads:?}, title={s2_title:?}"
+    );
 }

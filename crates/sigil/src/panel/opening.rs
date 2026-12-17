@@ -293,6 +293,8 @@ struct Star {
     left: f32,
     /// Turns done, 0 to 1. The star turns minus 360 degrees once.
     turn: f32,
+    /// Solid orange silhouette fill held statically (for Reduce Motion busy/click feedback).
+    filled: bool,
 }
 
 impl Pose {
@@ -313,6 +315,7 @@ impl Pose {
             drawn: 1.0,
             left: STAR_LEFT,
             turn: 1.0,
+            filled: false,
         },
     };
 
@@ -358,6 +361,7 @@ impl Pose {
                 drawn: curve(DRAW, 0.0, ms(260.0)),
                 left: lerp(star_from, STAR_LEFT, roll),
                 turn: roll,
+                filled: false,
             },
         }
     }
@@ -367,6 +371,14 @@ impl Pose {
     pub fn spun(mut self, turn: f32) -> Pose {
         if self.extended && turn != 0.0 {
             self.star.turn += turn;
+        }
+        self
+    }
+
+    /// Holds the settled star's silhouette filled orange statically (for Reduce Motion feedback).
+    pub fn filled(mut self, filled: bool) -> Pose {
+        if self.extended && filled {
+            self.star.filled = true;
         }
         self
     }
@@ -446,7 +458,19 @@ impl Pose {
             Some(button) if self.extended => button(star),
             _ => star.inert(),
         };
-        let star = owned(star).child(badge::star(self.star.drawn, self.star.turn));
+        let fill = owned(
+            badge::star_fill(self.star.turn)
+                .key("star-fill")
+                .absolute(0.0, 0.0),
+        )
+        .opacity_motion(Anim::INSTANT);
+        let fill = if self.star.filled {
+            fill.opacity(1.0)
+        } else {
+            fill.group_opacity(0.0, 1.0)
+        };
+        let outline = owned(badge::star(self.star.drawn, self.star.turn).key("star-outline"));
+        let star = owned(star).child(fill).child(outline);
 
         // The window is as tall as the root's in-flow children, and the shell is out of flow
         // until it lands, so a strut keeps the window at the settled field row meanwhile.

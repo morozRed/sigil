@@ -27,6 +27,8 @@ mod search;
 mod settings_host;
 mod settings_io;
 mod spin;
+#[cfg(test)]
+mod star_tests;
 mod state;
 mod summary_view;
 mod tabs;
@@ -140,8 +142,12 @@ impl Host {
                 Effect::RefreshAgents => self.panel.tabs.agents.request(),
                 Effect::RefreshHooks => self.panel.tabs.hooks.request(),
                 Effect::RefreshSummary => self.panel.tabs.request_summary(),
-                Effect::AdvanceSummary => self.panel.tabs.today_summary.advance_now(),
-                Effect::RebuildSummary => self.panel.tabs.today_summary.rebuild_now(),
+                Effect::AdvanceSummary => {
+                    self.request_summary_now(false);
+                }
+                Effect::RebuildSummary => {
+                    self.request_summary_now(true);
+                }
                 Effect::RefreshTracking => self.panel.tabs.settings.request(),
                 Effect::ApplyEdit(edit) => self.apply_edit(edit),
                 Effect::CheckAgent(id) => self.check_agent(id, tx),
@@ -324,6 +330,64 @@ impl Host {
         }
     }
 
+    /// Runs an immediate summary advance or rebuild and clears the new-note debounce only when
+    /// the worker accepts the request.
+    fn request_summary_now(&mut self, rebuild: bool) -> bool {
+        let accepted = if rebuild {
+            self.panel.tabs.today_summary.rebuild_now()
+        } else {
+            self.panel.tabs.today_summary.advance_now()
+        };
+        if accepted {
+            self.panel.clear_summary_debounce();
+        }
+        accepted
+    }
+
+    pub(super) fn press_star(&mut self, rebuild: bool, tx: &mut Tx) {
+        self.press_star_with_motion(rebuild, opening::animates(), tx);
+    }
+
+    fn press_star_with_motion(&mut self, rebuild: bool, animates: bool, tx: &mut Tx) {
+        if self.panel.tabs.today_summary.enabled() {
+            let accepted = self.request_summary_now(rebuild);
+            if let Some(after) = self.spin.nudge(self.now(tx), animates) {
+                tx.wake_after(after);
+            }
+            if !animates && accepted {
+                let words = if rebuild {
+                    "Rebuilding summary"
+                } else {
+                    "Refreshing summary"
+                };
+                self.run([Effect::Toast(words.to_owned())], tx);
+            }
+            tx.focus("field", false);
+            return;
+        }
+        if self.panel.holds_note() {
+            self.run(
+                [Effect::Toast(
+                    "Choose a summary agent in Settings".to_owned(),
+                )],
+                tx,
+            );
+            tx.focus("field", false);
+            return;
+        }
+        let effect = self.panel.select_tab(tabs::Tab::Settings);
+        let row = format!("setting-{}", sigil_core::Setting::SummaryAgent.key());
+        self.panel.tabs.settings.picked = Some(row.clone());
+        self.run(
+            effect.into_iter().chain([
+                Effect::RevealRow(row),
+                Effect::Toast("Choose a summary agent".to_owned()),
+            ]),
+            tx,
+        );
+        tx.focus("field", false);
+    }
+
     pub(super) fn on_field_layout(&mut self, height: f32, tx: &mut Tx) {
         let now = self.now(tx);
         let animate = opening::animates() && self.panel.opening.stage >= opening::Stage::Full;
@@ -457,14 +521,16 @@ fn poll(s: &mut Host, clock: f64, tx: &mut Tx) -> bool {
 }
 
 /// Turns the star while the summary agent reads or a hook the user started runs, and asks for
-/// frames only until it rests again.
+/// frames only until it rests again. Under Reduce Motion, holds a static filled state instead.
 fn spin_tick(s: &mut Host, now: Instant, tx: &mut Tx) -> bool {
-    let busy = s.panel.shown && opening::animates() && s.panel.tabs.busy();
-    let on = s.spin.update(busy, now);
-    if on {
-        tx.wake_after(spin::FRAME);
+    if !s.panel.shown {
+        return s.spin.stop();
     }
-    on
+    let step = s.spin.update(s.panel.tabs.busy(), opening::animates(), now);
+    if let Some(after) = step.wake {
+        tx.wake_after(after);
+    }
+    step.redraw
 }
 
 /// Plays the close while the panel is still on screen, and hides it at the end. A summon during

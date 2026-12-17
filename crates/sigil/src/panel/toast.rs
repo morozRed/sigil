@@ -21,6 +21,10 @@ pub const UNDO_FOR: Duration = Duration::from_secs(5);
 /// The design's `transition: opacity 150ms * var(--k)`.
 const FADE_SECONDS: f32 = 0.15 * K;
 
+/// Cap the toast so a long user-supplied hook or agent name truncates and leaves room for the
+/// capture field.
+const MAX_WIDTH: f32 = 300.0;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
     pub until: Instant,
@@ -82,6 +86,8 @@ pub fn text(toast: &Option<Toast>) -> Option<El> {
             .key("toast")
             .font(TextStyle::new(12.5, 400.0))
             .color(INK_2.into())
+            .truncate()
+            .max_w(MAX_WIDTH)
             .transition(Transition {
                 springs: SpringPair::new(fade, fade),
                 ..Transition::opacity()

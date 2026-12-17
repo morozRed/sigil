@@ -1,7 +1,7 @@
 //! The Today Summary in the panel: a worker thread that runs the Summary when the panel asks,
 //! and hands back what to show. It never runs on its own, so a hidden panel costs nothing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -77,23 +77,25 @@ impl TodaySummary {
 
     /// Rebuilds the Summary from every note now, whatever `summary.refresh_minutes` says. A run
     /// already asking the agent is left to finish, and the lock keeps a run from the CLI from
-    /// being doubled.
-    pub fn rebuild_now(&self) {
-        if !self.busy() {
-            self.enqueue(RefreshMode::Rebuild);
+    /// being doubled. Returns whether a rebuild was queued.
+    pub fn rebuild_now(&self) -> bool {
+        if self.busy() {
+            return false;
         }
+        self.enqueue(RefreshMode::Rebuild)
     }
 
     /// Reads the new notes now, whatever `summary.refresh_minutes` says. During a run it waits
-    /// its turn, since that run may have started before the newest note.
-    pub fn advance_now(&self) {
-        self.enqueue(RefreshMode::Advance);
+    /// its turn, since that run may have started before the newest note. Returns whether a run
+    /// was queued.
+    pub fn advance_now(&self) -> bool {
+        self.enqueue(RefreshMode::Advance)
     }
 
-    fn enqueue(&self, mode: RefreshMode) {
-        if let Some(worker) = &self.worker {
-            worker.enqueue(self.waker.clone(), mode);
-        }
+    fn enqueue(&self, mode: RefreshMode) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.enqueue(self.waker.clone(), mode))
     }
 
     /// Shows the thread done or dropped at once, until a run that started after `at` lands.
@@ -114,11 +116,13 @@ impl TodaySummary {
             .map(|(_, kind, _)| *kind)
     }
 
-    /// The agent is reading new notes.
+    /// The agent is reading new notes, or an explicit refresh/rebuild is in flight.
     pub fn busy(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| worker.asking.load(Ordering::Relaxed))
+        self.worker.as_ref().is_some_and(|worker| {
+            worker.asking.load(Ordering::Relaxed)
+                || worker.manual_done.load(Ordering::Acquire)
+                    < worker.manual_pending.load(Ordering::Acquire)
+        })
     }
 
     /// Reads the new notes, unless the agent was asked within `summary.refresh_minutes`.
@@ -204,6 +208,8 @@ enum RefreshMode {
 struct Request {
     waker: Option<rune::Waker>,
     mode: RefreshMode,
+    /// Non-zero for explicit `advance_now` / `rebuild_now` requests.
+    manual_seq: u64,
 }
 
 #[derive(Default)]
@@ -213,15 +219,22 @@ struct Pending {
 }
 
 impl Pending {
-    fn push(&mut self, waker: Option<rune::Waker>, mode: RefreshMode) {
+    fn push(&mut self, waker: Option<rune::Waker>, mode: RefreshMode, manual_seq: u64) {
         match &mut self.request {
             Some(queued) => {
                 queued.mode = queued.mode.max(mode);
+                queued.manual_seq = queued.manual_seq.max(manual_seq);
                 if waker.is_some() {
                     queued.waker = waker;
                 }
             }
-            None => self.request = Some(Request { waker, mode }),
+            None => {
+                self.request = Some(Request {
+                    waker,
+                    mode,
+                    manual_seq,
+                })
+            }
         }
     }
 }
@@ -237,6 +250,10 @@ struct Worker {
     failed: Arc<AtomicBool>,
     /// A job is asking the agent. Set at its first prompt and cleared when it ends.
     asking: Arc<AtomicBool>,
+    /// Sequence number of the newest manual refresh/rebuild enqueued.
+    manual_pending: Arc<AtomicU64>,
+    /// Sequence number of the newest manual refresh/rebuild finished by the worker.
+    manual_done: Arc<AtomicU64>,
     /// Read by the worker at the start of each job, never by a frame.
     context_blank: Arc<AtomicBool>,
     #[cfg(test)]
@@ -250,14 +267,20 @@ enum Phase {
 }
 
 impl Worker {
-    fn enqueue(&self, waker: Option<rune::Waker>, mode: RefreshMode) {
+    fn enqueue(&self, waker: Option<rune::Waker>, mode: RefreshMode) -> bool {
         let (lock, wake) = &*self.pending;
         let mut pending = lock.lock().unwrap();
         if pending.stopped {
-            return;
+            return false;
         }
-        pending.push(waker, mode);
+        let manual_seq = if mode == RefreshMode::Throttled {
+            0
+        } else {
+            self.manual_pending.fetch_add(1, Ordering::AcqRel) + 1
+        };
+        pending.push(waker, mode, manual_seq);
         wake.notify_one();
+        true
     }
 
     fn spawn(paths: Paths, config: Config) -> std::io::Result<Worker> {
@@ -276,6 +299,9 @@ impl Worker {
         let failing = failed.clone();
         let asking = Arc::new(AtomicBool::new(false));
         let asked = asking.clone();
+        let manual_pending = Arc::new(AtomicU64::new(0));
+        let manual_done = Arc::new(AtomicU64::new(0));
+        let done = manual_done.clone();
         let context_blank = Arc::new(AtomicBool::new(false));
         let blank = context_blank.clone();
         let thread = std::thread::Builder::new()
@@ -283,7 +309,11 @@ impl Worker {
             .spawn(move || {
                 let (lock, wake) = &*jobs;
                 loop {
-                    let Request { waker, mode } = {
+                    let Request {
+                        waker,
+                        mode,
+                        manual_seq,
+                    } = {
                         let mut pending = lock.lock().unwrap();
                         loop {
                             if pending.stopped || cancelled.try_recv() != Ok(None) {
@@ -346,7 +376,12 @@ impl Worker {
                             run(&paths, &now, Run::Advance { throttle }, ask, &publish)
                         }
                     };
-                    if asked.swap(false, Ordering::Relaxed) {
+                    let mut should_wake = asked.swap(false, Ordering::Relaxed);
+                    if manual_seq > 0 {
+                        done.store(manual_seq, Ordering::Release);
+                        should_wake = true;
+                    }
+                    if should_wake {
                         wake();
                     }
                     // The status reads the agent's record and may probe the login PATH, so it is
@@ -385,6 +420,8 @@ impl Worker {
             phase,
             failed,
             asking,
+            manual_pending,
+            manual_done,
             context_blank,
             #[cfg(test)]
             thread: Some(thread),

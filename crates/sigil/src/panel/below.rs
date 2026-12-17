@@ -424,7 +424,8 @@ fn summary_body(state: &TabsState, tab: Tab) -> El {
                 .key(format!("summary-line-{at}"))
                 .font(SUMMARY_TYPE)
                 .color(INK_2.into())
-                .max_lines(1)
+                .wrap_anywhere()
+                .max_lines(3)
                 .mt(if at == 0 { 0.0 } else { SUMMARY_GAP })
         }))
 }
@@ -456,6 +457,7 @@ pub fn empty_line(words: &str) -> El {
         .key("empty")
         .font(LABEL_TYPE)
         .color(INK_3.into())
+        .wrap()
 }
 
 fn footer(foot: Foot, status: String, actions: Option<El>) -> El {
@@ -513,7 +515,7 @@ fn footer(foot: Foot, status: String, actions: Option<El>) -> El {
             keys.push(act("⌘O", "open", cmd(Key::Command('o'))));
             if actions.is_none() {
                 keys.push(act("⌘⌫", "delete", cmd(Key::Backspace)));
-                keys.push(key("← →", "day").px(4.0));
+                keys.push(key("← →", "day").key("key-day").px(4.0));
             }
         }
         Foot::Search { typed } => {
@@ -557,7 +559,7 @@ fn footer(foot: Foot, status: String, actions: Option<El>) -> El {
         foot,
         Foot::Thought(_) | Foot::Hooks | Foot::Notes | Foot::Thread | Foot::Search { .. }
     ) {
-        keys.push(key("⌘1–4", "switch").px(4.0));
+        keys.push(key("⌘1–4", "switch").key("key-switch").px(4.0));
     }
     let esc = match foot {
         Foot::FollowUp => "cancel",
@@ -577,6 +579,7 @@ fn footer(foot: Foot, status: String, actions: Option<El>) -> El {
                 .px(FOOT_SIDE - 4.0)
                 .gap(FOOT_GAP)
                 .center_y()
+                .instant_changes()
                 .children(actions)
                 .child(
                     text(status)

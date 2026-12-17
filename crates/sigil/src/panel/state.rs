@@ -467,6 +467,10 @@ impl Panel {
         vec![Effect::Wake(SUMMARY_DEBOUNCE)]
     }
 
+    pub fn clear_summary_debounce(&mut self) {
+        self.summary_debounce = None;
+    }
+
     pub fn on_summary_due(&mut self, now: Instant) -> Vec<Effect> {
         match self.summary_debounce {
             Some(due) if due <= now => {

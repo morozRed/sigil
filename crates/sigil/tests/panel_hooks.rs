@@ -258,3 +258,101 @@ fn two_downs_pick_the_second_hook() {
         .collect();
     assert_eq!(highlighted, [1], "two Downs pick the second row");
 }
+
+#[test]
+fn long_hook_title_and_field_values_wrap_without_crushing_labels() {
+    let dir = scratch("panel-hooks-long-wrap");
+    let home = dir.join("home");
+    let long_title = "weekly-engineering-digest-and-architecture-summary-across-every-active-repository-without-spaces-at-all";
+    hook(&home, "digest", long_title, CHANGELOG);
+
+    let run = |events: serde_json::Value, name: &str| -> Value {
+        let script = dir.join(format!("{name}-lane.json"));
+        let out = dir.join(format!("{name}-tree.json"));
+        fs::write(
+            &script,
+            serde_json::json!({
+                "displays": [{"id": 1, "frame": [0, 0, 1280, 800], "scale": 2, "primary": true}],
+                "events": events,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let res = Command::new(env!("CARGO_BIN_EXE_sigil"))
+            .env("SIGIL_LOGIN_PATH", "off")
+            .env("SIGIL_HOME", &home)
+            .env("SIGIL_NOW", FRIDAY_EVENING)
+            .env("TZ", "America/Chicago")
+            .env("SIGIL_REDUCE_MOTION", "1")
+            .env_remove("SIGIL_PERF")
+            .args(["panel", "--script"])
+            .arg(&script)
+            .args(["--realtime", "--tree"])
+            .arg(&out)
+            .args(["--at", "mark:end"])
+            .output()
+            .expect("sigil starts");
+        assert!(
+            res.status.success(),
+            "{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        serde_json::from_slice(&fs::read(&out).unwrap()).unwrap()
+    };
+
+    let summary = run(
+        serde_json::json!([
+            {"t": 0.3, "type": "shortcut", "chord": "cmd+shift+space"},
+            {"t": 1.2, "type": "key", "name": "3", "cmd": true},
+            {"t": 1.6, "type": "tap", "key": "view-summary"},
+            {"t": 2.2, "type": "mark", "name": "end"}
+        ]),
+        "summary",
+    );
+    let summary_line: [f64; 4] = serde_json::from_value(
+        elements(&summary)
+            .iter()
+            .find(|e| e["key"] == "summary-line-0")
+            .unwrap()["rect"]
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        summary_line[3] > 27.0,
+        "hooks summary line wraps instead of clipping at one line: {summary_line:?}"
+    );
+
+    let expanded = run(
+        serde_json::json!([
+            {"t": 0.3, "type": "shortcut", "chord": "cmd+shift+space"},
+            {"t": 1.2, "type": "key", "name": "3", "cmd": true},
+            {"t": 1.5, "type": "tap", "key": "view-list"},
+            {"t": 1.8, "type": "key", "name": "Down"},
+            {"t": 2.1, "type": "key", "name": "Right"},
+            {"t": 2.4, "type": "key", "name": "Down"},
+            {"t": 2.7, "type": "key", "name": "Down"},
+            {"t": 3.2, "type": "mark", "name": "end"}
+        ]),
+        "expanded",
+    );
+    let field_cell = |key: &str| -> [f64; 4] {
+        let el = elements(&expanded)
+            .iter()
+            .find(|e| {
+                e["key"] == key
+                    && e["path"]
+                        .as_str()
+                        .is_some_and(|p| p.contains("digest.yaml·title/"))
+            })
+            .unwrap_or_else(|| panic!("title field {key} is in the tree"));
+        serde_json::from_value(el["rect"].clone()).unwrap()
+    };
+    let left = field_cell("left");
+    let right = field_cell("right");
+    assert!(left[2] > 20.0, "field label stays intact: {left:?}");
+    assert!(
+        left[0] + left[2] < right[0],
+        "label/value gap: {left:?} vs {right:?}"
+    );
+    assert!(right[3] > 20.0, "picked field value wraps: {right:?}");
+}

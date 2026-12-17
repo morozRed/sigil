@@ -365,6 +365,7 @@ fn naming_an_agent_for_the_summary_asks_twice() {
 fn the_built_in_agent_is_picked_by_its_label_and_confirmed_by_its_provider() {
     let (mut p, now) = settings("");
     open(&mut p, "setting-summary.agent");
+    assert_eq!(p.editing_label().as_deref(), Some("Summary agent"));
     let rows = p.settings_rows();
     assert_eq!(rows[1].left, "Claude Code");
     assert_eq!(
@@ -373,6 +374,11 @@ fn the_built_in_agent_is_picked_by_its_label_and_confirmed_by_its_provider() {
     );
     assert!(enter(&mut p).is_empty());
     assert!(default_model(&mut p).is_empty());
+    assert_eq!(
+        p.editing_label(),
+        None,
+        "confirming omits the chip so the full provider warning fits"
+    );
     assert_eq!(
         p.field_note().map(|n| n.words),
         Some("Sends your notes to Claude Code (Anthropic) · ↵ confirm · esc cancel".to_owned())
