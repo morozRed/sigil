@@ -10,4 +10,6 @@ export default defineConfig({
   cacheDir: "./.astro",
   trailingSlash: "never",
   integrations: [sitemap()],
+  // Safari before 18 only knows -webkit-backdrop-filter, which the default targets strip.
+  vite: { build: { cssTarget: ["safari16", "chrome111", "firefox126"] } },
 });

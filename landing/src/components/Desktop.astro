@@ -1,0 +1,184 @@
+---
+// The clutter: every app window in the film. scripts/story.ts opens, focuses and fills them from the time alone.
+import Icon from "./Icon.astro";
+import { CHAT, MAIL } from "../data/story";
+
+// Tabs nobody will ever go back to.
+const TABS = [212, 12, 148, 268, 44, 190, 330, 96, 228, 20, 172, 290, 60, 200, 350, 120, 250, 30, 160, 310, 80, 220];
+const HISTORY = [
+  { day: "Yesterday" },
+  { who: "Dev", hue: 212, time: "4:52 PM", text: "build 214 is green. shipping notes are in the doc" },
+  { day: "Today" },
+  { who: "Dev", hue: 212, time: "9:12 AM", text: "morning. the retro is due Friday, who’s writing it?" },
+  { who: "Mara", hue: 338, time: "9:13 AM", text: "not it" },
+  { who: "Jonas", hue: 158, time: "9:13 AM", text: "not it" },
+];
+const OLD_MAIL = [
+  { who: "Helen Voss", time: "Yesterday", subject: "Re: Contract", text: "Just following up on my follow-up. Did the redline reach you?" },
+  { who: "Atlas Scheduling", time: "Yesterday", subject: "Kickoff: new time proposed", text: "Tom Reyes proposed a new time for Kickoff. Accept or decline." },
+  { who: "Kestrel People Team", time: "Monday", subject: "Timesheets are due", text: "A reminder that February timesheets close today at 5 PM." },
+  { who: "Tom Reyes", time: "Monday", subject: "Re: Re: Kickoff", text: "Could we push a week? Half my team is out." },
+  { who: "Northwind Accounts", time: "2/24/26", subject: "Invoice 1042", text: "Please see the attached remittance query for invoice 1042." },
+  { who: "Helen Voss", time: "2/20/26", subject: "Contract", text: "Attached is the draft we discussed. No rush, but soon would be good." },
+];
+const NOTE_LIST = [
+  { title: "To do", when: "Yesterday", text: "call accountant, ask mara ab" },
+  { title: "todo NEW", when: "2/24/26", text: "1. helen contract 2. invoice" },
+  { title: "To do (real one)", when: "2/9/26", text: "thursday sync: what did we" },
+  { title: "Untitled", when: "1/30/26", text: "3." },
+  { title: "Q2 ideas", when: "1/12/26", text: "one place for everything??" },
+  { title: "wifi pw??", when: "12/4/25", text: "kestrel-guest / ask dev" },
+];
+const avatar = (hue: number) => `background:linear-gradient(140deg,hsl(${hue} 46% 62%),hsl(${hue + 40} 42% 40%))`;
+---
+
+<div class="film" id="film" aria-hidden="true" inert>
+  <!-- Browser, with far too many tabs -->
+  <section class="win web" id="w-web">
+    <header class="tb">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <Icon name="sidebar" class="tool wide-only" /><Icon name="back" class="tool" /><Icon name="forward" class="tool dim" />
+      <div class="url"><Icon name="lock" size={11} stroke={2} /><span id="web-url">wiki.kestrel.example</span><Icon name="reload" size={12} stroke={1.8} class="end" /><i class="load" id="web-load"></i></div>
+      <Icon name="share" class="tool wide-only" /><Icon name="plus" class="tool" /><Icon name="tabs" class="tool" />
+    </header>
+    <div class="tabstrip">
+      <span class="tab cur" id="web-tab0"><i class="fav" style="background:hsl(28 60% 52%)"></i><em>Launch checklist – Kestrel Wiki</em></span>
+      {TABS.map((h, i) => <span class="tab"><i class:list={["fav", { round: i % 3 === 1 }]} style={`background:hsl(${h} ${38 + (i % 4) * 9}% ${44 + (i % 5) * 5}%)`}></i></span>)}
+      <span class="tab new" id="web-tab1"><i class="fav round" style="background:hsl(262 48% 56%)"></i><em>LAUNCH-212 Export times out</em></span>
+    </div>
+    <div class="page wiki" id="web-wiki">
+      <small>Kestrel Wiki › Launches › 4.0</small>
+      <h3>Launch checklist</h3>
+      <p>Everything that has to be true before 4.0 goes out. Owners are in brackets. If a line has no owner, it is yours.</p>
+      <p>Pricing page copy approved [Priya]. Export limits raised for large workspaces [nobody]. Retro written up by Friday [see #launch]. Contract renewals confirmed with legal [ask Helen].</p>
+      <p>Last edited five weeks ago.</p>
+    </div>
+    <div class="page issue" id="web-issue">
+      <small>Kestrel › Launch › LAUNCH-212</small>
+      <h3>Export times out for large workspaces</h3>
+      <div class="chips"><b>Open</b><span>Unassigned</span><span>P2</span><span>14 watchers</span></div>
+      <p>Exports over roughly 40,000 rows fail after 30 seconds. Three customers have reported it since the launch.</p>
+      <p class="c"><b>Jonas</b> · 2 weeks ago<br />Still happening. Does anyone own this?</p>
+      <p class="c"><b>Dev</b> · 9 days ago<br />+1, saw it again this morning.</p>
+    </div>
+  </section>
+
+  <!-- Two to-do lists from earlier months, each abandoned at the same place -->
+  <section class="win mini" id="w-n1">
+    <header class="tb plain"><span class="lights"><i></i><i></i><i></i></span><b>To do (real one)</b><i class="edge" id="n1-edge"></i></header>
+    <div class="paper"><time>February 9, 2026 at 6:12 PM</time><h4>To do (real one)</h4><p>– thursday sync: what did we agree??</p><p>– export bug (ask jonas)</p><p>–</p></div>
+  </section>
+  <section class="win mini" id="w-n2">
+    <header class="tb plain"><span class="lights"><i></i><i></i><i></i></span><b>todo NEW</b></header>
+    <div class="paper"><time>February 24, 2026 at 8:03 AM</time><h4>todo NEW</h4><p>1. call helen back re: contract</p><p>2. invoice → northwind</p><p>3.</p></div>
+  </section>
+
+  <!-- Chat -->
+  <section class="win slack" id="w-slack">
+    <header class="sl-top"><span class="lights"><i></i><i></i><i></i></span><Icon name="back" class="tool" /><Icon name="forward" class="tool dim" /><div class="sl-search"><Icon name="search" size={12} stroke={2} />Search Kestrel</div></header>
+    <div class="sl-body">
+      <nav class="sl-side">
+        <div class="sl-ws"><b>Kestrel</b><Icon name="down" size={12} stroke={2} /><Icon name="compose" size={15} class="end" /></div>
+        <span><Icon name="bubble" size={15} />Threads</span>
+        <span><Icon name="at" size={15} />Mentions<em id="sl-mentions">2</em></span>
+        <span><Icon name="send" size={15} />Drafts</span>
+        <h6>Channels</h6>
+        <span><Icon name="hash" size={14} />general</span>
+        <span class="sel"><Icon name="hash" size={14} />launch</span>
+        <span><Icon name="hash" size={14} />pricing</span>
+        <span class="unread"><Icon name="hash" size={14} />support-escalations<em>4</em></span>
+        <span><Icon name="hash" size={14} />random</span>
+        <h6>Direct messages</h6>
+        {[["Mara", 338], ["Jonas", 158], ["Priya", 32], ["Dev", 212]].map(([n, h], i) => <span class:list={{ unread: i === 3 }}><i class="av" style={avatar(h as number)}></i>{n}{i === 3 && <em>1</em>}</span>)}
+      </nav>
+      <div class="sl-main">
+        <div class="sl-head"><b><Icon name="hash" size={15} stroke={1.9} />launch</b><span>12 members</span><Icon name="bell" size={15} class="end" /></div>
+        <div class="sl-msgs">
+          {HISTORY.map((m) => m.day
+            ? <div class="day"><span>{m.day}</span></div>
+            : <div class="msg"><i class="av" style={avatar(m.hue!)}></i><div><b>{m.who}</b><time>{m.time}</time><p>{m.text}</p></div></div>)}
+          {CHAT.map((m, i) => (
+            <div class="msg new" id={`chat-${i}`}>
+              <i class="av" style={avatar(m.hue)}></i>
+              <div><b>{m.who}</b><time>{m.time}</time><p>{m.text}{m.link && <> <a id="chat-link">{m.link}</a></>}</p></div>
+            </div>
+          ))}
+        </div>
+        <div class="sl-compose"><span>Message #launch</span><div><Icon name="plus" size={15} /><Icon name="aa" size={15} /><Icon name="smile" size={15} /><Icon name="at" size={15} /><Icon name="send" size={15} class="end" /></div></div>
+        <div class="sl-typing" id="sl-typing"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Mail -->
+  <section class="win mail" id="w-mail">
+    <header class="tb">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <div class="title"><b>Inbox</b><small id="mail-count"></small></div>
+      <Icon name="envelope" class="tool" /><Icon name="compose" class="tool" /><i class="gap"></i>
+      <Icon name="archive" class="tool wide-only" /><Icon name="trash" class="tool wide-only" /><i class="gap wide-only"></i>
+      <Icon name="reply" class="tool wide-only" /><Icon name="forwardmail" class="tool wide-only" /><Icon name="flag" class="tool wide-only" />
+      <Icon name="search" class="tool end" />
+    </header>
+    <div class="mail-body">
+      <div class="mail-list">
+        {[2, 0, 1].map((i) => (
+          <div class="mrow new" id={`mail-${i}`}><i class="dot"></i><div><b>{MAIL[i].who}</b><time>{MAIL[i].time}</time></div><strong>{MAIL[i].subject}</strong><p>{MAIL[i].text}</p></div>
+        ))}
+        {OLD_MAIL.map((m, i) => <div class:list={["mrow", { unread: i === 0 || i === 3 }]}><i class="dot"></i><div><b>{m.who}</b><time>{m.time}</time></div><strong>{m.subject}</strong><p>{m.text}</p></div>)}
+      </div>
+      <div class="mail-read">
+        {[0, 1].map((i) => (
+          <article id={`read-${i}`}>
+            <header><i class="av">{MAIL[i].who.split(" ").map((w) => w[0]).join("")}</i><div><b>{MAIL[i].who}</b><span>{MAIL[i].subject}</span><small>To: you</small></div><time>Today at {MAIL[i].time}</time></header>
+            <p>Hi,</p><p>{MAIL[i].text}</p><p>{i === 0 ? <>Best,<br />Helen</> : <>Thank you,<br />Northwind Accounts</>}</p>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Notes, and one more to-do list -->
+  <section class="win notes" id="w-notes">
+    <header class="tb">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <Icon name="sidebar" class="tool" /><Icon name="list" class="tool wide-only" /><Icon name="trash" class="tool wide-only" /><i class="gap"></i>
+      <Icon name="compose" class="tool" /><Icon name="aa" class="tool" /><Icon name="check" class="tool" /><Icon name="table" class="tool wide-only" /><Icon name="media" class="tool wide-only" />
+      <Icon name="lock" class="tool end wide-only" /><Icon name="share" class="tool wide-only" /><Icon name="search" class="tool" />
+    </header>
+    <div class="notes-body">
+      <div class="nlist">
+        <div class="nrow sel"><b id="nrow-title">New Note</b><span><time id="nrow-time">9:48 AM</time><em id="nrow-prev">No additional text</em></span></div>
+        {NOTE_LIST.map((n) => <div class="nrow"><b>{n.title}</b><span><time>{n.when}</time><em>{n.text}</em></span></div>)}
+      </div>
+      <div class="paper" id="note-text"><time>March 3, 2026 at 9:48 AM</time><h4><span id="note-title"></span><i class="caret"></i></h4><pre><span id="note-body"></span><i class="caret"></i></pre></div>
+    </div>
+  </section>
+
+  <!-- The document they sat down to write -->
+  <section class="win doc" id="w-doc">
+    <header class="tb plain"><span class="lights"><i></i><i></i><i></i></span><b><Icon name="doc" size={13} />Launch retro<small id="doc-edited"> — Edited</small></b></header>
+    <div class="ribbon">
+      {[["sidebar", "View"], ["zoom", "125%"], ["plus", "Add Page"]].map(([i, l]) => <span><Icon name={i as "plus"} size={18} />{l}</span>)}
+      <i class="gap"></i>
+      {[["table", "Table"], ["chart", "Chart"], ["text", "Text"], ["shape", "Shape"], ["media", "Media"], ["comment", "Comment"]].map(([i, l]) => <span class="wide-only"><Icon name={i as "plus"} size={18} />{l}</span>)}
+      <i class="gap"></i>
+      {[["share", "Share"], ["brush", "Format"], ["doc", "Document"]].map(([i, l]) => <span><Icon name={i as "plus"} size={18} />{l}</span>)}
+    </div>
+    <i class="edge" id="doc-edge"></i>
+    <div class="canvas">
+      <div class="sheet">
+        <h3>Launch retro</h3>
+        <p class="by">Kestrel 4.0 · draft, due Friday</p>
+        <p>We planned for six weeks and shipped in nine. The build was ready on time. The pricing page wasn’t, and support heard about the export bug from a customer.</p>
+        <h5>What went wrong</h5>
+        <p id="doc-sentence"><span id="doc-text"></span><i class="caret" id="doc-caret"></i></p>
+        <div class="rest" id="doc-rest">
+          <p>Three people knew about the export bug. Each of them thought one of the others had filed it.</p>
+          <h5>Next time</h5>
+          <p>One place for everything we’re asked, written down the moment we’re asked.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>

@@ -7,7 +7,7 @@ interface Props {
   title: string;
   description: string;
   noindex?: boolean;
-  /** The animated 1440 × 900 scene on the home page. */
+  /** The home page, which plays the desktop story. */
   scene?: boolean;
 }
 
@@ -25,10 +25,9 @@ const ogImage = new URL("/og.png", Astro.site).href;
     {
       scene && (
         <script is:inline>
-          // Decide the layout before first paint, so neither desktop nor mobile flashes a fallback.
-          document.documentElement.classList.add(
-            matchMedia("(min-width: 960px) and (min-height: 580px) and (min-aspect-ratio: 5/4)").matches ? "stage" : "compact"
-          );
+          // The demo needs JavaScript. A link to #demo, or a ?t= still, opens on it without showing the intro first.
+          document.documentElement.classList.add("js");
+          if (location.hash === "#demo" || new URLSearchParams(location.search).has("t")) document.documentElement.classList.add("demo");
         </script>
       )
     }
@@ -49,14 +48,14 @@ const ogImage = new URL("/og.png", Astro.site).href;
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:width" content="1440" />
     <meta property="og:image:height" content="808" />
-    <meta property="og:image:alt" content="Sigil's floating note panel on the Summary view, with streams grouped by project" />
+    <meta property="og:image:alt" content="A cluttered Mac desktop with mail and chat windows full of requests, and the dark Sigil panel floating over them with five of those requests typed in as short notes" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
     <slot name="head" />
   </head>
-  <body>
+  <body class={scene ? "scene" : undefined}>
     <slot />
   </body>
 </html>

@@ -1,0 +1,19 @@
+---
+// The landing page proper: what Sigil is and where to get it, written on the empty desktop until the demo starts.
+import GitHubIcon from "./GitHubIcon.astro";
+import Icon from "./Icon.astro";
+import Star from "./Star.astro";
+import { BETA, REPO } from "../data/story";
+---
+
+<main class="intro" id="intro">
+  <p class="brand"><Star />Sigil</p>
+  <h1>Write it down.<br />Let it go.</h1>
+  <p class="lede">A Mac hotkey for everything people ask you to remember. Press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Space</kbd>, type the line, and you’re back in what you were doing.</p>
+  <div class="go">
+    <a class="cta solid" href={BETA}>Download the beta</a>
+    <a class="cta play" id="play" href="#demo"><Icon name="play" size={15} />Play demo</a>
+    <a class="gh" href={REPO}><GitHubIcon size={17} />GitHub</a>
+  </div>
+  <p class="small">Free and open source. For Apple silicon Macs on macOS 13 or later.</p>
+</main>

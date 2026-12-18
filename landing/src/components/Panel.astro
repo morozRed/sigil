@@ -1,0 +1,49 @@
+---
+// The Sigil panel, following docs/design/summon.html. scripts/story.ts plays the opening and, at the end, hands it to the visitor.
+import { LINES, STREAMS } from "../data/story";
+const STAR = "M10.70 9.02 L10.70 1.40 A2.3 2.3 0 0 1 15.30 1.40 L15.30 9.02 L21.90 5.21 A2.3 2.3 0 0 1 24.20 9.19 L17.60 13.00 L24.20 16.81 A2.3 2.3 0 0 1 21.90 20.79 L15.30 16.98 L15.30 24.60 A2.3 2.3 0 0 1 10.70 24.60 L10.70 16.98 L4.10 20.79 A2.3 2.3 0 0 1 1.80 16.81 L8.40 13.00 L1.80 9.19 A2.3 2.3 0 0 1 4.10 5.21 Z";
+---
+
+<div class="panel" id="panel" role="dialog" aria-label="Sigil panel" inert>
+  <div class="shell" id="shell">
+    <div class="content" id="pcontent">
+      <div class="r-input">
+        <div class="fake" aria-hidden="true"><span id="fake-text"></span><i class="pcaret"></i><span class="ph">What just happened?</span></div>
+        <input id="field" type="text" aria-label="Note" placeholder="What just happened?" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="140" readonly />
+        <span class="hint">↵ save</span>
+      </div>
+      <div class="r-tabs">
+        <div class="ptabs"><span class="sel">Notes</span><span>Agents</span><span>Hooks</span></div>
+        <div class="tabs-end">
+          <div class="seg" role="group" aria-label="View">
+            <button type="button" id="v-summary" aria-pressed="false">Summary</button>
+            <button type="button" id="v-list" aria-pressed="true">List</button>
+          </div>
+          <svg class="gear" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </div>
+      </div>
+      <div class="r-body">
+        <div class="pview" id="plist-view">
+          <p class="plabel" id="plabel">Today</p>
+          <ul class="plist" id="plist">
+            {LINES.map((l) => <li data-line><time>{l.time}</time><span>{l.text}</span></li>)}
+          </ul>
+        </div>
+        <div class="pview" id="psum-view">
+          <div class="phead"><span>Tue afternoon · {STREAMS.length} active</span><span>as of 16:12</span></div>
+          {STREAMS.map((s, i) => (
+            <div class="pgroup">
+              <button type="button" class="pstream" id={`stream-${i}`} aria-expanded="false">
+                <span class="pname-col"><span class="pname">{s.name}</span><span class="pchev"></span><span class="pcount">· {s.items.length}</span></span>
+                <span class="pgist">{s.gist}</span><span class="pmeta">{s.meta}</span>
+              </button>
+              <div class="pthreads"><div>{s.items.map((n) => <p><time>{LINES[n].time}</time><span>{LINES[n].text}</span><em>you</em></p>)}</div></div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div class="r-foot"><span id="pstatus">Saved locally</span><span class="keys"><span class="sum-only"><b>↵</b>toggle</span><span><b>⌘1–4</b>switch</span><span><b>esc</b>hide</span></span></div>
+    </div>
+  </div>
+  <div class="badge" id="badge"><svg viewBox="0 0 26 26"><path pathLength="1" d={STAR} /></svg></div>
+</div>

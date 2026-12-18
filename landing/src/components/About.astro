@@ -1,0 +1,19 @@
+---
+// What the page has to say out loud: the name, what it is, how to get it, and what stays on your Mac.
+import Star from "./Star.astro";
+import { BETA, REPO, TAGLINE } from "../data/story";
+---
+
+<section class="win about" id="about" role="dialog" aria-label="About Sigil" inert>
+  <header class="tb plain"><span class="lights"><button type="button" id="about-close" aria-label="Close"></button><i></i><i></i></span></header>
+  <div class="about-body">
+    <Star strokeWidth={1.5} />
+    <h2>Sigil</h2>
+    <p class="tag">{TAGLINE}</p>
+    <p class="what">A Mac hotkey for everything people ask you to remember.</p>
+    <p class="how"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>Space</kbd> open<i></i><kbd>↵</kbd> save<i></i><kbd>esc</kbd> back</p>
+    <div class="acts"><a class="push primary" href={BETA}>Download the Beta</a><a class="push" href={REPO}>GitHub</a></div>
+    <p class="fine">Free and open source. Beta for Apple silicon, macOS 13 or later. Not notarized yet, so macOS may block it the first time you open it.</p>
+    <p class="fine">Notes are Markdown files on your Mac. The grouped Summary needs an AI agent you choose, which sends note text to its provider. Without one, nothing leaves your Mac.</p>
+  </div>
+</section>

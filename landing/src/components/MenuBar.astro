@@ -1,0 +1,36 @@
+---
+// During the demo the menu bar is the only site chrome; the film controls in it appear only then. The star sits where the system menu would and holds the links and the film controls.
+import Icon from "./Icon.astro";
+import Star from "./Star.astro";
+import { BETA, DAY, REPO } from "../data/story";
+---
+
+<header class="menubar" id="menubar">
+  <button type="button" class="mb sys" id="sys" aria-haspopup="menu" aria-expanded="false" aria-controls="sysmenu" aria-label="Sigil menu: download, GitHub and film controls"><Star strokeWidth={2} /></button>
+  <b class="mb app" id="appname" aria-hidden="true">Finder</b>
+  <span class="menus" aria-hidden="true"><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span></span>
+  <i class="sp"></i>
+  <button type="button" class="mb" id="playbtn" aria-label="Pause the film" data-icon="pause"><Icon name="pause" size={14} /><Icon name="play" size={14} /><Icon name="replay" size={14} stroke={2} /></button>
+  <button type="button" class="mb" id="exit">Exit Demo</button>
+  <span class="status" aria-hidden="true">
+    <svg width="17" height="12" viewBox="0 0 17 12"><path d="M8.5 11.6 6.1 9.2a3.4 3.4 0 0 1 4.8 0z" fill="currentColor" /><path d="M4.25 7.15a6 6 0 0 1 8.5 0M1.6 4.5a9.75 9.75 0 0 1 13.8 0" fill="none" stroke="currentColor" stroke-width="1.85" /></svg>
+    <svg width="26" height="12" viewBox="0 0 26 12"><rect x=".5" y=".5" width="22" height="11" rx="3.4" fill="none" stroke="currentColor" opacity=".5" /><rect x="2" y="2" width="15" height="8" rx="2" fill="currentColor" /><path d="M24 4v4c.9-.35 1.5-1.1 1.5-2S24.9 4.35 24 4z" fill="currentColor" opacity=".55" /></svg>
+    <svg width="16" height="14" viewBox="0 0 16 14"><rect x=".6" y=".6" width="14.8" height="5.4" rx="2.7" fill="none" stroke="currentColor" stroke-width="1.15" /><circle cx="3.4" cy="3.3" r="1.6" fill="currentColor" /><path fill-rule="evenodd" d="M3.3 7.5h9.4a3.25 3.25 0 0 1 0 6.5H3.3a3.25 3.25 0 0 1 0-6.5zM12.6 9a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 0 0 0-3.5z" fill="currentColor" /></svg>
+    <time><span class="wide-only">{DAY}&ensp;</span><span id="clock">9:41 AM</span></time>
+  </span>
+</header>
+
+<div class="menu" id="sysmenu" role="menu" aria-labelledby="sys" hidden>
+  <button type="button" role="menuitem" id="m-about">About Sigil</button>
+  <hr />
+  <a role="menuitem" href={BETA}>Download the Beta…</a>
+  <a role="menuitem" href={REPO}>Sigil on GitHub</a>
+  <div class="film" role="none">
+    <hr />
+    <button type="button" role="menuitem" id="m-play"><span>Pause Demo</span><kbd>Space</kbd></button>
+    <button type="button" role="menuitem" id="m-skip"><span>Skip to the End</span><kbd>esc</kbd></button>
+    <button type="button" role="menuitem" id="m-replay">Replay from the Start</button>
+    <hr />
+    <button type="button" role="menuitem" id="m-show"><span>Show Sigil</span><kbd>⌘⇧Space</kbd></button>
+  </div>
+</div>
