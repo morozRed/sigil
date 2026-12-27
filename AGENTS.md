@@ -12,6 +12,8 @@ If `.codegraph/` exists at the repo root, use CodeGraph before grep, find, or re
 
 Use the Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml). Run commands from the workspace root. [CI](.github/workflows/ci.yml) runs on macOS with Metal for the Rune panel tests.
 
+While iterating, prefer targeted crate-level checks (`cargo gc test -p <crate>`, `cargo gc clippy -p <crate>`). Reserve workspace-wide `clippy` and `test` for final pre-PR verification:
+
 ```sh
 cargo build --release -p sigil
 cargo fmt --check
@@ -20,7 +22,7 @@ cargo test --workspace
 scripts/file-size.sh
 ```
 
-For a focused change, start with `cargo test -p <crate>`. Put unit tests alongside the module in its `*_tests.rs` file. Put tests that drive the binary in [`crates/sigil/tests/`](crates/sigil/tests/). Give CLI and panel tests a temporary `SIGIL_HOME` so they use isolated notes, settings, and state.
+Put unit tests alongside the module in its `*_tests.rs` file. Put tests that drive the binary in [`crates/sigil/tests/`](crates/sigil/tests/). Give CLI and panel tests a temporary `SIGIL_HOME` so they use isolated notes, settings, and state.
 
 ## Where changes belong
 
