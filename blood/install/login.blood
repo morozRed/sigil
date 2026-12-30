@@ -1,0 +1,122 @@
+/// The LaunchAgents of the app: one that starts it at login, and its scheduled hook jobs.
+namespace sigil.install
+
+priv const LAUNCHCTL_NS: u64 = 10_000_000_000
+
+/// Runs `launchctl` and says whether it succeeded. Only `print` may fail, which means not loaded.
+priv fn launchctl(args: Vec<str>) -> bool needs { std.sys.Process } fails { sigil.Refused } {
+    let cmd = std.sys.command("/bin/launchctl")
+    cmd.args = args.clone()
+    cmd.stdout = .Null
+    cmd.timeout_ns = LAUNCHCTL_NS
+    let said = "launchctl ${std.text.join(args, " ")}"
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail sigil.Refused { why: "${said} did not finish in 10 s and was stopped" }
+        std.sys.IoError { kind, .. } => fail sigil.Refused { why: "launchctl did not start: ${kind.message()}" }
+    }
+    let ok = out.status == (std.sys.Exit.Code { code: 0 })
+    if !ok && args[0] != "print" { fail sigil.Refused { why: "${said}: ${out.stderr.trim()}" } }
+    ok
+}
+
+/// launchd's name for the login session of this user.
+pub fn login_domain() -> str needs { std.sys.Fs, std.sys.Unix } fails { sigil.Trouble } {
+    "gui/${own_uid() catch { e => fail sigil.trouble(e, "launchd") }}"
+}
+
+pub fn job_loaded(domain: str, label: str) -> bool needs { std.sys.Process } { launchctl(["print", "${domain}/${label}"]) ?? false }
+pub fn load_job(domain: str, plist: str) needs { std.sys.Process } fails { sigil.Refused } { let _ = launchctl(["bootstrap", domain.clone(), plist.clone()])? }
+pub fn unload_job(domain: str, label: str) needs { std.sys.Process } fails { sigil.Refused } { let _ = launchctl(["bootout", "${domain}/${label}"])? }
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// The login job. `home` is a `SIGIL_HOME` to carry into it, since launchd starts the app with an
+/// empty environment. The bytes match what the Rust Sigil wrote, so its job counts as current.
+pub fn login_plist(label: str, exe: str, home: Option<str>) -> str {
+    let env = match home {
+        .Some(h) => "\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>SIGIL_HOME</key>\n\t\t<string>${xml(h)}</string>\n\t</dict>"
+        .None => ""
+    }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>${xml(label)}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>${xml(exe)}</string>\n\t\t<string>panel</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>${env}\n</dict>\n</plist>"
+}
+
+@derive(Copy, Eq)
+pub enum Installed { Unchanged, Written, Replaced }
+
+impl Show for Installed {
+    fn show(i: Self, mut s: str) { s.push(match i { .Unchanged => "already installed", .Written => "installed", .Replaced => "updated" }) }
+}
+
+/// Makes the app start at login. Running it again changes nothing. When the bundle moved, the old
+/// job is unloaded first, so launchd never keeps one with the old path. Without a `domain` only the
+/// file is written.
+pub fn install_login(agents: str, b: Bundle, home: Option<str>, domain: Option<str>) -> Installed
+    needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble, sigil.Refused } {
+    let path = std.path.join(agents, "${b.id}.plist")
+    let want = login_plist(b.id, b.executable(), home)
+    let old: Option<str> = try { sigil.read_file(path)? } catch { _ => .Some("") }
+    let changed = old != Option.Some(want.clone())
+    if changed {
+        sigil.make_dir(agents)?
+        sweep_temps(agents, b.id)
+        write_plist(path, want)?
+    }
+    if domain is .Some(d) {
+        let loaded = job_loaded(d, b.id)
+        if loaded && changed { unload_job(d, b.id)?; loaded = false }
+        if !loaded { load_job(d, path)? }
+    }
+    if !changed { .Unchanged } else if old.is_none() { .Written } else { .Replaced }
+}
+
+/// Replaces the plist through a temporary file named after this process. Unlike [[sigil.write_over]]
+/// it leaves the file readable for everyone, like other LaunchAgents.
+priv fn write_plist(path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble } {
+    let dir = sigil.folder(path)
+    let temp = std.path.join(dir, ".${sigil.leaf(path)}.${std.sys.Process.pid()}.tmp")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 0o644) catch { e => fail sigil.trouble(e, temp) }
+    let done: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        std.sys.Fs.sync(fd, .Ordered)?
+        std.sys.Fs.rename(temp, path)?
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if done is .Err(e) { sigil.remove_quiet(temp); fail sigil.trouble(e, path) }
+    sigil.sync_dir(dir)?
+}
+
+/// Removes temporary files of writers that are gone.
+priv fn sweep_temps(agents: str, id: str) needs { std.sys.Fs, std.sys.Process } {
+    let start = ".${id}.plist."
+    let left: Vec<std.sys.DirEntry> = try { sigil.list_dir(agents)? } catch { _ => [] }
+    for e in left {
+        if !e.name.starts_with(start) || !e.name.ends_with(".tmp") || e.name.len() < start.len() + 4 { continue }
+        // The Rust Sigil put `-<n>` after the process id.
+        let tag = e.name[start.len()..e.name.len() - 4].clone()
+        let pid = tag[..tag.find("-") ?? tag.len()].parse_u64() ?? 0
+        let gone = pid == 0 || (try { std.sys.Process.kill(pid, 0)?; false } catch { std.os.Errno { code } => code == std.os.ESRCH })
+        if gone { sigil.remove_quiet(std.path.join(agents, e.name)) }
+    }
+}
+
+/// Whether a job belongs to the app: its own, or one of its hooks. Any longer prefix would also
+/// take a test build, whose id is the app's id with a suffix.
+pub fn owns(id: str, label: str) -> bool { label == id || label.starts_with("${id}.hook.") }
+
+/// Removes every job the app owns and returns their labels, sorted.
+pub fn uninstall_jobs(agents: str, id: str, domain: Option<str>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble, sigil.Refused } {
+    let labels: Vec<str> = []
+    for e in sigil.list_dir(agents)? {
+        if !e.name.ends_with(".plist") { continue }
+        let label = e.name[..e.name.len() - 6].clone()
+        if owns(id, label) { labels.push(label) }
+    }
+    if domain is .Some(d) { if !labels.contains(id) && job_loaded(d, id) { labels.push(id.clone()) } }
+    labels.sort()
+    for label in labels {
+        if domain is .Some(d) { if job_loaded(d, label) { unload_job(d, label)? } }
+        sigil.remove_file(std.path.join(agents, "${label}.plist"))?
+    }
+    labels
+}

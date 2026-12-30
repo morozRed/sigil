@@ -1,0 +1,54 @@
+namespace sigil
+
+priv const MS: u64 = 1_000_000
+
+test "the opening starts at the first tick and settles, and the close runs back" {
+    let o = Opening {}
+    assert o.place(5_000 * MS) == 0.0
+    o.tick(1_000 * MS)
+    o.tick(1_400 * MS)
+    assert o.going == .Open && (o.place(1_400 * MS) - 0.4).abs() < 0.001
+    o.tick(1_813 * MS)
+    assert o.going == .Rest && !o.moving()
+    o.close(2_000 * MS, false)
+    o.tick(2_000 * MS)
+    o.tick(2_299 * MS)
+    assert o.going == .Close
+    o.tick(2_301 * MS)
+    assert o.going == .Hidden
+}
+
+test "a summon during the close opens from where it is, and so does a close" {
+    let o = Opening { going: .Rest }
+    o.close(0, false)
+    o.tick(1 * MS)
+    let half = o.place(151 * MS)
+    assert half > 0.3 && half < 0.5
+    o.open(151 * MS, false)
+    assert o.going == .Open && o.place(151 * MS) == half
+    o.tick(160 * MS)
+    let at = o.place(200 * MS)
+    o.close(200 * MS, false)
+    assert o.place(200 * MS) == at
+}
+
+test "a key lands the opening, and reduced motion plays nothing" {
+    let o = Opening {}
+    o.snap()
+    assert o.going == .Rest
+    o.close(0, true)
+    assert o.going == .Hidden
+    o.open(0, true)
+    assert o.going == .Rest
+}
+
+test "the poses match the design's stages" {
+    let first = Pose.at(0.0)
+    assert first.width == 28.0 && first.star.drawn == 0.0 && first.star.left == 346.0
+    assert first.field > 0.0 && first.plate > 0.0
+    let drawn = Pose.at(0.364)
+    assert drawn.width == 28.0 && drawn.star.drawn > 0.99 && drawn.star.turn == 0.0
+    let last = Pose.at(OPEN_SECS)
+    assert last.width == WIDTH && last.plate == 1.0 && last.field == 1.0
+    assert last.star == Star { left: 14.0, opacity: 1.0, scale: 1.0, drawn: 1.0, turn: 1.0 }
+}

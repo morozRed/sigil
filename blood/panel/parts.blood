@@ -1,0 +1,62 @@
+/// The pieces every tab draws with: keycaps, labels and buttons.
+namespace sigil
+
+/// Lays `s` out as a raised key: a lighter top, a darker base and a soft shadow.
+pub fn raised(s: ui.Style) -> ui.Style {
+    ui.Style {
+        gradient: .Some(ui.Gradient { from: ink(0x313131), to: ink(0x252525), vertical: true })
+        border: .Some(ink(0x3c3c3c)), border_w: 1.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.55, ..s
+    }
+}
+
+pub fn keycap(mut v: ui.View<Msg>, key: str, glyphs: str) {
+    let cap = v.style(raised(ui.Style { radius: 6.0 }))
+    let words = v.style(type_style(12.0, 0.0, INK_2, FACE_MEDIUM))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, min_w: 22.0, pad: ui.Insets.xy(6.0, 0.0), align: .Center, justify: .Center, style: cap }) { mut v =>
+        v.text_box("t", glyphs, .Hug, .Hug, words)
+    }
+}
+
+/// A key and what it does.
+pub fn key_hint(mut v: ui.View<Msg>, key: str, glyphs: str, does: str) {
+    let words = v.style(type_style(12.5, 0.0, INK_3))
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+        keycap(mut v, "cap", glyphs)
+        v.text_box("does", does, .Hug, .Hug, words)
+    }
+}
+
+/// A key hint that does what it says when it is clicked.
+pub fn key_button(mut v: ui.View<Msg>, glyphs: str, does: str, press: Press) {
+    let shade = v.style(ui.Style { radius: 8.0, hover_bg: .Some(white(0.04)), pressed_bg: .Some(white(0.08)) })
+    v.row("key-${does}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 2.0), style: shade }) { mut v => key_hint(mut v, "k", glyphs, does) }
+    v.on_click(.Foot { press })
+}
+
+pub fn label(mut v: ui.View<Msg>, key: str, words: str) {
+    let s = v.style(type_style(13.5, 16.0, INK_2))
+    v.text_box(key, words, .Hug, .Fixed { pt: 16.0 }, s)
+}
+
+pub fn quiet(mut v: ui.View<Msg>, words: str) {
+    let s = v.style(type_style(13.5, 16.0, INK_3))
+    v.text_box("empty", words, .Fill, .Hug, s)
+}
+
+pub fn gap(mut v: ui.View<Msg>, key: str, pt: f32) { v.spacer(key, .Fixed { pt }, .Fixed { pt }) }
+
+priv const GLYPHS: [str; 6] = ["↵", "esc", "space", "␣", "⌘⌫", "↑↓"]
+
+/// Splits words such as `↵ set · esc cancel` into prose and keys. A key comes with its glyphs, and
+/// prose without.
+pub fn key_parts(words: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in words.split(" · ") {
+        let found = false
+        for k in GLYPHS {
+            if !found && part.starts_with("${k} ") { out.push((k.clone(), part[k.len() + 1..].clone())); found = true }
+        }
+        if !found { out.push(("", part.clone())) }
+    }
+    out
+}

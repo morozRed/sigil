@@ -1,0 +1,77 @@
+/// The world the hook tests run in: files in memory, a clock in Madrid, an agent that answers from a
+/// file, and a launchd that only takes notes.
+namespace sigil.hooks
+
+/// Madrid in 2026: clocks change on 29 March and 25 October at 01:00 UTC.
+priv layer Madrid: std.sys.Clock needs { std.sys.Clock } {
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        if t.ns >= 1_774_746_000_000_000_000 && t.ns < 1_792_890_000_000_000_000 { 7200 } else { 3600 }
+    }
+    ..
+}
+
+/// This process is 77, and 78 lives too. `launchctl` calls go to `/ld/calls`, and loaded jobs are files
+/// in `/ld/on`. A call that contains the text of `/ld/fail` fails.
+priv layer Machine: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn pid() -> u32 { 77 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { if pid != 77 && pid != 78 { fail std.os.Errno { code: std.os.ESRCH } } }
+    fn self_path() -> str fails { std.sys.IoError } { std.sys.Fs.read_text("/ld/self") catch { _ => fail std.sys.io(.NotFound, "") } }
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let failed = std.sys.Output { status: std.sys.Exit.Code { code: 5 }, stdout: "", stderr: "no such process\n" }
+        let done = std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+        if cmd.program != "/bin/launchctl" { fail std.sys.io(.NotFound, cmd.program) }
+        let last = sigil.leaf(cmd.args[cmd.args.len() - 1])
+        let label = if last.ends_with(".plist") { last[..last.len() - 6].clone() } else { last }
+        let job = "/ld/on/${label}"
+        let known = std.sys.Fs.exists(job)?
+        if cmd.args[0] == "print" { return if known { done } else { failed } }
+        let line = "${cmd.args[0]} ${label}"
+        let calls = std.sys.Fs.read_text("/ld/calls") ?? ""
+        std.sys.Fs.make_dir_all("/ld/on")?
+        std.sys.Fs.write("/ld/calls", std.bytes.of_str("${calls}${line}\n"))?
+        let broken = std.sys.Fs.read_text("/ld/fail") ?? ""
+        if !broken.is_empty() && line.contains(broken) { return failed }
+        if cmd.args[0] == "bootout" { std.sys.Fs.remove(job)? } else { std.sys.Fs.write(job, [])? }
+        done
+    }
+    ..
+}
+
+/// Writes what it was asked to `/asked` and answers with `/reply`, or fails when that says so.
+priv layer Agent: AskAgent needs { std.sys.Fs } {
+    fn ask(r: AgentRequest) -> str fails { AgentFailure } {
+        let old = std.sys.Fs.read_text("/asked") ?? ""
+        std.sys.Fs.write("/asked", std.bytes.of_str("${old}${r.agent} in ${r.cwd} for ${span_text(r.timeout)}: ${r.prompt}\n")) ?? ()
+        let reply = std.sys.Fs.read_text("/reply") ?? "a reply"
+        if reply == "TIMEOUT" { fail AgentFailure.TimedOut }
+        if reply == "FAIL" { fail AgentFailure.Failed { why: "no login" } }
+        reply
+    }
+}
+
+layer World = { std.sys.MemFs, std.sys.Clock.Test, Madrid, std.sys.Random.Fixed, std.sys.Process.Test, Machine, Agent, std.sys.Stdio.Capture, std.sys.Env.Test }
+
+priv fn world() -> sigil.Paths needs { std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl } fails { sigil.Trouble } {
+    // Each read moves the clock, so no two ids are the same.
+    std.sys.Clock.Test.set_step(std.time.millis(2))
+    let p = sigil.Paths { home: "/h", notes: "/h/notes", state: "/h/state" }
+    p.ensure()?
+    p
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { sigil.Trouble } {
+    sigil.make_dir(sigil.folder(path))?
+    sigil.write_over(path, text)?
+}
+
+priv fn text_in(path: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } { sigil.read_file(path)? ?? "" }
+
+/// A Madrid time in 2026, such as `11-10T08:30`.
+priv fn on(day_time: str) -> std.time.Timestamp needs { std.sys.Clock } fails { sigil.Refused } { read_now("2026-${day_time}")? }
+
+priv fn utc(t: std.time.Timestamp) -> str { std.time.format_rfc3339(t) }
+
+/// A hook at `at` every day, or on the days in `days`, that writes one note.
+priv fn note_hook(id: str, at: str, more: str) -> Hook fails { sigil.Refused } {
+    Hook.parse(id, "title: T\ntrigger:\n  schedule:\n    at: \"${at}\"\n${more}steps:\n  - save_note: {path: \"out/{{date}}.md\", template: \"{{time}}\"}\n")?
+}

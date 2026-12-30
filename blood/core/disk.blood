@@ -1,0 +1,212 @@
+/// Every read and write of a user's file goes through here, so one place decides what is durable.
+namespace sigil
+
+/// What went wrong, in words for a person.
+@derive(Eq)
+pub enum Trouble {
+    Io { path: str, why: str },
+    Note { path: str, why: str },
+    Config { path: str, why: str },
+    NoHome,
+    NoNote { query: str, notes: str },
+}
+
+impl Show for Trouble {
+    fn show(t: Self, mut s: str) {
+        match t {
+            .Io { path, why } => s.push("${path}: ${why}")
+            .Note { path, why } => s.push("note ${path}: ${why}")
+            .Config { path, why } => s.push("config ${path}: ${why}")
+            .NoHome => s.push("neither SIGIL_HOME nor HOME is set")
+            .NoNote { query, notes } => s.push("no note \"${query}\" under ${notes}")
+        }
+    }
+}
+
+/// A reason without a file yet. The caller that knows the file turns it into a [[Trouble]].
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+priv fn os(path: str) -> std.path.OsPath { std.path.OsPath.from_str(path) }
+
+pub fn trouble(e: std.sys.IoError, path: str) -> Trouble { Trouble.Io { path: path.clone(), why: e.kind.message() } }
+
+/// The folder that holds `path`.
+pub fn folder(path: str) -> str { std.path.parent(path) ?? "/" }
+
+/// The last part of `path`.
+pub fn leaf(path: str) -> str {
+    let at = path.rfind("/") catch { std.NotFound { .. } => return path.clone() }
+    path[at + 1..].clone()
+}
+
+/// The file's text, or `.None` when there is no such file.
+pub fn read_file(path: str) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
+    try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.sys.IoError { kind, .. } => fail Trouble.Io { path: path.clone(), why: kind.message() }
+        std.Malformed { .. } => fail Trouble.Io { path: path.clone(), why: "is not UTF-8 text" }
+    }
+}
+
+/// The text of a regular file up to `most` bytes, or `.None` when there is none. Unlike
+/// [[read_file]] it never waits, so a FIFO with the expected name cannot hang the caller.
+pub fn read_regular(path: str, most: u64) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail Trouble.Io { path: path.clone(), why: kind.message() }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail trouble(e, path) }
+    if st.kind != .File { fail Trouble.Io { path: path.clone(), why: "not a regular file" } }
+    if st.len > most { fail Trouble.Io { path: path.clone(), why: "is larger than ${most} bytes" } }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, most) catch { e => fail trouble(e, path) }
+    .Some(bytes.to_str() catch { std.Malformed { .. } => fail Trouble.Io { path: path.clone(), why: "is not UTF-8 text" } })
+}
+
+/// Adds to the end of a file in one write, for logs. Not synced.
+pub fn append_text(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(path, .Append) catch { e => fail trouble(e, path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text)) catch { e => fail trouble(e, path) }
+}
+
+pub fn there(path: str) -> bool needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.exists(path) catch { e => fail trouble(e, path) }
+}
+
+/// The names in a folder, or nothing when it does not exist.
+pub fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => []
+        std.sys.IoError { kind, .. } => fail Trouble.Io { path: path.clone(), why: kind.message() }
+    }
+}
+
+pub fn sync_dir(path: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.sync_dir_os(os(path)) catch { e => fail trouble(e, path) }
+}
+
+/// Makes `dir` and every folder above it, and syncs the parent of each one it makes.
+pub fn make_dir(dir: str) needs { std.sys.Fs } fails { Trouble } {
+    if there(dir)? { return }
+    let parent = folder(dir)
+    if parent != dir { make_dir(parent)? }
+    std.sys.Fs.create_dir(dir) catch {
+        std.sys.IoError { kind: .Exists, .. } => ()
+        std.sys.IoError { kind, .. } => fail Trouble.Io { path: dir.clone(), why: kind.message() }
+    }
+    sync_dir(parent)?
+}
+
+/// Makes the folders from `root` down to `dir` and syncs every level, new or not. A folder made
+/// by a run that died may still lack its parent's sync.
+pub fn make_dirs_below(root: str, dir: str) needs { std.sys.Fs } fails { Trouble } {
+    make_dir(dir)?
+    let level = dir.clone()
+    while level != root && level.starts_with(root) {
+        level = folder(level)
+        sync_dir(level)?
+    }
+}
+
+/// Replaces `path` through a synced temporary file, so a crash leaves the old text or the new. A
+/// file its owner made private stays private.
+pub fn write_over(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    try {
+        let mode = try { std.sys.Fs.stat(path)?.mode.to_u32() % 0o1000 } catch { std.sys.IoError { kind: .NotFound, .. } => 0o644, e => fail e }
+        let file = std.sys.AtomicFile.create_os(os(path), mode)?
+        let written: Result<(), std.sys.IoError> = try { file.write_all(std.bytes.of_str(text))? }
+        if written is .Err(e) { file.abort(); fail e.clone() }
+        file.commit_durable(.Ordered)?
+    } catch { e => fail trouble(e, path) }
+}
+
+/// Writes and syncs a new temporary file beside `path`, and returns its name. `tag` names it, so
+/// two writers with different tags cannot meet in it.
+priv fn write_temp(path: str, tag: str, text: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let dir = folder(path)
+    let temp = std.path.join(dir, ".${tag}.tmp")
+    // One left by a crash. It never became a file, and the caller still has its text.
+    remove_file(temp)?
+    let fd = std.sys.Fs.open(temp, .CreateNew) catch { e => fail trouble(e, dir) }
+    let written: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        std.sys.Fs.sync(fd, .Ordered)?
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if written is .Err(e) {
+        remove_quiet(temp)
+        fail trouble(e, path)
+    }
+    temp
+}
+
+/// Writes a file that must not exist yet. False when something already has the name.
+pub fn write_new(path: str, tag: str, text: str) -> bool needs { std.sys.Fs } fails { Trouble } {
+    let temp = write_temp(path, tag, text)?
+    let placed = place_new(temp, path)
+    remove_quiet(temp)
+    if placed? { sync_dir(folder(path))?; true } else { false }
+}
+
+/// [[write_over]] through a temporary file the caller names, for one who sweeps what a crash left.
+pub fn write_over_as(path: str, tag: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let temp = write_temp(path, tag, text)?
+    std.sys.Fs.rename(temp, path) catch { e => { remove_quiet(temp); fail trouble(e, path) } }
+    sync_dir(folder(path))?
+}
+
+/// [[write_new]] for a file that several processes may make at once, such as the default settings
+/// when the first hooks of two agents meet. Each gets its own temporary file, and one of them wins.
+pub fn write_once(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let (pid, n) = std.sys.Fs.temp_seed(leaf(path))
+    let _ = write_new(path, "${leaf(path)}-${pid}-${n}", text)?
+}
+
+/// Gives `from` the free name `to`. A link refuses a taken name; exFAT has no links, so there the
+/// check and the rename are two steps. Sigil's names meet only on a shared second and 30 random
+/// bits, so that gap is accepted.
+priv fn place_new(from: str, to: str) -> Result<bool, Trouble> needs { std.sys.Fs } {
+    let linked: Result<(), std.sys.IoError> = try { std.sys.Fs.link_os(os(from), os(to))? }
+    match linked {
+        .Ok(_) => .Ok(true)
+        .Err(e) => match e.kind {
+            .Exists => .Ok(false)
+            .NotPermitted | .Other { .. } => {
+                let moved: Result<bool, std.sys.IoError> = try {
+                    if std.sys.Fs.exists(to)? { false } else { std.sys.Fs.rename(from, to)?; true }
+                }
+                match moved { .Ok(done) => .Ok(done), .Err(e) => .Err(trouble(e, to)) }
+            }
+            _ => .Err(trouble(e, to))
+        }
+    }
+}
+
+/// Moves a file to a name nothing holds, across volumes too: the Trash may be on another one.
+pub fn move_new(from: str, to: str, tag: str) needs { std.sys.Fs } fails { Trouble } {
+    if there(to)? { fail Trouble.Io { path: to.clone(), why: "File exists" } }
+    let moved: Result<(), std.sys.IoError> = try { std.sys.Fs.rename(from, to)? }
+    if moved is .Err(e) {
+        if e.kind != (.Other { code: std.os.EXDEV }) { fail trouble(e, to) }
+        let .Some(text) = read_file(from)? else { fail trouble(e, from) }
+        if !write_new(to, tag, text)? { fail Trouble.Io { path: to.clone(), why: "File exists" } }
+        remove_file(from)?
+    }
+    sync_dir(folder(to))?
+}
+
+/// Removes a file. One that is already gone is fine.
+pub fn remove_file(path: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => ()
+        std.sys.IoError { kind, .. } => fail Trouble.Io { path: path.clone(), why: kind.message() }
+    }
+}
+
+/// For cleanup whose failure changes nothing that was promised.
+pub fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let gone: Result<(), Trouble> = try { remove_file(path)? }
+    let _ = gone
+}

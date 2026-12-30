@@ -1,0 +1,330 @@
+/// Edits of hook files that keep a person's comments and layout.
+///
+/// Each edit changes text in place and is then checked: the new text must read as the old hook with
+/// exactly the wanted change. Otherwise it is refused and nothing is written.
+namespace sigil.hooks
+
+@derive(Eq)
+pub enum EditError {
+    /// The file cannot be read or does not parse, or the edit was refused. Nothing was written.
+    Refused { path: str, why: str },
+    /// [[create_hook]] found a hook with this id.
+    Exists { path: str },
+}
+
+impl Show for EditError {
+    fn show(e: Self, mut s: str) { match e { .Refused { path, why } => s.push("${path}: ${why}"), .Exists { path } => s.push("${path} already exists") } }
+}
+
+/// Runs `edit` on a hook file's text and writes the result, through a link if the file is one. Text
+/// that comes back unchanged is not written.
+pub fn edit_hook(path: str, edit: |str| -> Result<str, sigil.Refused>) -> Hook needs { std.sys.Fs } fails { EditError } {
+    let (text, _) = load_text(path) catch { LoadError { why, .. } => fail EditError.Refused { path: path.clone(), why } }
+    let new = match edit(text) { .Ok(t) => t.clone(), .Err(e) => fail EditError.Refused { path: path.clone(), why: e.why.clone() } }
+    if new.len() > MAX_BYTES { fail EditError.Refused { path: path.clone(), why: "the result would be larger than ${MAX_BYTES} bytes" } }
+    let hook = Hook.parse(stem(path), new) catch { sigil.Refused { why } => fail EditError.Refused { path: path.clone(), why } }
+    if new != text {
+        let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail EditError.Refused { path: path.clone(), why: kind.message() } }
+        sigil.write_over(real, new) catch { sigil.Trouble.Io { path, why } => fail EditError.Refused { path, why }, e => fail EditError.Refused { path: path.clone(), why: "${e}" } }
+    }
+    hook
+}
+
+priv fn read_text(text: str) -> Hook fails { sigil.Refused } { Hook.parse("hook", text)? }
+
+/// Accepts `new` only when it reads as `want`.
+priv fn checked(want: Hook, new: str) -> str fails { sigil.Refused } {
+    let got = read_text(new) catch { sigil.Refused { why } => fail refuse("the edit would leave a hook that does not parse: ${why}") }
+    if got != want { fail refuse("the edit would change more than it should, so nothing was written") }
+    new.clone()
+}
+
+priv fn need_plan(h: Hook) -> Schedule fails { sigil.Refused } {
+    h.plan() ?? fail refuse("the hook is manual, so it has no schedule; switch its trigger to a schedule first")
+}
+
+/// Turns the hook on or off. A file without the key is on.
+pub fn set_enabled(text: str, on: bool) -> str fails { sigil.Refused } {
+    let old = read_text(text)?
+    if old.enabled == on { return text.clone() }
+    let new = sigil.set_scalar(text, ["enabled"], if on { "true" } else { "false" })?
+    if new.trim_end().split("\n").len() == text.trim_end().split("\n").len() + 1 { new = below_title(new) }
+    checked(Hook { enabled: on, ..old }, new)?
+}
+
+/// A new top-level key lands at the end of the file. This moves `enabled` below the title, where a
+/// reader looks for it, unless the title is not a plain value.
+priv fn below_title(text: str) -> str {
+    let lines = text.trim_end().split("\n")
+    let last = lines.len() - 1
+    if !lines[last].starts_with("enabled:") { return text.clone() }
+    let at = lines.len()
+    for i in 0..last { if lines[i].starts_with("title:") { at = i; break } }
+    if at == lines.len() { return text.clone() }
+    let value = lines[at][6..].trim()
+    for mark in ["|", ">", "&", "*", "!"] { if value.starts_with(mark) { return text.clone() } }
+    at += 1
+    // Past the title's own further lines.
+    while at < last && lines[at].starts_with(" ") && !lines[at].trim().is_empty() && !lines[at].trim().starts_with("#") { at += 1 }
+    let out = lines[..at].to_vec()
+    out.push(lines[last].clone())
+    for l in lines[at..last] { out.push(l.clone()) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+pub fn set_title(text: str, title: str) -> str fails { sigil.Refused } {
+    let old = read_text(text)?
+    let want = title.trim()
+    if want.is_empty() { fail refuse("the title is empty") }
+    if has_control(want) { fail refuse("the title must be one line of plain text") }
+    if old.title == want { return text.clone() }
+    checked(Hook { title: want.clone(), ..old }, sigil.set_scalar(text, ["title"], sigil.quote_scalar(want))?)?
+}
+
+priv fn has_control(s: str) -> bool {
+    for c in s.chars() { if c < 32 || c >= 127 && c < 160 { return true } }
+    false
+}
+
+/// `H:MM` or `HH:MM`, 24-hour.
+priv fn need_time(at: str) -> u64 fails { sigil.Refused } { read_time(at, false) ?? fail refuse("\"${at}\" is not a time of day such as 08:30") }
+
+pub fn set_schedule_at(text: str, at: str) -> str fails { sigil.Refused } {
+    let old = read_text(text)?
+    let plan = Schedule { at: need_time(at)?, ..need_plan(old)? }
+    if old.plan() == Option.Some(plan) { return text.clone() }
+    checked(Hook { trigger: Trigger.Schedule { plan }, ..old }, sigil.set_scalar(text, ["trigger", "schedule", "at"], sigil.quote_scalar(clock_text(plan.at)))?)?
+}
+
+/// Every day is said by leaving `weekdays` out.
+pub fn set_schedule_days(text: str, days: u8) -> str fails { sigil.Refused } {
+    let old = read_text(text)?
+    if days == 0 { fail refuse("weekdays is empty, so the hook never runs; choose every day instead") }
+    let plan = Schedule { days, ..need_plan(old)? }
+    if old.plan() == Option.Some(plan) { return text.clone() }
+    let key = ["trigger", "schedule", "weekdays"]
+    let new = if days == EVERY_DAY { sigil.remove_key(text, key)? } else { sigil.replace_value(text, key, days_list(days))? }
+    checked(Hook { trigger: Trigger.Schedule { plan }, ..old }, new)?
+}
+
+priv fn days_list(days: u8) -> str { "[${std.text.join(day_names(days), ", ")}]" }
+
+pub fn set_missed(text: str, missed: Missed) -> str fails { sigil.Refused } {
+    let old = read_text(text)?
+    if old.missed == missed { return text.clone() }
+    let value = match missed { .Skip => "skip", .Within { span } => "catch_up_within: ${sigil.quote_scalar(span_text(span))}\n" }
+    checked(Hook { missed, ..old }, sigil.replace_value(text, ["missed"], value)?)?
+}
+
+/// Sets the agent of the hook's only agent step.
+pub fn set_agent(text: str, agent: str) -> str fails { sigil.Refused } {
+    let old = read_text(text)?
+    let _ = sigil.need_slug(agent, "agent id")?
+    let agents = old.agents()
+    if agents.is_empty() { fail refuse("the hook has no run_agent step") }
+    if agents.len() > 1 { fail refuse("the hook has ${agents.len()} run_agent steps; edit the file to choose which") }
+    if agents[0] == agent { return text.clone() }
+    let new = set_step_agent(text, agent)?
+    for s in mut old.steps { if s is .RunAgent { prompt, cwd, timeout, .. } { s = Action.RunAgent { agent: agent.clone(), prompt: prompt.clone(), cwd: cwd.clone(), timeout } } }
+    checked(old, new)?
+}
+
+/// How far a line is indented. None for a blank line or a comment.
+priv fn indent(line: str) -> Option<u64> {
+    let text = line.trim_start()
+    if text.is_empty() || text.starts_with("#") { .None } else { .Some(line.len() - text.len()) }
+}
+
+/// The YAML editor knows keys, not list items. So this cuts out the lines of the step, edits them as a
+/// file of their own and puts back the ones that changed. A step in `{a: b}` style is refused.
+priv fn set_step_agent(text: str, agent: str) -> str fails { sigil.Refused } {
+    let odd = refuse("its run_agent step is written in a style that cannot be edited here")
+    if text.contains("\r") { fail refuse("carriage returns are not supported") }
+    let lines = text.split("\n")
+    let head = lines.len()
+    let dash = 0u64
+    for i in 0..lines.len() {
+        let l = lines[i].trim_start()
+        if !l.starts_with("- run_agent:") { continue }
+        let after = l[12..].trim()
+        if head != lines.len() || !(after.is_empty() || after.starts_with("#")) { fail odd }
+        head = i
+        dash = lines[i].len() - l.len()
+    }
+    if head == lines.len() { fail odd }
+    // The step ends at the first line that is not deeper than its dash.
+    let end = head + 1
+    for i in head + 1..lines.len() { if indent(lines[i]) is .Some(n) { if n <= dash { break }; end = i + 1 } }
+    let deep = 0u64
+    for l in lines[head + 1..end] { if indent(l) is .Some(n) { deep = n; break } }
+    if deep == 0 { fail odd }
+    let part: Vec<str> = []
+    for l in lines[head + 1..end] {
+        let own = indent(l)
+        if own is .Some(n) { if n < deep { fail odd } }
+        // A blank line or a comment may start further left.
+        part.push(l[std.num.min(deep, std.text.skip_bytes(l, 0, { b => b == 32 }))..].clone())
+    }
+    let done = sigil.set_scalar("${std.text.join(part, "\n")}\n", ["agent"], sigil.quote_scalar(agent)) catch { sigil.Refused { why } => fail refuse("the run_agent step: ${why}") }
+    let edited = done[..done.len() - 1].clone().split("\n")
+    if edited.len() != part.len() { fail odd }
+    for i in 0..part.len() { if edited[i] != part[i] { lines[head + 1 + i] = "${" ".repeat(deep)}${edited[i]}" } }
+    std.text.join(lines, "\n")
+}
+
+/// The parts of a hook that the Hooks tab and `sigil hooks set` can change.
+@derive(Copy, Eq)
+pub enum Field { Enabled, Title, At, Weekdays, Agent, Missed }
+
+priv const FIELDS: [Field; 6] = [.Enabled, .Title, .At, .Weekdays, .Agent, .Missed]
+
+pub fn Field.name(f: Field) -> str {
+    match f { .Enabled => "enabled", .Title => "title", .At => "at", .Weekdays => "weekdays", .Agent => "agent", .Missed => "missed" }
+}
+
+/// The label a person sees.
+pub fn Field.title(f: Field) -> str {
+    match f { .Enabled => "Enabled", .Title => "Title", .At => "Time of day", .Weekdays => "Days", .Agent => "Agent", .Missed => "If missed" }
+}
+
+pub fn Field.read(s: str) -> Field fails { sigil.Refused } {
+    let name = std.text.ascii_lower_str(s.trim())
+    for f in FIELDS { if f.name() == name { return f } }
+    fail refuse("\"${s}\" is not a hook field; choose one of ${std.text.join([f.name() for f in FIELDS], ", ")}")
+}
+
+/// The fields this hook has, with their values, in the order to show them.
+pub fn hook_fields(h: Hook) -> Vec<(Field, str)> {
+    let out: Vec<(Field, str)> = [(.Enabled, if h.enabled { "true" } else { "false" }), (.Title, h.title.clone())]
+    if h.plan() is .Some(plan) { out.push((.At, clock_text(plan.at))); out.push((.Weekdays, days_text(plan.days))) }
+    let agents = h.agents()
+    if agents.len() == 1 { out.push((.Agent, agents[0].clone())) }
+    if h.plan().is_some() { out.push((.Missed, match h.missed { .Skip => "skip", .Within { span } => span_text(span) })) }
+    out
+}
+
+/// Sets one field from what a person typed.
+pub fn set_field(text: str, f: Field, typed: str) -> str fails { sigil.Refused } {
+    let value = typed.trim()
+    let low = std.text.ascii_lower_str(value)
+    match f {
+        .Enabled => match low {
+            "true" | "on" | "yes" => set_enabled(text, true)?
+            "false" | "off" | "no" => set_enabled(text, false)?
+            _ => fail refuse("\"${value}\" is not true or false")
+        }
+        .Title => set_title(text, value)?
+        .At => set_schedule_at(text, value)?
+        .Weekdays => set_schedule_days(text, typed_days(low)?)?
+        .Agent => set_agent(text, value)?
+        .Missed => {
+            let _ = need_plan(read_text(text)?)?
+            if low == "skip" { return set_missed(text, .Skip)? }
+            let span = read_span(value) catch { sigil.Refused { why } => fail refuse(if why.ends_with("negative") { why } else { "\"${value}\" is neither skip nor a duration such as 12h" }) }
+            set_missed(text, Missed.Within { span })?
+        }
+    }
+}
+
+/// `mon,tue`, `weekdays`, `weekends` or `daily`.
+priv fn typed_days(s: str) -> u8 fails { sigil.Refused } {
+    match s { "daily" | "every day" | "everyday" | "all" => return EVERY_DAY, "weekdays" => return WEEKDAYS, "weekends" => return WEEKENDS, _ => () }
+    let days = 0u8
+    for name in s.replace(",", " ").split(" ") {
+        if name.trim().is_empty() { continue }
+        days = days | (read_day(name.trim()) ?? fail refuse("\"${name.trim()}\" is not a weekday, such as mon or monday"))
+    }
+    days
+}
+
+/// What a new hook starts as.
+@derive(Copy, Eq)
+pub enum Starter { Manual, Scheduled, Agent }
+
+priv const SCHEDULE_PART: str = r#"trigger:
+  schedule:
+    # Leave `weekdays` out to run every day.
+    weekdays: [mon, tue, wed, thu, fri]
+    # Local time, 24-hour.
+    at: "@AT@"
+# If the Mac was asleep at that time: `skip`, or catch up when less than this late.
+missed:
+  catch_up_within: 12h
+"#
+
+priv const HEAD_PART: str = r#"# New hooks are created disabled. Set `enabled: true` when you want it to run.
+title: @TITLE@
+enabled: false
+"#
+
+priv const NOTIFY_PART: str = r#"steps:
+  # Each step is one action. `notify` shows a notification.
+  - notify:
+      title: "{{hook}} ran at {{time}}"
+"#
+
+priv const AGENT_PART: str = r#"steps:
+  # The agent reads prompts/@SLUG@.md (create it) and its reply is {{agent.reply}} below.
+  - run_agent:
+      agent: claude
+      prompt: @SLUG@.md
+  # The note goes under your notes folder. Dates expand when the step runs.
+  - save_note:
+      path: @SLUG@/{{date}}.md
+      kind: hook_output
+      template: "{{agent.reply}}"
+"#
+
+/// The text of a new hook file: valid, commented and disabled.
+pub fn new_hook(title: str, kind: Starter) -> str {
+    let words = [w.clone() for w in title.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") if !w.is_empty()]
+    let name = std.text.join(words, " ")
+    if name.is_empty() || has_control(name) { name = "New hook" }
+    let id = slug_of(name) catch { sigil.Refused { .. } => "hook" }
+    let text = match kind {
+        .Manual => "# A manual hook: it runs only when you start it.\n${HEAD_PART}trigger: manual\n${NOTIFY_PART}"
+        .Scheduled => "# A scheduled hook: it runs at `at` on the listed days.\n${HEAD_PART}${SCHEDULE_PART.replace("@AT@", "09:00")}${NOTIFY_PART}"
+        .Agent => "# Asks an agent to answer a prompt on weekday mornings and saves the reply as a note.\n${HEAD_PART}${SCHEDULE_PART.replace("@AT@", "08:30")}${AGENT_PART}"
+    }
+    // The title last, so one that holds a placeholder stays as typed.
+    text.replace("@SLUG@", id).replace("@TITLE@", sigil.quote_scalar(name))
+}
+
+/// A hook id from a title: lowercase ASCII letters and digits with single dashes, at most 48
+/// characters. A title with none of those has no id, and the caller must ask for one.
+pub fn slug_of(title: str) -> str fails { sigil.Refused } {
+    let out = ""
+    for b in std.bytes.of_str(std.text.ascii_lower_str(title)) {
+        if std.text.is_ascii_alnum(b) { out.push(std.text.from_scalar(b.to_u32())) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    let id = out[..std.num.min(out.len(), 48)].clone()
+    if id.ends_with("-") { id = id[..id.len() - 1].clone() }
+    if id.is_empty() { fail refuse("\"${title}\" has no letters or digits to make a hook id from; choose an id") }
+    id
+}
+
+/// Writes a new hook file and returns its path. A hook with that id is never replaced.
+pub fn create_hook(dir: str, title: str, kind: Starter) -> str needs { std.sys.Fs } fails { EditError } {
+    try {
+        let id = slug_of(title)?
+        let taken = hook_file(dir, id)?
+        if link_there(taken)? { fail EditError.Exists { path: taken } }
+        sigil.make_dir(dir)?
+        let path = std.path.join(dir, "${id}.yaml")
+        if !sigil.write_new(path, "new-hook", new_hook(title, kind))? { fail EditError.Exists { path } }
+        path
+    } catch {
+        sigil.Refused { why } => fail EditError.Refused { path: dir.clone(), why }
+        sigil.Trouble.Io { path, why } => fail EditError.Refused { path, why }
+        EditError.Exists { path } => fail EditError.Exists { path }
+        EditError.Refused { path, why } => fail EditError.Refused { path, why }
+        sigil.Trouble.Note { path, why } | sigil.Trouble.Config { path, why } => fail EditError.Refused { path, why }
+        _ => fail EditError.Refused { path: dir.clone(), why: "cannot be written" }
+    }
+}
+
+/// Whether anything has this name, even a link to nothing.
+priv fn link_there(path: str) -> bool needs { std.sys.Fs } fails { sigil.Trouble } {
+    let _ = std.sys.Fs.lstat(path) catch { std.sys.IoError { kind: .NotFound, .. } => return false, std.sys.IoError { kind, .. } => fail sigil.Trouble.Io { path: path.clone(), why: kind.message() } }
+    true
+}

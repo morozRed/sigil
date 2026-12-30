@@ -1,0 +1,410 @@
+/// The agent's side of a batch: the shape it must reply in, and the parse that turns a reply into
+/// a change the state can take. The contract and its parser live together, so a prompt of the
+/// user's can change the agent's judgment but never what the parser accepts.
+namespace sigil.summary
+
+/// Appended after the user's prompt. Placeholders only, so there is no sample to copy.
+priv const CONTRACT: str = r#"# Reply
+Reply with one JSON object and nothing else:
+{
+  "streams": [
+    {"id": "<sN of a stream you track, or ~1, ~2 for a new stream>", "name": "<short area or project name>", "gist": "<where this stream stands in under 12 words, from captures only, or null>", "status": "<active or parked>", "merge_into": "<sN or ~k that takes over this sN stream and its threads>", "cite": ["<nK of each new note the change rests on>"]}
+  ],
+  "threads": [
+    {"id": "<tN of a thread you track, or +1, +2 for a new thread>", "title": "<a few words naming the work>", "status": "<open, doing, done or dropped>", "with": "<you, agent, or a person's name>", "stream": "<sN or ~k, or null>", "next": "<the next step in a few words, or null to clear it>", "due": "<the YYYY-MM-DD day it is due, counted from the date of the note that says it, or null to clear it>", "cite": ["<nK of each new note the change rests on>"]}
+  ],
+  "now": "<tN or +k the user is working on now, or null when nothing is>",
+  "plan": {"day": "<YYYY-MM-DD>", "items": ["<tN or +k, in the order the user means to do them>"]}
+}
+- List only the streams and threads the new notes change. Anything you leave out stays as it is.
+- Each stream and thread item cites at least one nK from the new notes. An item without a cite is ignored.
+- A new stream ("~k") needs "name". A new thread ("+k") needs "title" and "status". An existing item ("sN" or "tN") takes only the keys that change.
+- "status" and "merge_into" count only on a stream item that cites a captured note. "merge_into" removes the sN stream it is on, so leave it out unless two streams are the same work.
+- A key you leave out keeps its value. null clears "gist", "stream", "next", "due", "now" or "plan", and resets "with" to "you".
+- "now" names a thread that this reply updates or opens with a cite of a captured note. A "now" backed only by agent sessions is ignored.
+- "plan" replaces the whole plan. Leave it out to keep the plan as it is. A plan with no items keeps it too.
+- An item that cites only agent sessions never sets "doing", "next", "gist" or "with: you", and never changes the status of a thread the user closed. A new thread that cites only agent sessions joins no stream.
+- When the new notes change nothing, reply {"threads": []}."#
+
+@derive(Copy, Eq)
+pub enum CloseKind { Done, Dropped }
+
+/// What one prompt showed the agent: the only streams, threads and notes its reply may name.
+@derive(Eq)
+priv struct Seen {
+    streams: Vec<StreamId>
+    threads: Vec<Standing>
+    /// `n1` is the first.
+    notes: Vec<NewNote>
+    /// The local day of the batch's newest note, the day a new focus is set on.
+    day: std.time.Date
+}
+
+/// What a reply needs to know of a thread its prompt showed.
+@derive(Eq)
+priv struct Standing {
+    id: ThreadId
+    title: str
+    live: bool
+    /// Some capture cites it, so it is the user's work and not only an agent's account of it.
+    from_user: bool
+    closed_by_user: bool
+}
+
+priv fn standing_of(t: Thread) -> Standing {
+    Standing { id: t.id, title: t.title.clone(), live: t.status.live(), from_user: t.cites.has_capture(), closed_by_user: t.status.closed_by_user() }
+}
+
+priv fn Seen.standing(s: Seen, id: ThreadId) -> Option<Standing> { s.threads.find({ t => t.id == id }) }
+
+/// A note one prompt showed as new.
+@derive(Eq)
+priv struct NewNote {
+    /// What a thread that rests on it cites.
+    cite: NoteRef
+    /// When it became new: a capture's `created` or later `edited`, a session's file time. A
+    /// status change it carries happened then.
+    stamp: std.time.Timestamp
+    /// What a "Done: <title>" or "Dropped: <title>" capture names.
+    closes: Option<(CloseKind, str)> = .None
+    /// The threads of the note it continues.
+    parents: Option<Vec<ThreadId>> = .None
+}
+
+/// A key left out keeps its value, `null` clears it.
+@derive(Eq)
+priv enum Change<T> { Keep, Clear, Set { v: T } }
+
+priv fn changed<T: std.Clone>(c: Change<T>, old: Option<T>) -> Option<T> { match c { .Keep => old.clone(), .Clear => .None, .Set { v } => .Some(v.clone()) } }
+
+/// A thread a reply names: one from the state (`t4`) or one it opens (`+1`).
+@derive(Copy, Eq, Hash)
+priv enum Handle { Old { id: ThreadId }, New { key: u64 } }
+/// A stream a reply names: one from the state (`s1`) or one it opens (`~1`).
+@derive(Copy, Eq, Hash)
+priv enum StreamHandle { Old { id: StreamId }, New { key: u64 } }
+
+impl Show for Handle { fn show(h: Self, mut s: str) { match h { .Old { id } => s.push("${id}"), .New { key } => s.push("+${key}") } } }
+impl Show for StreamHandle { fn show(h: Self, mut s: str) { match h { .Old { id } => s.push("${id}"), .New { key } => s.push("~${key}") } } }
+
+priv fn handle(text: str) -> Option<Handle> {
+    if numbered(text, "+") is .Some(key) { return .Some(.New { key }) }
+    match numbered(text, "t") { .Some(n) => .Some(.Old { id: ThreadId { n } }), .None => .None }
+}
+priv fn stream_handle(text: str) -> Option<StreamHandle> {
+    if numbered(text, "~") is .Some(key) { return .Some(.New { key }) }
+    match numbered(text, "s") { .Some(n) => .Some(.Old { id: StreamId { n } }), .None => .None }
+}
+
+/// What a reply asks of one thread. A new one always has a title and a status.
+@derive(Eq)
+priv struct Op {
+    thread: Handle
+    title: Option<str>
+    status: Option<Status>
+    ball: Option<Ball>
+    stream: Change<StreamHandle>
+    next: Change<str>
+    due: Change<std.time.Date>
+    cites: Cites
+}
+
+/// What a reply asks of one stream. A new one always has a name.
+@derive(Eq)
+priv struct StreamOp { stream: StreamHandle, name: Option<str>, gist: Change<str>, parked: Option<bool> }
+
+@derive(Copy, Eq)
+priv struct Merge { from: StreamId, into: StreamHandle }
+
+@derive(Eq)
+priv struct PlanDraft { day: std.time.Date, items: Vec<Handle> }
+
+/// A reply checked against what its prompt showed: every id resolved, every cite a note of this
+/// batch, every string short.
+@derive(Eq)
+priv struct Delta {
+    streams: Vec<StreamOp> = []
+    /// Each moves every thread of `from` to `into` and removes `from`. None loops.
+    merges: Vec<Merge> = []
+    ops: Vec<Op> = []
+    focus: Change<Handle> = .Keep
+    plan: Change<PlanDraft> = .Keep
+    day: std.time.Date
+    /// The notes the batch read, which the state records.
+    read: Vec<NewNote>
+    /// Why each left-out item was left out.
+    dropped: Vec<str> = []
+}
+
+/// The trust boundary. Reads the outermost `{…}`, so a fenced reply or a stray sentence still
+/// parses. Captures outrank agent sessions here, whatever the reply says.
+priv fn read_reply(text: str, seen: Seen) -> Delta needs { std.sys.Clock } fails { sigil.Refused } {
+    let .Some(reply) = outermost(text) else { return refuse("the summary agent's reply has no JSON object")? }
+    let d = Delta { day: seen.day, read: seen.notes.clone() }
+    let opened_streams = read_streams(reply, seen, mut d)
+    let opened: Vec<u64> = []
+    let heard: Vec<Handle> = []
+    for item in items_at(reply, "threads") {
+        match try read_op(item, seen, opened_streams, mut opened) {
+            .Ok((op, author)) => {
+                let asked = op.clone()
+                if author == .User { heard.push(asked.thread) } else { heed_session(mut asked, seen, mut d.dropped) }
+                d.ops.push(asked)
+            }
+            .Err(e) => d.dropped.push(e.why.clone())
+        }
+    }
+    // Set aside, since they name what they may but nothing of the user's stands behind them.
+    let unbacked: Vec<str> = []
+    if reply.get_view("now") is .Some(v) { d.focus = read_now(v, seen, opened, heard, mut d.dropped, mut unbacked) }
+    if reply.get_view("plan") is .Some(v) { d.plan = read_plan(v, seen, opened, heard, mut d.dropped, mut unbacked) }
+    d.ops.append_cloned(closed_by_notes(seen))
+    if d.streams.is_empty() && d.ops.is_empty() && d.focus == .Keep && d.plan == .Keep && !d.dropped.is_empty() {
+        refuse<()>("none of the summary agent's reply was usable: ${std.text.join(d.dropped, "; ")}")?
+    }
+    d.dropped.append_cloned(unbacked)
+    d
+}
+
+priv fn outermost(text: str) -> Option<std.json.Value> {
+    let read: Result<Option<std.json.Value>, std.NotFound> = try {
+        let from = text.find("{")?
+        let to = text.rfind("}")?
+        if from < to { (try std.json.Value.parse(text[from..to + 1])).ok() } else { Option<std.json.Value>.None }
+    }
+    match read { .Ok(v) => v.clone(), .Err(_) => .None }
+}
+
+priv fn items_at(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    if list.is_array() { for i in 0..list.len() { if list.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+/// A thread the reply may name in `now` and `plan`.
+priv fn named(v: std.json.Value, seen: Seen, opened: Vec<u64>) -> Option<Handle> {
+    let .Some(h) = handle(v.as_str() ?? "") else { return .None }
+    let known = match h { .Old { id } => seen.standing(id).is_some(), .New { key } => opened.contains(key) }
+    if known { .Some(h) } else { .None }
+}
+
+priv fn read_now(v: std.json.Value, seen: Seen, opened: Vec<u64>, heard: Vec<Handle>, mut dropped: Vec<str>, mut unbacked: Vec<str>) -> Change<Handle> {
+    if v.is_null() { return .Clear }
+    let .Some(h) = named(v, seen, opened) else { dropped.push("now: no thread it may name in ${v}"); return .Keep }
+    if heard.contains(h) { return .Set { v: h } }
+    unbacked.push("now: ${v} cites no capture in this reply")
+    .Keep
+}
+
+priv fn read_plan(v: std.json.Value, seen: Seen, opened: Vec<u64>, heard: Vec<Handle>, mut dropped: Vec<str>, mut unbacked: Vec<str>) -> Change<PlanDraft> {
+    if v.is_null() { return .Clear }
+    if !seen.notes.any({ n => n.cite.author == .User }) { unbacked.push("plan: only agent sessions are new, in ${v}"); return .Keep }
+    let .Ok(day) = (try std.time.parse_date(text_at(v, "day") ?? "")) else { dropped.push("plan: no day in ${v}"); return .Keep }
+    let asked = items_at(v, "items")
+    let items: Vec<Handle> = []
+    for x in asked {
+        let .Some(h) = named(x, seen, opened) else { continue }
+        let users = match h { .Old { id } => if seen.standing(id) is .Some(s) { s.from_user } else { false }, .New { .. } => false }
+        if users || heard.contains(h) { items.push(h) }
+    }
+    if !items.is_empty() { return .Set { v: PlanDraft { day, items } } }
+    if !asked.is_empty() { dropped.push("plan: no thread it may name in ${v}") }
+    .Keep
+}
+
+/// Tells `null` from a missing key. Anything but text fails the item.
+priv fn text_change(item: std.json.Value, key: str) -> Change<str> fails { sigil.Refused } {
+    let .Some(v) = item.get_view(key) else { return .Keep }
+    if v.is_null() { return .Clear }
+    .Set { v: v.as_str() ?? refuse("${item}: ${key} is not text")? }
+}
+
+/// The same for a text that must show: an empty one fails the item.
+priv fn line_change(item: std.json.Value, id: str, key: str, cap: u64) -> Change<str> fails { sigil.Refused } {
+    match text_change(item, key)? { .Set { v } => .Set { v: short(v, cap) ?? refuse("${id}: empty ${key}")? }, other => other.clone() }
+}
+
+priv fn line_of(item: std.json.Value, id: str, key: str, cap: u64) -> Option<str> fails { sigil.Refused } {
+    match line_change(item, id, key, cap)? { .Set { v } => .Some(v.clone()), _ => .None }
+}
+
+@derive(Eq)
+priv struct Evidence { cites: Cites, changed: std.time.Timestamp, author: Author }
+
+/// The notes an item cites, when the newest changed, and the user as author when any is a capture.
+priv fn evidence(item: std.json.Value, id: str, seen: Seen) -> Evidence fails { sigil.Refused } {
+    let refs: Vec<NoteRef> = []
+    let changed = std.time.Timestamp { ns: std.i64.MIN }
+    let author = Author.Agent
+    for label in items_at(item, "cite") {
+        let name = label.as_str() ?? "${label}"
+        let n = numbered(name.trim_bytes({ b => b == '[' || b == ']' }), "n") ?? 0
+        if n == 0 || n > seen.notes.len() { refuse<()>("${id}: cites ${name}, which is not a new note")? }
+        let note = seen.notes[n - 1]
+        changed = std.num.max(changed, note.stamp)
+        author = std.num.max(author, note.cite.author)
+        refs.push(note.cite.clone())
+    }
+    Evidence { cites: cites_of(refs) ?? refuse("${id}: cites no note")?, changed, author }
+}
+
+priv fn item_id(item: std.json.Value) -> str fails { sigil.Refused } { text_at(item, "id") ?? refuse("${item}: no id")? }
+
+/// What one thread item asks, and who wrote the notes it cites.
+priv fn read_op(item: std.json.Value, seen: Seen, opened_streams: Vec<u64>, mut opened: Vec<u64>) -> (Op, Author) needs { std.sys.Clock } fails { sigil.Refused } {
+    let id = item_id(item)?
+    let e = evidence(item, id, seen)?
+    let status: Option<Status> = match text_change(item, "status")? {
+        .Set { v } => .Some(status_named(v, local_day(e.changed), e.author) ?? refuse("${id}: status ${v.trim()}")?)
+        _ => .None
+    }
+    let title = line_of(item, id, "title", TITLE)?
+    let ball = ball_named(text_change(item, "with")?)
+    let stream: Change<StreamHandle> = match text_change(item, "stream")? {
+        .Set { v } => match stream_handle(v) { .Some(h) => if stream_known(h, seen, opened_streams) { .Set { v: h } } else { .Keep }, .None => .Keep }
+        .Clear => .Clear
+        .Keep => .Keep
+    }
+    let next = line_change(item, id, "next", NEXT)?
+    // A due that is not a calendar day ("Friday", "soon") would read wrong on any other day.
+    let due: Change<std.time.Date> = match text_change(item, "due")? {
+        .Set { v } => match try std.time.parse_date(v.trim()) { .Ok(day) => .Set { v: day }, .Err(_) => .Keep }
+        .Clear => .Clear
+        .Keep => .Keep
+    }
+    let .Some(thread) = handle(id) else { return refuse("${id}: not a thread the prompt showed")? }
+    match thread {
+        .New { key } => {
+            if opened.contains(key) { refuse<()>("${id}: opened twice")? }
+            opened.push(key)
+            if title.is_none() || status.is_none() {
+                let _ = opened.pop() ?? 0
+                refuse<()>("${id}: a new thread needs a title and a status")?
+            }
+        }
+        .Old { id: old } => if seen.standing(old).is_none() { refuse<()>("${id}: not a thread the prompt showed")? }
+    }
+    (Op { thread, title, status, ball, stream, next, due, cites: e.cites.clone() }, e.author)
+}
+
+priv fn stream_known(h: StreamHandle, seen: Seen, opened: Vec<u64>) -> bool { match h { .Old { id } => seen.streams.contains(id), .New { key } => opened.contains(key) } }
+
+priv fn status_named(name: str, on: std.time.Date, by: Author) -> Option<Status> {
+    match std.text.ascii_lower_str(name.trim()) {
+        "open" => .Some(.Open)
+        "doing" => .Some(.Doing)
+        "done" => .Some(.Done { on, by })
+        "dropped" => .Some(.Dropped { on, by })
+        _ => .None
+    }
+}
+
+priv fn ball_named(c: Change<str>) -> Option<Ball> {
+    match c {
+        .Keep => .None
+        .Clear => .Some(.You)
+        .Set { v } => match std.text.ascii_lower_str(v.trim()) {
+            "" | "you" => .Some(.You)
+            "agent" | "agents" => .Some(.Agent)
+            _ => match short(v, PERSON) { .Some(name) => .Some(.Person { name: name.clone() }), .None => .None }
+        }
+    }
+}
+
+/// Takes back from `op` what a session note cannot say. It is the agent's account of its own turn:
+/// it never shows the user on the work (`doing` or `with: you`), never names the user's next step,
+/// and never changes a thread the user closed.
+priv fn heed_session(mut op: Op, seen: Seen, mut dropped: Vec<str>) {
+    let who = op.thread
+    let .Old { id } = who else {
+        if op.status == Option.Some(Status.Doing) { op.status = .Some(.Open); dropped.push("${who}: doing on a session alone, kept open") }
+        if op.next is .Set { .. } { op.next = .Clear; dropped.push("${who}: next from a session alone") }
+        op.ball = .Some(.Agent)
+        return
+    }
+    let closed = if seen.standing(id) is .Some(s) { s.closed_by_user } else { false }
+    if op.status.is_some() && (closed || op.status == Option.Some(Status.Doing)) { op.status = .None; dropped.push("${who}: status from a session alone") }
+    if op.next is .Set { .. } || (closed && op.next is .Clear) { op.next = .Keep; dropped.push("${who}: next from a session alone") }
+    if op.ball == Option.Some(Ball.You) { op.ball = .None }
+}
+
+/// Closes each live thread a new "Done: <title>" or "Dropped: <title>" capture names, as the user
+/// asked from the Summary. It goes last, so it stands over what the reply said of the thread.
+priv fn closed_by_notes(seen: Seen) -> Vec<Op> needs { std.sys.Clock } {
+    let ops: Vec<Op> = []
+    for note in seen.notes {
+        let .Some((kind, title)) = note.closes else { continue }
+        let on = local_day(note.stamp)
+        let status = match kind { .Done => Status.Done { on, by: .User }, .Dropped => Status.Dropped { on, by: .User } }
+        let hits = [t.id for t in seen.threads if t.live && t.title == title && (if note.parents is .Some(ids) { ids.contains(t.id) } else { true })]
+        // Two threads of one title cannot be told apart, so neither closes.
+        if hits.len() != 1 { continue }
+        ops.push(Op { thread: .Old { id: hits[0] }, title: .None, status: .Some(status), ball: .None, stream: .Keep, next: .Keep, due: .Keep, cites: Cites.new(note.cite) })
+    }
+    ops
+}
+
+// Streams. Only a capture parks, resumes or merges a stream, or gives it a gist.
+
+/// A merge an item asked for, checked once every item has said which streams it opens.
+priv struct Asked { from: StreamId, into: std.json.Value, author: Author }
+
+/// Adds what the stream items ask to `d` and returns the keys of the streams they open.
+priv fn read_streams(reply: std.json.Value, seen: Seen, mut d: Delta) -> Vec<u64> {
+    let opened: Vec<u64> = []
+    let asked: Vec<Asked> = []
+    for item in items_at(reply, "streams") {
+        let one = try read_stream(item, seen, mut opened, mut asked, mut d.dropped)
+        match one { .Ok(op) => d.streams.push(op.clone()), .Err(e) => d.dropped.push(e.why.clone()) }
+    }
+    let moved = Map.new<StreamHandle, StreamHandle>()
+    for a in asked {
+        let target = stream_handle(a.into.as_str() ?? "")
+        let known = if target is .Some(h) { stream_known(h, seen, opened) } else { false }
+        let .Some(into) = target else { d.dropped.push("${a.from}: no stream to merge into in ${a.into}"); continue }
+        if !known { d.dropped.push("${a.from}: no stream to merge into in ${a.into}"); continue }
+        let end = into
+        while moved.lookup(end) is .Some(next) { end = next }
+        let source = StreamHandle.Old { id: a.from }
+        if a.author == .Agent { d.dropped.push("${a.from}: merge from a session alone") }
+        else if end == source || moved.contains(source) { d.dropped.push("${a.from}: merge into ${a.into} loops or repeats") }
+        else { moved.insert(source, end); d.merges.push(Merge { from: a.from, into }) }
+    }
+    opened
+}
+
+priv fn read_stream(item: std.json.Value, seen: Seen, mut opened: Vec<u64>, mut asked: Vec<Asked>, mut dropped: Vec<str>) -> StreamOp fails { sigil.Refused } {
+    let id = item_id(item)?
+    let author = evidence(item, id, seen)?.author
+    let name = line_of(item, id, "name", NAME)?
+    let gist = line_change(item, id, "gist", GIST)?
+    let .Some(stream) = stream_handle(id) else { return refuse("${id}: not a stream the prompt showed")? }
+    let parked = parked_by(item, id, author, mut dropped)
+    match stream {
+        .New { key } => {
+            if opened.contains(key) { refuse<()>("${id}: stream opened twice")? }
+            if name.is_none() { refuse<()>("${id}: a new stream needs a name")? }
+            opened.push(key)
+        }
+        .Old { id: old } => if !seen.streams.contains(old) { refuse<()>("${id}: not a stream the prompt showed")? }
+    }
+    if author == .Agent && gist is .Set { .. } { gist = .Keep; dropped.push("${stream}: gist from a session alone") }
+    if item.get_view("merge_into") is .Some(into) {
+        match stream {
+            .Old { id: from } => if !into.is_null() { asked.push(Asked { from, into: into.to_owned(), author }) }
+            .New { .. } => if !into.is_null() { dropped.push("${stream}: a new stream cannot merge") }
+        }
+    }
+    StreamOp { stream, name, gist, parked }
+}
+
+/// The status an item sets. An odd value drops itself and not the item.
+priv fn parked_by(item: std.json.Value, id: str, author: Author, mut dropped: Vec<str>) -> Option<bool> {
+    let .Some(v) = item.get_view("status") else { return .None }
+    if v.is_null() { return .None }
+    let name = std.text.ascii_lower_str((v.as_str() ?? "").trim())
+    if name != "active" && name != "parked" { dropped.push("${id}: stream status ${v}"); return .None }
+    if author == .Agent { dropped.push("${id}: stream status from a session alone"); return .None }
+    .Some(name == "parked")
+}

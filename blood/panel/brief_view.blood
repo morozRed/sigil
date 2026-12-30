@@ -1,0 +1,303 @@
+/// What the Notes Summary looks like: the reading list, or a briefing in three columns with a
+/// stream's name, what it is about, and who acts next.
+namespace sigil
+
+priv const NAME_W: f32 = 132.0
+/// Wide enough for `edit done drop notes`.
+priv const META_W: f32 = 176.0
+/// From an open stream's left edge to the orange line that holds its threads, and past it.
+priv const RAIL: f32 = 10.0
+priv const PAST_RAIL: f32 = 6.0
+priv const TIME_W: f32 = 40.0
+priv const RIBBON_W: f32 = 68.0
+/// Room for all three parts of the reading list, seven thoughts at the most.
+priv const THOUGHTS_MAX: f32 = 380.0
+priv const SOFT: u32 = 0xb8b8b8
+priv const SOFT_TIME: u32 = 0x767676
+
+/// One text in the size and colour it has everywhere in the Summary.
+priv struct Face { size: f32, line: f32, rgb: u32, face: u8 = FACE_TEXT }
+
+/// Text that is cut to one line, or all of it when `whole`.
+priv fn say(mut v: ui.View<Msg>, key: str, words: str, f: Face, width: f32, whole: bool = false) {
+    let look = type_style(f.size, f.line, f.rgb, f.face)
+    let style = v.style(look)
+    if whole { v.text_box(key, words, .Fixed { pt: width }, .Hug, style); return }
+    let shown = clipped(mut v, words.replace("\n", " "), look.font, width)
+    v.text_box(key, shown, .Fixed { pt: width }, .Fixed { pt: f.line }, style)
+}
+
+priv fn block(on: bool, radius: f32 = 7.0) -> ui.Style {
+    ui.Style { radius, bg: .Some(if on { ink(SEG) } else { ui.Color.clear() }), hover_bg: .Some(if on { ink(SEG_ON) } else { white(0.025) }) }
+}
+
+pub fn draw_brief(p: Panel, mut v: ui.View<Msg>) {
+    if p.reading_now() { draw_reading(p, mut v); return }
+    if p.brief.projects { v.row("back", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => quiet_button(mut v, "thoughts", "‹  Back to thoughts", .Read { act: .Projects { on: false } }) } }
+    if p.summary_on() && p.brief.today.failed() { v.row("failed", ui.Box { pad: ui.Insets { bottom: 5.0 } }) { mut v => quiet_button(mut v, "status", "Summary couldn’t refresh · Settings", .Show { tab: .Settings }) } }
+    let as_of: Option<str> = if p.brief.shown is .Some(s) { s.panel_date.clone() } else { .None }
+    if !p.summary_on() { draw_headline(mut v, "Where things stand", ""); empty_note(mut v, "Your recent thoughts will appear here.") }
+    else if p.brief.shown is .Some(s) && !s.brief.is_empty() {
+        let n = p.brief.newer
+        let date = as_of ?? ""
+        if n > 0 && !date.is_empty() { date.push(" · ${n} newer ${if n == 1 { "note" } else { "notes" }}") }
+        draw_headline(mut v, s.brief.headline, date)
+        v.scroll("list", ui.Box { max_h: LIST_MAX, gap: 2.0 }) { mut v => draw_streams(p, mut v, s.brief) }
+    } else {
+        draw_headline(mut v, "Where things stand", as_of ?? "")
+        if !p.brief.today.failed() { empty_note(mut v, if p.brief.shown.is_some() { "Nothing open" } else if p.brief.today.busy() { "Reading…" } else { "Nothing yet" }) }
+    }
+    if p.brief.today.context_blank() { v.row("context", ui.Box { pad: ui.Insets { top: 6.0 } }) { mut v => quiet_button(mut v, "hint", "Add your projects in context.md for sharper streams", .Read { act: .Context }) } }
+}
+
+priv fn draw_headline(mut v: ui.View<Msg>, words: str, as_of: str) {
+    let at = type_style(12.5, 20.0, INK_3, FACE_DIGITS)
+    let shown = if as_of.is_empty() { "" } else { clipped(mut v, "as of ${as_of}", at.font, 260.0) }
+    let held = if shown.is_empty() { 0.0 } else { v.measure_text(shown, at.font) + 14.0 }
+    let style = v.style(at)
+    v.row("headline", ui.Box { pad: ui.Insets { left: PICK_PAD, right: PICK_PAD, bottom: 10.0 } }) { mut v =>
+        say(mut v, "label", words, Face { size: 13.5, line: 20.0, rgb: INK_2 }, LIST_W - PICK_PAD * 2.0 - held, true)
+        v.space()
+        if !shown.is_empty() { v.text_box("as-of", shown, .Hug, .Fixed { pt: 20.0 }, style) }
+    }
+}
+
+priv fn draw_streams(p: Panel, mut v: ui.View<Msg>, b: sigil.summary.Brief) {
+    if !b.waiting.is_empty() {
+        v.col("waiting", ui.Box { gap: 2.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+            for i in 0..b.waiting.len() { v.row("w-${i}", ui.Box { pad: ui.Insets.xy(PICK_PAD, 4.0) }) { mut v => draw_words(mut v, "t", [(b.waiting[i].clone(), Tone.Bright), (" is waiting on you.", .Waiting)], 14.5, 22.0, LIST_W - PICK_PAD * 2.0, 3) } }
+        }
+    }
+    for r in b.streams { draw_stream(p, mut v, r) }
+    if !b.landed.is_empty() {
+        let titles = std.text.join([l.title.clone() for l in b.landed], " · ")
+        v.row("landed", ui.Box { gap: ROW_GAP, pad: ui.Insets { left: PICK_PAD, top: 10.0, right: PICK_PAD, bottom: 2.0 } }) { mut v =>
+            say(mut v, "label", "Landed", Face { size: 13.0, line: 20.0, rgb: INK_3 }, RIBBON_W)
+            say(mut v, "titles", titles, Face { size: 13.0, line: 20.0, rgb: INK_3 }, LIST_W - PICK_PAD * 2.0 - RIBBON_W - ROW_GAP, true)
+        }
+    }
+    if !b.resting.is_empty() {
+        v.row("resting", ui.Box { pad: ui.Insets { left: PICK_PAD, top: 8.0 } }) { mut v => say(mut v, "label", "Earlier thoughts · ⌘F search", Face { size: 13.0, line: 20.0, rgb: INK_3 }, 400.0) }
+        for t in b.resting { draw_resting(p, mut v, t) }
+    }
+    if !b.parked.is_empty() { draw_parked(p, mut v, b) }
+}
+
+/// The first line of the newest note behind a stream.
+priv fn Panel.newest_line(p: Panel, r: sigil.summary.StreamRow) -> Option<str> {
+    let best: Option<sigil.index.Capture> = .None
+    let rows = r.threads.clone()
+    if r.alone is .Some(t) { rows.push(t.clone()) }
+    for t in rows {
+        if t.latest is .Some(n) && n.key is .Id { id } && p.thoughts.get(id) is .Some(c) {
+            let newer = if best is .Some(b) { c.created > b.created } else { true }
+            if newer { best = .Some(c.clone()) }
+        }
+    }
+    match best { .Some(c) => .Some(c.title.clone()), .None => .None }
+}
+
+priv fn draw_stream(p: Panel, mut v: ui.View<Msg>, r: sigil.summary.StreamRow) {
+    if r.alone is .Some(t) { draw_alone(p, mut v, r, t); return }
+    let .Some(id) = r.stream else { return }
+    let open = p.brief.open == Option.Some(id)
+    let on = open || p.picked_item() == Option.Some(sigil.summary.SummaryPick.Stream { id })
+    let fill = v.style(block(on))
+    let gist = if open && !r.gist.is_empty() { r.gist.clone() } else { p.newest_line(r) ?? r.gist.clone() }
+    let inner = LIST_W - PICK_PAD * 2.0
+    let meta_font = type_style(13.5, 22.0, INK).font
+    let meta_w = if r.meta.is_empty() { 0.0 } else { std.num.min<f32>(v.measure_text(r.meta, meta_font) + 2.0, META_W) }
+    let rgb = if r.yours { INK } else { INK_3 }
+    v.row("stream-${id.n}", ui.Box { gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 5.0), style: fill }) { mut v =>
+        draw_stream_name(mut v, r, open, on)
+        say(mut v, "gist", gist, Face { size: 14.5, line: 22.0, rgb: INK_2 }, inner - NAME_W - ROW_GAP - (if meta_w > 0.0 { meta_w + ROW_GAP } else { 0.0 }), on)
+        if meta_w > 0.0 { say(mut v, "meta", r.meta, Face { size: 13.5, line: 22.0, rgb }, meta_w, on) }
+    }
+    v.on_click(.Read { act: .Pick { pick: .Stream { id } } })
+    v.describe_label(r.name)
+    if !open || r.threads.is_empty() { return }
+    let rail = v.style(ui.Style { bg: .Some(ink(ORANGE)) })
+    let timed = r.threads.any({ t => t.latest.is_some() })
+    v.row("threads-${id.n}", ui.Box { pad: ui.Insets { left: RAIL, bottom: 4.0 } }) { mut v =>
+        v.rect("rail", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rail })
+        v.col("rows", ui.Box { gap: 1.0, pad: ui.Insets { left: PAST_RAIL } }) { mut v => for t in r.threads { draw_thread(p, mut v, t, timed) } }
+    }
+}
+
+/// The name, an arrow that is orange while the stream is open, and how many threads it has.
+priv fn draw_stream_name(mut v: ui.View<Msg>, r: sigil.summary.StreamRow, open: bool, whole: bool) {
+    let n = r.threads.len()
+    let small = type_style(13.5, 22.0, INK_3)
+    let count = v.style(small)
+    let arrow = v.style(type_style(13.5, 22.0, if open { ORANGE } else { INK_3 }))
+    let mark = if open { "▾" } else { "▸" }
+    let tail = "· ${n}"
+    let held = (if n > 0 { v.measure_text(mark, small.font) + 4.0 } else { 0.0 }) + (if n > 1 { v.measure_text(tail, small.font) + 4.0 } else { 0.0 })
+    let look = type_style(15.0, 22.0, if r.yours { INK } else { INK_2 })
+    let width = std.num.min<f32>(v.measure_text(r.name, look.font) + 1.0, NAME_W - held)
+    v.row("name", ui.Box { w: .Fixed { pt: NAME_W }, h: .Hug, gap: 4.0 }) { mut v =>
+        say(mut v, "t", r.name, Face { size: 15.0, line: 22.0, rgb: if r.yours { INK } else { INK_2 } }, width, whole)
+        if n > 0 { v.text_box("arrow", mark, .Hug, .Fixed { pt: 22.0 }, arrow) }
+        if n > 1 { v.text_box("count", tail, .Hug, .Fixed { pt: 22.0 }, count) }
+    }
+}
+
+/// What the right column says once the user closed the thread, before the Summary has read that.
+priv fn Panel.closed_word(p: Panel, id: sigil.summary.ThreadId) -> str {
+    match p.brief.today.close_kind(id) { .Some(.Done) => "done", .Some(.Dropped) => "dropped", .None => "" }
+}
+
+priv fn Panel.thread_on(p: Panel, id: sigil.summary.ThreadId) -> bool { p.picked_item() == Option.Some(sigil.summary.SummaryPick.Thread { id }) }
+
+/// A click picks a thread, and a double click edits its newest note.
+priv fn on_thread(mut v: ui.View<Msg>, t: sigil.summary.ThreadRow) {
+    let (id, latest) = (t.id, t.latest.clone())
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind {
+        .Down { button: .Left, clicks } => match latest {
+            .Some(n) if clicks == 2 => .Send(.Read { act: .Edit { note: n.clone() } })
+            _ => .Send(.Read { act: .Pick { pick: .Thread { id } } })
+        }
+        _ => .Pass
+    } }
+}
+
+/// The meta, which fades into what can be done with the thread while the pointer is over the row.
+priv fn draw_thread_end(p: Panel, mut v: ui.View<Msg>, t: sigil.summary.ThreadRow, size: f32, line: f32) {
+    let word = p.closed_word(t.id)
+    let words = if word.is_empty() { t.meta.clone() } else { word.clone() }
+    let look = type_style(size, line, if t.yours && word.is_empty() { INK } else { INK_3 })
+    let shown = clipped(mut v, words, look.font, META_W)
+    let meta = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true, text_align: .Some(.Right), ..look })
+    let acts = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    v.stack("right", ui.Box { w: .Fixed { pt: META_W }, h: .Fixed { pt: line } }) { mut v =>
+        v.text_box("meta", shown, .Fill, .Fixed { pt: line }, meta)
+        v.row("acts", ui.Box { gap: 2.0, justify: .End, align: .Center, style: acts }) { mut v => draw_thread_acts(mut v, t, !word.is_empty()) }
+    }
+}
+
+/// A closed thread is neither done nor dropped again.
+priv fn draw_thread_acts(mut v: ui.View<Msg>, t: sigil.summary.ThreadRow, closed: bool) {
+    if t.latest is .Some(n) { word_button(mut v, "edit", .Read { act: .Edit { note: n.clone() } }) }
+    if !closed {
+        word_button(mut v, "done", .Read { act: .Close { id: t.id, kind: .Done } })
+        word_button(mut v, "drop", .Read { act: .Close { id: t.id, kind: .Dropped } })
+    }
+    if t.latest is .Some(n) { word_button(mut v, "notes", .Read { act: .Notes { note: n.clone() } }) }
+}
+
+/// A thread that belongs to no stream reads like one.
+priv fn draw_alone(p: Panel, mut v: ui.View<Msg>, r: sigil.summary.StreamRow, t: sigil.summary.ThreadRow) {
+    let on = p.thread_on(t.id)
+    let closed = !p.closed_word(t.id).is_empty()
+    let rgb = if closed { INK_3 } else if t.yours { INK } else { INK_2 }
+    let gist = p.newest_line(r) ?? r.gist.clone()
+    let left = LIST_W - PICK_PAD * 2.0 - META_W - ROW_GAP
+    let fill = v.style(block(on))
+    v.col("thread-${t.id.n}", ui.Box { gap: 2.0, pad: ui.Insets.xy(PICK_PAD, 5.0), style: fill }) { mut v =>
+        v.row("top", ui.Box { gap: ROW_GAP }) { mut v =>
+            if on {
+                v.col("words", ui.Box { w: .Fixed { pt: left }, gap: 2.0 }) { mut v =>
+                    say(mut v, "name", r.name, Face { size: 15.0, line: 22.0, rgb }, left, true)
+                    if !gist.is_empty() { say(mut v, "gist", gist, Face { size: 14.5, line: 22.0, rgb: INK_2 }, left, true) }
+                }
+            } else {
+                say(mut v, "name", r.name, Face { size: 15.0, line: 22.0, rgb }, NAME_W)
+                say(mut v, "gist", gist, Face { size: 14.5, line: 22.0, rgb: INK_2 }, left - NAME_W - ROW_GAP)
+            }
+            draw_thread_end(p, mut v, t, 13.5, 22.0)
+        }
+        if on && !t.detail.is_empty() { say(mut v, "detail", t.detail, Face { size: 13.0, line: 18.0, rgb: INK_2 }, LIST_W - PICK_PAD * 2.0, true) }
+    }
+    on_thread(mut v, t)
+}
+
+/// A thread inside an open stream. Its title is never cut.
+priv fn draw_thread(p: Panel, mut v: ui.View<Msg>, t: sigil.summary.ThreadRow, timed: bool) {
+    let on = p.thread_on(t.id)
+    let closed = !p.closed_word(t.id).is_empty()
+    let rgb = if closed { INK_3 } else if on { INK } else if t.yours { SOFT } else { INK_2 }
+    let lead = if timed { TIME_W + ROW_GAP } else { 0.0 }
+    let inner = LIST_W - RAIL - 1.0 - PAST_RAIL - PICK_PAD * 2.0
+    let fill = v.style(block(on))
+    v.col("thread-${t.id.n}", ui.Box { gap: 2.0, pad: ui.Insets.xy(PICK_PAD, 2.0), style: fill }) { mut v =>
+        v.row("top", ui.Box { gap: ROW_GAP }) { mut v =>
+            if timed { say(mut v, "time", p.brief.times.lookup(t.id) ?? "", Face { size: 12.5, line: 20.0, rgb: SOFT_TIME, face: FACE_DIGITS }, TIME_W) }
+            say(mut v, "title", t.title, Face { size: 13.5, line: 20.0, rgb }, inner - lead - META_W - ROW_GAP, true)
+            draw_thread_end(p, mut v, t, 13.0, 20.0)
+        }
+        if on && !t.detail.is_empty() { v.row("more", ui.Box { pad: ui.Insets { left: lead } }) { mut v => say(mut v, "detail", t.detail, Face { size: 13.0, line: 18.0, rgb: INK_2 }, inner - lead, true) } }
+    }
+    on_thread(mut v, t)
+}
+
+priv fn draw_resting(p: Panel, mut v: ui.View<Msg>, t: sigil.summary.ThreadRow) {
+    let on = p.thread_on(t.id)
+    let word = p.closed_word(t.id)
+    let title = if word.is_empty() { t.title.clone() } else { "${t.title} · ${word}" }
+    let preview = ""
+    if t.latest is .Some(n) { if n.key is .Id { id } { if p.thoughts.get(id) is .Some(c) { preview = c.title.clone() } } }
+    let fill = v.style(block(on, 6.0))
+    let inner = LIST_W - PICK_PAD * 2.0
+    let quiet = Face { size: 13.0, line: 20.0, rgb: INK_3 }
+    let name = Face { size: 13.0, line: 20.0, rgb: INK_2 }
+    if on {
+        v.col("thread-${t.id.n}", ui.Box { gap: 2.0, pad: ui.Insets.xy(PICK_PAD, 5.0), style: fill }) { mut v =>
+            say(mut v, "title", title, name, inner, true)
+            if !preview.is_empty() { say(mut v, "preview", preview, quiet, inner, true) }
+            if !t.detail.is_empty() { say(mut v, "detail", t.detail, Face { size: 13.0, line: 18.0, rgb: INK_2 }, inner, true) }
+            v.row("acts", ui.Box { gap: 2.0 }) { mut v => draw_thread_acts(mut v, t, !word.is_empty()) }
+        }
+    } else {
+        let width = std.num.min<f32>(v.measure_text(title, type_style(13.0, 20.0, INK).font) + 1.0, inner)
+        v.row("thread-${t.id.n}", ui.Box { gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 5.0), style: fill }) { mut v =>
+            say(mut v, "title", title, name, width)
+            if !preview.is_empty() && inner - width - ROW_GAP > 40.0 { say(mut v, "preview", preview, quiet, inner - width - ROW_GAP) }
+        }
+    }
+    on_thread(mut v, t)
+}
+
+/// The streams set aside: their names on one line, and a click shows them.
+priv fn draw_parked(p: Panel, mut v: ui.View<Msg>, b: sigil.summary.Brief) {
+    let fill = v.style(block(false))
+    let words = if p.brief.parked { "▾" } else { "${std.text.join([r.name.clone() for r in b.parked], " · ")} ▸" }
+    v.row("parked", ui.Box { gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 4.0), style: fill }) { mut v =>
+        say(mut v, "label", "Parked", Face { size: 13.0, line: 20.0, rgb: INK_3 }, RIBBON_W)
+        say(mut v, "names", words, Face { size: 13.0, line: 20.0, rgb: INK_3 }, LIST_W - PICK_PAD * 2.0 - RIBBON_W - ROW_GAP)
+    }
+    v.on_click(.Read { act: .Parked })
+    if p.brief.parked { for r in b.parked { draw_stream(p, mut v, r) } }
+}
+
+priv fn Shelf.title(s: Shelf) -> str { match s { .Continue => "Continue", .Revisit => "Worth revisiting", .Questions => "Open questions" } }
+
+priv fn draw_reading(p: Panel, mut v: ui.View<Msg>) {
+    let inner = LIST_W - PICK_PAD * 2.0
+    let caption = Face { size: 13.0, line: 19.0, rgb: INK_2 }
+    v.scroll("list", ui.Box { max_h: THOUGHTS_MAX, gap: 2.0 }) { mut v =>
+        for i in 0..p.brief.list.len() {
+            let t = p.brief.list[i]
+            if i == 0 || p.brief.list[i - 1].shelf != t.shelf {
+                v.row("shelf-${i}", ui.Box { pad: ui.Insets { left: PICK_PAD, top: if i == 0 { 0.0 } else { 10.0 }, bottom: 2.0 } }) { mut v => say(mut v, "t", t.shelf.title(), caption, inner) }
+            }
+            let pick = sigil.summary.SummaryPick.Thought { id: t.id.clone() }
+            let on = p.brief.picked == Option.Some(pick.clone())
+            let fill = v.style(ui.Style { hover_bg: .Some(ink(SEG_ON)), ..block(on) })
+            let dated = v.measure_text(t.date, type_style(13.0, 19.0, INK_3).font) + 2.0
+            v.col("thought-${t.id.text}", ui.Box { gap: 2.0, pad: ui.Insets.xy(PICK_PAD, 5.0), style: fill }) { mut v =>
+                v.row("top", ui.Box { gap: ROW_GAP }) { mut v =>
+                    say(mut v, "title", t.title, Face { size: 16.0, line: 23.0, rgb: INK }, inner - dated - ROW_GAP, on)
+                    v.row("when", ui.Box { w: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => say(mut v, "date", t.date, Face { size: 13.0, line: 19.0, rgb: INK_3 }, dated) }
+                }
+                if !t.about.is_empty() { say(mut v, "about", t.about, caption, inner, on) }
+            }
+            v.on_click(.Read { act: .Pick { pick } })
+            v.describe_label(t.title)
+        }
+    }
+    if p.has_projects() {
+        gap(mut v, "g", 10.0)
+        let on = p.brief.picked == Option.Some(sigil.summary.SummaryPick.Projects)
+        quiet_button(mut v, "projects", if p.brief.today.failed() { "Project summaries · couldn’t refresh  ›" } else { "Project summaries  ›" }, .Read { act: .Projects { on: true } }, on)
+    }
+}

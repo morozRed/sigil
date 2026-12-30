@@ -4,34 +4,34 @@
 
 <h1 align="center">Sigil</h1>
 
-Sigil gives you a global macOS hotkey that opens a floating Markdown note panel: **`Enter` saves the line and stays ready for the next, and `Esc` snaps focus straight back to whatever you were doing.** You get a thought down without switching apps or managing heavyweight note software, then see your work organized across projects and coding-agent sessions. It is a **native Rust app built on [Rune](https://github.com/anomalyco/rune), with no Dock icon**, your notes are **plain Markdown files with no proprietary database**, and the **optional AI briefing is read-only** and never edits your notes.
+Sigil gives you a global macOS hotkey that opens a floating Markdown note panel: **`Enter` saves the line and stays ready for the next, and `Esc` snaps focus straight back to whatever you were doing.** You get a thought down without switching apps or managing heavyweight note software, then see your work organized across projects and coding-agent sessions. It is a **native app written in [Blood](https://github.com/anomalyco/blood), with no Dock icon**, your notes are **plain Markdown files with no proprietary database**, and the **optional AI briefing is read-only** and never edits your notes.
 
 > [!WARNING]
 > **Beta, and a personal experiment.** Expect rough edges and breaking changes between commits. Back up your notes. They stay readable without Sigil.
 
-**Beta · macOS 13+ · Rust · MIT**
+**Beta · macOS 15+ · Apple silicon · Blood · MIT**
 
-- **Lightweight panel.** The hotkey-to-first-frame target is under 33 ms. [Timing and known limits](#beta-status--known-limits) distinguish warm summons from cold offscreen measurements.
-- **Quick handoff, careful writes.** `Esc` returned keys to the previous app within `10 ms` in the focus test. Crash-safe writes use plain `fsync`, measured at `0.5 ms` p95 on an M2 Max, against about `20 ms` for macOS `F_FULLFSYNC` through Rust's `sync_all`. The tradeoff: plain `fsync` does not flush the drive cache.
+- **Lightweight panel.** One 9 MB program that uses no CPU while it is hidden.
+- **Quick handoff, careful writes.** `Esc` hides the panel and returns to the previous app. Every note and draft is written to a new file, flushed with plain `fsync` and then put in place, on a thread of its own. The tradeoff: plain `fsync` does not flush the drive cache.
 - **Plain Markdown, rebuildable index.** Notes are Markdown with YAML frontmatter (`schema: 1`) in `~/.sigil/notes/` or your own `notes_dir`. SQLite FTS5 powers search, and `sigil index rebuild` recreates it. Settings edits to `config.yaml` and hook YAML keep your comments.
-- **Ergonomic capture.** The field grows from 1 to 5 lines, then scrolls. Inline `#tags` tag the note. `⌘F` searches everything, `⌘C` copies a note with its file path, and `⌘⇧O` opens its link.
+- **Ergonomic capture.** The field grows from 1 to 5 lines, then scrolls. `⌘F` searches everything, `⌘C` copies a note with its file path, and `⌘⇧O` opens its link.
 - **Trash with undo.** `⌘⌫` or `del` moves a note to the macOS Trash, with `⌘Z` to undo for 5 seconds. The CLI equivalent is `sigil rm`.
 - **Pick up a thought.** Summary shows recent ideas, older connections and questions in your own words. Open a history from Summary or List and add a follow-up. This works offline.
 - **Coding-agent awareness.** Tracks Claude Code and Codex sessions, and connects read-only over [ACP](https://agentclientprotocol.com) to **Claude Code**, **OpenCode**, **Gemini CLI** and **Pi**, or your own agent.
 - **Local by default.** Notes never leave your Mac unless you enable an agent for Summary, run `sigil ask`, or enable an agent hook. Naming a Summary agent takes a second `Enter` in Settings or `--yes` on the CLI.
 
 <p align="center">
-  <img src="docs/assets/panel.png" width="720" alt="Sigil shows a follow-up about a reporting query, the question that started it and a few field guide notes.">
+  <img src="docs/assets/panel.png" width="720" alt="Summary shows three recent thoughts, an older idea worth revisiting and an open question.">
 </p>
 
 The same notes work from the terminal:
 
 ```sh
-sigil add "Ship the API gateway retry fix #backend"
+sigil add "Ship the API gateway retry fix"
 # => notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 sigil search gateway
-# => Ship the API gateway retry fix #backend
+# => Ship the API gateway retry fix
 # =>   2026-12-01 18:41  notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
@@ -44,15 +44,15 @@ sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 
 ## Getting started
 
-The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.3) is for Apple silicon Macs running macOS 13 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
+The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.2.0) is for Apple silicon Macs running macOS 15 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
 
-**To build from source you need macOS 13 or later, [rustup](https://rustup.rs/) and the Xcode Command Line Tools.**
+**To build from source you need an Apple silicon Mac with macOS 15 or later, [Blood](https://github.com/anomalyco/blood) and the Xcode Command Line Tools.**
 
 1. **Install the prerequisites.** Skip what you already have, then open a new terminal.
 
    ```sh
    xcode-select --install
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   curl -fsSL https://blood-lang.org/install.sh | sh
    ```
 
 2. **Clone the repository.**
@@ -62,7 +62,7 @@ The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.3) is fo
    cd sigil
    ```
 
-3. **Build, install and launch.** This installs `~/Applications/Sigil Notes.app` and links the CLI at `~/.local/bin/sigil`. rustup picks up the pinned toolchain.
+3. **Build, install and launch.** This installs `~/Applications/Sigil Notes.app` and links the CLI at `~/.local/bin/sigil`. Blood fetches the version that `blood/package.blood` pins.
 
    ```sh
    ./scripts/bundle.sh
@@ -76,8 +76,8 @@ The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.1.3) is fo
 **Just trying it?** Instead of step 3, run it from the checkout:
 
 ```sh
-cargo build --release -p sigil
-./target/release/sigil panel
+cd blood && mkdir -p out && blood build sigil.main -o out/sigil
+./out/sigil panel
 ```
 
 ### Optional setup
@@ -147,13 +147,13 @@ The **List** opens on the three most recent days with notes. The arrows let you 
 
 | Command | What it does |
 | --- | --- |
-| `sigil add "text" --tag perf` | Save a note; reads stdin when you give no text |
+| `sigil add "text"` | Save a note; reads stdin when you give no text |
 | `sigil search <words>` | Search by word prefix |
 | `sigil show <id-or-path>` | Print a note |
 | `sigil rm <id-or-path>` | Move to Trash; `--permanent` deletes the file |
 | `sigil index rebuild` | Rebuild the search index from your notes |
 
-**Narrow a search** with `--tag`, `--kind`, `--since`, `--until` or `--stream`. Add `--json` for programs or `--timing` for query timings.
+**Narrow a search** with `--kind`, `--since`, `--until` or `--stream`. Add `--json` for programs or `--timing` for query timings.
 
 ---
 
@@ -180,7 +180,7 @@ If you haven’t chosen an agent, clicking the star opens **Settings → Summary
 - **Your words win:** captures outrank agent session notes. A session never reopens a thread you closed, and session-only work stays out of your streams.
 - **Context:** describe yourself, your people and streams in `~/.sigil/context.md`.
 - **Instructions:** put your own prompt instructions in `~/.sigil/prompts/summary.md`.
-- **Hints:** type `#tags`; the agent also sees each capture's app and intent.
+- **Hints:** the agent also sees each capture's app and whether it reads as done, a todo or a question.
 
 | Action | In the panel |
 | --- | --- |
@@ -190,7 +190,7 @@ If you haven’t chosen an agent, clicking the star opens **Settings → Summary
 | **Rebuild from every note** | `⌘⇧R` or Shift-press the star |
 
 <p align="center">
-  <img src="landing/src/assets/panel.png" width="720" alt="The Release stream is open, with two time-stamped threads below its summary. The orange star is highlighted.">
+  <img src="docs/assets/projects.png" width="720" alt="The Relay exports stream is open, with two time-stamped threads below its summary.">
 </p>
 
 The local view updates when the index catches up with a change. If you enabled an agent, Sigil requests a project summary 20 seconds after the last change.
@@ -312,13 +312,12 @@ sigil config unset summary.agent
 
 **Sigil is an experiment.** The note format, settings, CLI and panel can change without notice or a migration path.
 
-- **Typed text can lag after summon.** With Rune `1f3a9630`, keys appeared about `256 ms` after the hotkey. First-key timing on `7274888e` is still unverified. The target is that keys typed `60 ms` or later are never dropped.
-- **First frame.** On 17 Dec 2026 the median time from the summon handler to the first drawn frame was 3.27 ms on Rune `3b47d286` and 3.34 ms on `7274888e`. We compared 15 alternating pairs of native builds using `sigil://summon`. The timer starts after macOS delivers the request.
-- **Cold offscreen benchmark.** Moving from Rune `3b47d286` to `7274888e` raised median first-pixel time from 20.87 to 24.74 ms over 30 alternating pairs at 720 × 500 points and 2× scale. The [benchmark](scripts/rune-first-pixels.py) starts a new process for each sample. Most of the extra time was in setup.
+- **New in 0.2.0:** Sigil was rewritten from Rust to Blood. Notes, settings and hooks from earlier versions keep working. Tags are gone: `#words` stay plain text, and `tags:` in older notes is left as it was.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
-- **macOS 13+ only.**
+- **`sigil://` links** no longer reach the app from other programs.
+- **Apple silicon and macOS 15 or later only.**
 - **No Developer ID signature, Apple notarization or auto-updater.**
-- **Measurements are point-in-time:** speed figures come from early baselines and tests, not a benchmark of every commit. See [speed targets](docs/roadmap.md#speed-targets) and [verification notes](docs/plan.md).
+- **Speed is not measured yet** for the Blood version. See the [speed targets](docs/roadmap.md#speed-targets).
 
 **Bug reports and ideas are welcome** as [issues](https://github.com/morozRed/sigil/issues). The design still moves, so open an issue before a large pull request.
 

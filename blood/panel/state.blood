@@ -1,0 +1,680 @@
+/// The capture panel as a state machine. Every message changes `Panel`, and what must happen
+/// outside it goes on `out`, which `panel/host.blood` runs. Nothing here waits for a disk.
+namespace sigil
+
+@derive(Copy, Eq, Show) pub enum Tab { Notes, Agents, Hooks, Settings }
+pub const TABS: [Tab; 4] = [.Notes, .Agents, .Hooks, .Settings]
+@derive(Copy, Eq, Show) pub enum Side { Summary, List }
+
+/// What the value being edited is for.
+@derive(Eq)
+pub enum Target {
+    /// What came after another note. Its draft is saved on its own, apart from the capture's.
+    FollowUp { draft: Draft }
+    Value { setting: Setting }
+    AddAgent
+    HookField { path: str, field: str, title: str }
+    NewHook
+    Note { path: str }
+}
+
+/// What the field is for. In every mode but `Capture` it holds `value`, so the draft is never touched.
+@derive(Eq)
+pub enum Mode {
+    Capture
+    Editing { target: Target }
+    /// A setting that sends notes to an agent's provider waits for a second Enter.
+    Confirming { setting: Setting, value: str }
+    /// Turning on a hook that sends notes to `agent`'s provider waits for a second press.
+    HookConfirm { path: str, agent: str }
+    /// The rows are the choices, and the field filters them.
+    Choosing { setting: Setting }
+    /// The next chord pressed becomes the value.
+    Recording { setting: Setting }
+    Searching
+}
+
+@derive(Copy, Eq) pub enum DraftSave { Clean, Waiting { due: u64 }, Writing, Failed }
+
+/// The words that take the hint's place at the right end of the field.
+pub struct Toast { pub words: str, pub until: u64 }
+
+/// The note removed last, while Command-Z still puts it back.
+pub struct Undo { pub from: str, pub to: str, pub until: u64, pub searched: Option<str> }
+
+/// A key and what it asks for.
+@derive(Copy, Eq) pub struct Press { pub key: ui.KeyIn, pub mods: ui.Mods = ui.Mods {} }
+
+@derive(Copy, Eq) pub enum RowDo { Pick, Edit, Open, Link, Trash }
+
+pub enum Msg {
+    Key { press: Press }
+    Text { text: str }
+    Composing { text: str, caret: u64 }
+    /// The mouse went down in the field, or moved with the button held.
+    Point { x: f32, y: f32, clicks: u32, extend: bool }
+    /// The button was let go.
+    Lift
+    Mods { mods: ui.Mods }
+    Pasted { text: str }
+    /// A key named in the footer was clicked.
+    Foot { press: Press }
+    Toggle
+    /// Summoned from outside, by a link or a second launch.
+    Summon
+    Quit
+    Frame
+    Blink
+    Due
+    /// Look for what the threads have done.
+    Poll
+    Show { tab: Tab }
+    Turn { side: Side }
+    Day { back: bool }
+    Note { path: str, act: RowDo }
+    /// A row of the Settings list was clicked.
+    Set { id: str }
+    Hook { id: str }
+    Session { key: str, open: bool }
+    Read { act: ReadDo }
+    Star
+    StarOver { over: bool }
+    /// What the last frame measured: the field's width and the rows' full height.
+    Seen { field: f32, rows: f32 }
+    Did { done: Done }
+}
+
+/// What the host must do.
+pub enum Do {
+    Work { job: Job }
+    Copy { text: str }
+    Paste
+    Open { path: str }
+    OpenUrl { url: str }
+    OpenConfig
+    OpenContext
+    /// The hotkey in the settings changed.
+    Rebind
+    /// The settings changed, which the Summary has to know.
+    Configured
+    Summary { how: sigil.summary.Refresh }
+    /// Scrolls a row of the list into view.
+    Reveal { row: str }
+    Summoned
+    Hidden
+    Quit
+    Say { why: str }
+}
+
+pub struct Panel {
+    pub out: Vec<Do> = []
+    /// The time of the message being handled, in monotonic nanoseconds.
+    pub now: u64 = 0
+    /// macOS asks for less motion, so everything lands at once and the caret stays steady.
+    pub reduced: bool = false
+    /// The window text is measured in.
+    pub ruler: Ruler = Ruler {}
+    pub opening: Opening = Opening { going: .Hidden }
+    /// How far the rows under the field have folded open, 0 to 1.
+    pub fold: Slide = Slide {}
+    /// When the rows start to unfold.
+    pub unfold_at: Option<u64> = .None
+    pub prompt: Option<u64> = .None
+    /// Jobs the threads have not answered yet.
+    pub waiting: u64 = 0
+    /// Jobs that take seconds, such as an agent's answer.
+    pub slow: u64 = 0
+    /// The window has the keyboard.
+    pub keys: bool = false
+    /// The mouse button is down in the field, so a move selects.
+    pub pressing: bool = false
+    /// Caret flips since the last key. The caret shows on even counts.
+    pub flips: u64 = 0
+    /// Counts keys and summons. Each one names a new blink timer, so the caret starts solid.
+    pub touches: u64 = 0
+
+    pub edit: Edit = Edit {}
+    /// The text of every mode but capture.
+    pub value: Edit = Edit {}
+    pub draft: Draft
+    pub draft_save: DraftSave = .Clean
+    pub context: Option<Context> = .None
+    pub intent: Option<Intent> = .None
+    pub mode: Mode = .Capture
+    /// A write is in flight, which Enter doesn't repeat.
+    pub saving: bool = false
+    pub toast: Option<Toast> = .None
+    /// Why the last action was refused, in orange until the next key.
+    pub problem: str = ""
+    pub last_saved: Option<str> = .None
+    pub undo: Option<Undo> = .None
+
+    pub field_w: f32 = FIELD_MAX
+    /// The field's height, which a second line grows.
+    pub tall: Slide = Slide.at_rest(FIELD_LINE)
+    /// The height of the rows under the field, with nothing folded.
+    pub rows: Slide = Slide.at_rest(0.0)
+
+    pub tab: Tab = .Notes
+    /// The side the user picked. Without one, a tab shows its Summary once it has something to say.
+    pub side: Option<Side> = .None
+    pub notes: Notes = Notes {}
+    pub search: Search = Search {}
+    pub agents: Sessions = Sessions {}
+    pub hook: HooksTab = HooksTab {}
+    pub set: SettingsTab = SettingsTab {}
+    pub config: Held = Held {}
+    pub brief: Brief = Brief {}
+    /// The socket other `sigil` commands reach this panel by.
+    pub door: Option<i32> = .None
+    /// A row to scroll into view, once it has been drawn.
+    pub reveal: Option<str> = .None
+    pub history: Option<History> = .None
+    pub thoughts: Thoughts = Thoughts {}
+    /// The whole text of the notes in the open history.
+    pub originals: Map<NoteId, str> = Map.new<NoteId, str>()
+    /// The note cut loose last and what it followed, which can still be undone.
+    pub cut_loose: Option<(NoteId, Option<NoteId>)> = .None
+    /// Follow-ups that were typed but never became notes.
+    pub unsaved_follow_ups: Vec<Draft> = []
+    pub spin: Spin = Spin {}
+    pub held: ui.Mods = ui.Mods {}
+    /// When Command went down alone, and whether it has been long enough to show the tab numbers.
+    pub held_since: Option<u64> = .None
+    pub numbers: bool = false
+}
+
+pub const SAVED: str = "Saved locally"
+const TOAST_NS: u64 = 1_050_000_000
+const UNDO_NS: u64 = 5_000_000_000
+/// The writer needs about a millisecond, so a draft is on disk soon after this.
+const AUTOSAVE_NS: u64 = 100_000_000
+const NUMBERS_NS: u64 = 250_000_000
+/// The rows start to unfold this long after the opening began.
+const UNFOLD_NS: u64 = 1_092_000_000
+const UNFOLD_MS: u64 = 250
+const FOLD_MS: u64 = 200
+const GROW_MS: u64 = 220
+const SHRINK_MS: u64 = 160
+/// After about a minute untouched the caret rests solid, so a forgotten panel stops drawing.
+pub const LAST_FLIP: u64 = 106
+
+pub fn Panel.new(restored: Option<Draft>) -> Panel needs { std.sys.Clock, std.sys.Random, ui.WindowHost } fails { Trouble } {
+    let draft = match restored { .Some(d) => d.clone(), .None => Draft.new("")? }
+    let p = Panel { edit: Edit.holding(draft.text), context: draft.context.clone(), intent: infer(draft.text), draft: move draft }
+    p.settle()
+    p
+}
+
+pub fn Panel.visible(p: Panel) -> bool { p.opening.going != .Hidden }
+/// Shown and not on its way out.
+pub fn Panel.shown(p: Panel) -> bool { p.opening.going == .Open || p.opening.going == .Rest }
+pub fn Panel.caret(p: Panel) -> bool { p.flips % 2 == 0 }
+/// The caret blinks once the panel has settled, while nothing is selected.
+pub fn Panel.blinks(p: Panel) -> bool {
+    let e = p.active()
+    p.opening.going == .Rest && p.keys && !p.reduced && p.flips < LAST_FLIP && e.anchor == e.caret
+}
+pub fn Panel.moving(p: Panel) -> bool {
+    p.opening.moving() || p.fold.moving(p.now) || p.tall.moving(p.now) || p.rows.moving(p.now) || (p.visible() && p.spin.moving(p.now))
+}
+
+pub fn Panel.active(p: Panel) -> view Edit { if p.mode == .Capture { p.edit } else { p.value } }
+
+/// Whether the field holds a note's text, which may run over several lines.
+pub fn Panel.many_lines(p: Panel) -> bool {
+    match p.mode {
+        .Capture => true
+        .Editing { target } => target is .Note { .. } || target is .FollowUp { .. }
+        _ => false
+    }
+}
+
+pub fn Panel.editing_note(p: Panel) -> bool { p.mode is .Editing { .. } && p.many_lines() }
+
+/// The next time something is due without a key.
+pub fn Panel.due(p: Panel) -> Option<u64> {
+    let first: Option<u64> = p.unfold_at
+    let toast: Option<u64> = if p.toast is .Some(t) { .Some(t.until) } else { .None }
+    let undo: Option<u64> = if p.undo is .Some(u) { .Some(u.until) } else { .None }
+    let draft: Option<u64> = if p.draft_save is .Waiting { due } { .Some(due) } else { .None }
+    let held: Option<u64> = if p.held_since is .Some(t) { .Some(t + NUMBERS_NS) } else { .None }
+    let sessions: Option<u64> = if p.shown() && p.tab == .Agents { p.agents.due } else { .None }
+    let star: Option<u64> = if p.shown() { p.spin.due(p.now) } else { .None }
+    for next in [toast, undo, draft, held, sessions, star, p.brief.due] {
+        if next is .Some(t) { first = .Some(match first { .Some(f) => std.num.min(f, t), .None => t }) }
+    }
+    first
+}
+
+/// The time is up for whatever `due` named.
+priv fn Panel.on_due(mut p: Panel) {
+    if p.unfold_at is .Some(t) { if t <= p.now { p.unfold() } }
+    if p.toast is .Some(t) { if t.until <= p.now { p.toast = .None } }
+    if p.undo is .Some(u) { if u.until <= p.now { p.undo = .None } }
+    if p.draft_save is .Waiting { due } { if due <= p.now { p.save_draft() } }
+    if p.held_since is .Some(t) { if t + NUMBERS_NS <= p.now { p.held_since = .None; p.numbers = true } }
+    if p.brief.due is .Some(t) { if t <= p.now { p.brief.due = .None; p.refresh_brief(.Advance) } }
+    if p.agents.due is .Some(t) { if t <= p.now { p.agents.due = .Some(p.now + SESSIONS_NS); if p.shown() && p.tab == .Agents { p.work(.ReadSessions) } } }
+}
+
+pub fn Panel.say(mut p: Panel, words: str) { p.toast = .Some(Toast { words: words.clone(), until: p.now + TOAST_NS }) }
+pub fn Panel.work(mut p: Panel, move job: Job) { p.out.push(.Work { job: move job }) }
+
+/// Lays the field out again after its text, its width or its mode changed, and grows it to fit.
+pub fn Panel.settle(mut p: Panel) needs { ui.WindowHost } {
+    let (w, many, ruler) = (p.field_w, p.many_lines(), p.ruler)
+    if p.mode == .Capture { p.edit.lay_out(w, many, ruler) } else { p.value.lay_out(w, many, ruler) }
+    let lines = std.num.min(p.active().lines.len(), EDIT_ROWS)
+    let to = lines.to_f32() * FIELD_LINE
+    let ms = if p.reduced || !many || p.opening.going != .Rest { 0u64 } else if to > p.tall.to { GROW_MS } else { SHRINK_MS }
+    p.tall.go(to, p.now, ms)
+}
+
+priv fn Panel.touch(mut p: Panel) {
+    p.flips = 0
+    p.touches += 1
+}
+
+// The draft.
+
+pub fn Panel.fresh(p: Panel) -> Draft needs { std.sys.Clock, std.sys.Random } {
+    let made: Result<Draft, Trouble> = try { Draft.new("")? }
+    // Only a clock before 1970 fails here, and then the old id serves on.
+    let d = match made { .Ok(d) => d.clone(), .Err(_) => Draft { id: p.draft.id.clone() } }
+    Draft { context: p.context.clone(), ..d }
+}
+
+priv fn Panel.save_draft(mut p: Panel) {
+    if p.draft_save == .Clean { return }
+    p.draft_save = .Writing
+    p.work(.SaveDraft { draft: p.draft.clone() })
+}
+
+/// The capture text changed. Text that is only spaces ends the draft, so a draft with no text is
+/// never saved and the next key starts a new one.
+priv fn Panel.typed(mut p: Panel) needs { std.sys.Clock, std.sys.Random } {
+    p.draft.revision += 1
+    p.draft.text = p.edit.text.clone()
+    p.intent = infer(p.edit.text)
+    if p.edit.blank() {
+        p.draft_save = .Clean
+        let ended = p.draft.clone()
+        p.draft = p.fresh()
+        p.work(.ClearDraft { draft: move ended })
+        return
+    }
+    p.draft_save = .Waiting { due: p.now + AUTOSAVE_NS }
+}
+
+/// Enter saves the line, clears the field and stays, so the next line can follow at once.
+priv fn Panel.submit(mut p: Panel) needs { std.sys.Clock, std.sys.Random } {
+    if p.edit.blank() { return }
+    let d = p.draft.clone()
+    if d.text != p.edit.text { d.text = p.edit.text.clone(); d.revision += 1 }
+    d.intent = p.intent
+    p.draft = p.fresh()
+    p.draft_save = .Clean
+    p.edit = Edit {}
+    p.intent = .None
+    p.say(SAVED)
+    p.work(.Commit { draft: move d })
+}
+
+/// A commit failed, so its text comes back, but only into an empty field: it never replaces the
+/// next line. The draft keeps its id, so trying again ends in one note.
+priv fn Panel.unsaved(mut p: Panel, draft: Draft) {
+    p.toast = .None
+    p.problem = "Not saved, try again"
+    if draft.continues.is_some() { p.unsaved_follow_ups.push(draft.clone()); return }
+    if !p.edit.text.is_empty() { return }
+    p.edit = Edit.holding(draft.text)
+    p.intent = infer(draft.text)
+    p.draft = draft.clone()
+    p.draft_save = .Failed
+    p.save_draft()
+}
+
+// Showing and hiding.
+
+priv fn Panel.summon(mut p: Panel) needs { ui.WindowHost } {
+    p.toast = .None
+    p.held = ui.Mods {}
+    p.held_since = .None
+    p.numbers = false
+    p.touch()
+    if !p.editing_note() { p.leave() }
+    p.history = .None
+    p.drop_picks()
+    p.notes.list.day = .None
+    p.notes.steps = 0
+    p.read_notes()
+    p.work(.ReadThoughts)
+    p.brief.summoned = true
+    p.work(.ReadSessions)
+    p.work(.CheckConfig { seen: p.config.stamp })
+    if p.set.tracking.is_none() && p.tab != .Settings { p.work(.ReadTracking) }
+    match p.tab { .Hooks => p.work(.ReadHooks), .Settings => p.open_settings(), _ => {} }
+    let end = p.edit.text.len()
+    p.edit.select(end, end)
+    p.opening.open(p.now, p.reduced)
+    p.fold = if p.reduced { Slide.at_rest(1.0) } else { Slide {} }
+    p.unfold_at = if p.reduced { .None } else { .Some(p.now + UNFOLD_NS) }
+    p.settle()
+    p.out.push(.Summoned)
+}
+
+/// Hides the panel. A pending save is handed over first, so the draft is safe without a timer that
+/// a hidden panel may never run. A note being edited stays open for the next summon.
+priv fn Panel.dismiss(mut p: Panel) {
+    if !p.editing_note() { p.leave() }
+    if !p.shown() { return }
+    p.toast = .None
+    p.save_draft()
+    p.unfold_at = .None
+    if p.reduced || p.fold.now(p.now) <= 0.0 { p.fold = Slide {}; p.opening.close(p.now, p.reduced) }
+    else { p.fold.go(0.0, p.now, FOLD_MS) }
+}
+
+priv fn Panel.unfold(mut p: Panel) {
+    p.unfold_at = .None
+    p.fold.go(1.0, p.now, if p.reduced { 0u64 } else { UNFOLD_MS })
+}
+
+/// The first key lands the opening at once.
+priv fn Panel.land(mut p: Panel) {
+    p.opening.snap()
+    if p.unfold_at.is_some() { p.unfold_at = .None; p.fold = Slide.at_rest(1.0) }
+}
+
+/// The rows have folded away and the bar rolls back next.
+pub fn Panel.folding(p: Panel) -> bool { p.shown() && p.unfold_at.is_none() && p.fold.to == 0.0 }
+
+priv fn Panel.frame(mut p: Panel) {
+    if p.folding() && !p.fold.moving(p.now) { p.opening.close(p.now, p.reduced) }
+    let was = p.visible()
+    p.opening.tick(p.now)
+    if was && !p.visible() { p.out.push(.Hidden) }
+}
+
+/// Leaves any edit, dropping its value. The capture text and its draft are untouched.
+pub fn Panel.leave(mut p: Panel) {
+    p.mode = .Capture
+    p.saving = false
+    p.value = Edit {}
+    p.problem = ""
+    p.set.pick = .None
+}
+
+/// Whether an open note edit keeps the panel from leaving it. It then says how to end the edit.
+pub fn Panel.holds(mut p: Panel) -> bool {
+    if !p.editing_note() { return false }
+    p.problem = "↵ save or esc cancel first"
+    true
+}
+
+pub fn Panel.start_edit(mut p: Panel, move target: Target, text: str) {
+    p.leave()
+    p.value = Edit.holding(text)
+    let whole = !(target is .Note { .. })
+    p.mode = .Editing { target: move target }
+    if whole { p.value.select_all() }
+}
+
+pub fn Panel.escape(mut p: Panel) {
+    match p.mode.clone() {
+        .Capture => if p.history.is_some() { p.close_history() } else { p.dismiss() }
+        .Editing { target: .FollowUp { draft } } => { p.leave(); p.work(.ClearDraft { draft: draft.clone() }) }
+        .Choosing { .. } if !p.value.text.is_empty() => { p.value = Edit {}; p.problem = ""; p.set.at = 0 }
+        _ => p.leave()
+    }
+}
+
+// Notes.
+
+/// Enter on a note edit hands the text over and gives the field back at once, so the next keys
+/// never land in a note that is being saved. An edit never empties a note.
+priv fn Panel.submit_note(mut p: Panel, path: str) {
+    let body = p.value.text.trim_end().clone()
+    if body.trim().is_empty() { p.problem = "A note needs some text · esc cancel"; return }
+    p.leave()
+    p.notes.picked = .None
+    p.work(.SaveNote { path: path.clone(), body })
+}
+
+/// Command-Z with nothing typed puts the removed note back, and so does one in a search whose words
+/// have not changed since. Otherwise the key is the editor's.
+pub fn Panel.untrash(mut p: Panel) -> bool {
+    let .Some(u) = p.undo else { return false }
+    let same = u.searched is .Some(words) && words == p.value.text
+    if !(p.active().text.is_empty() || (p.mode == .Searching && same)) { return false }
+    let job = Job.Restore { from: u.to.clone(), to: u.from.clone(), tag: p.draft.id.text.clone() }
+    p.undo = .None
+    p.toast = .None
+    p.problem = ""
+    p.work(move job)
+    true
+}
+
+// Messages.
+
+pub fn Panel.enter(mut p: Panel) needs { std.sys.Clock, std.sys.Random } {
+    if p.saving { return }
+    match p.mode.clone() {
+        .Capture => p.submit()
+        .Editing { target: .Note { path } } => p.submit_note(path)
+        .Editing { target: .FollowUp { draft } } => p.save_follow_up(draft)
+        .Editing { target } => p.submit_value(target)
+        .Confirming { .. } => p.confirm_setting()
+        _ => {}
+    }
+}
+
+priv fn Panel.key(mut p: Panel, k: Press) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    p.touch()
+    // A key while the panel closes ends the close, so it stops holding the keyboard.
+    if !p.shown() || p.folding() { p.fold = Slide {}; p.opening = Opening { going: .Hidden }; p.out.push(.Hidden); return }
+    p.land()
+    p.problem = ""
+    if p.shortcut(k) { p.settle(); return }
+    let ruler = p.ruler
+    let did = if p.mode == .Capture { p.edit.key(k.key, k.mods, ruler) } else { p.value.key(k.key, k.mods, ruler) }
+    p.edited(did)
+}
+
+priv fn Panel.edited(mut p: Panel, did: Edited) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    match did {
+        .Ignored => return
+        .Paste => { p.out.push(.Paste); return }
+        .Copy | .Cut => {
+            p.out.push(.Copy { text: p.active().selected() })
+            if did == .Copy { return }
+            let _ = if p.mode == .Capture { p.edit.cut() } else { p.value.cut() }
+            p.changed()
+        }
+        .Changed => p.changed()
+        .Moved => {}
+    }
+    p.settle()
+}
+
+/// The field's text changed. Only a capture touches the draft.
+priv fn Panel.changed(mut p: Panel) needs { std.sys.Clock, std.sys.Random } {
+    p.problem = ""
+    match p.mode.clone() {
+        .Capture => p.typed()
+        .Editing { target: .FollowUp { draft } } => {
+            let d = Draft { revision: draft.revision + 1, text: p.value.text.clone(), ..draft.clone() }
+            p.mode = .Editing { target: .FollowUp { draft: d.clone() } }
+            p.work(.SaveDraft { draft: move d })
+        }
+        .Searching => p.find()
+        // The highlight goes back to the top of what the filter leaves.
+        .Choosing { .. } => { p.set.at = 0; p.out.push(.Reveal { row: "choice-0" }) }
+        // A chord arrives as keys, so any text here is stray.
+        .Recording { .. } => p.value = Edit {}
+        // Typing withdraws a confirmation, which was for the press before it.
+        .Confirming { .. } | .HookConfirm { .. } => p.leave()
+        _ => {}
+    }
+}
+
+priv fn Panel.insert(mut p: Panel, text: str, typed: bool) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    p.touch()
+    p.land()
+    // A setting is one line, so a paste into it becomes one.
+    let flat = if p.many_lines() { text.clone() } else { text.replace("\n", " ") }
+    let did = if p.mode == .Capture { p.edit.insert(flat, typed) } else { p.value.insert(flat, typed) }
+    p.edited(did)
+}
+
+priv fn Panel.done(mut p: Panel, move done: Done) needs { ui.WindowHost, std.sys.Clock } {
+    match move done {
+        .DraftSaved { id, revision } => if p.is_current(id, revision) { p.draft_save = .Clean }
+        .DraftFailed { id, revision, why } => {
+            if p.is_current(id, revision) { p.draft_save = .Failed }
+            p.out.push(.Say { why: "draft not saved: ${why}" })
+        }
+        .Committed { path } => { p.last_saved = .Some(path); p.changed_notes() }
+        .CommitFailed { draft, why } => { p.out.push(.Say { why: "note not saved: ${why}" }); p.unsaved(draft); p.settle() }
+        .NoteSaved { .. } => { p.say(SAVED); p.changed_notes() }
+        .NoteFailed { path, body, why } => {
+            p.out.push(.Say { why: "note edit not saved: ${why}" })
+            // The text comes back for another try, unless the field already holds something else.
+            if (p.mode == .Capture || p.mode == .Searching) && p.edit.text.is_empty() { p.start_edit(.Note { path }, body) }
+            p.problem = short_reason(why)
+            p.settle()
+        }
+        .Trashed { from, to } => {
+            p.forget_note(from)
+            if p.last_saved is .Some(s) { if s == from { p.last_saved = .None } }
+            let searched: Option<str> = if p.mode == .Searching { .Some(p.value.text.clone()) } else { .None }
+            p.undo = .Some(Undo { from, to, until: p.now + UNDO_NS, searched })
+            p.toast = .Some(Toast { words: "Moved to Trash · ⌘Z undo", until: p.now + UNDO_NS })
+            p.changed_notes()
+        }
+        .Restored { .. } => { p.say("Restored"); p.changed_notes() }
+        .TrashFailed { path, why } => { p.out.push(.Say { why: "${path}: ${why}" }); p.problem = short_reason(why); p.changed_notes() }
+        .NoteRead { path, body } => { p.start_edit(.Note { path }, body.trim_end()); p.settle() }
+        .NoteForeign { path } => p.out.push(.Open { path })
+        .NoteGone { path, why } => { p.out.push(.Say { why: "${path}: ${why}" }); p.forget_note(path); p.changed_notes() }
+        .DayRead { ask, list } => p.land_day(ask, move list)
+        .Found { ask, rows } => p.land_found(ask, move rows)
+        .ThoughtsRead { all } => { p.thoughts = move all; p.think_again() }
+        .OriginalsRead { texts } => for t in texts { let _ = p.originals.put(t.0.clone(), t.1.clone()) }
+        .LinkCut { id, parent, undo, why } => p.link_cut(id, parent, undo, why)
+        .ReadFailed { what, why } => p.out.push(.Say { why: "${what} not read: ${why}" })
+        .ConfigRead { stamp, config } => {
+            p.config.stamp = stamp
+            match config {
+                .Ok(c) => p.adopt(c)
+                .Err(why) => { p.out.push(.Say { why: "config.yaml not reloaded, keeping the old settings: ${why}" }); p.config.broken = .Some(why.clone()) }
+            }
+        }
+        .ConfigWritten { stamp, config } => { p.setting_saved(config, stamp); p.settle() }
+        .Refused { why } => { p.setting_refused(why); p.settle() }
+        .TrackingRead { read } => p.set.tracking = .Some(read)
+        .AgentsRead { states, options } => {
+            let held = p.held_choice()
+            p.set.states = states
+            for o in options { if !p.set.options.any({ x => x.0 == o.0 }) { p.set.options.push(o.clone()) } }
+            p.keep_choice(held)
+        }
+        .OptionsRead { agent, options } => p.land_options(agent, options)
+        .AgentChecked { agent, label, options } => {
+            p.set.checking = [x.clone() for x in p.set.checking if x != agent]
+            match options {
+                .Ok(_) => { p.land_options(agent, options); p.problem = ""; p.say("${label} ready") }
+                .Err(why) => { p.out.push(.Say { why: "check of ${agent}: ${why}" }); p.toast = .None; p.problem = short_reason(why) }
+            }
+            p.work(.ReadAgents { config: p.config.now.clone() })
+        }
+        .HooksRead { rows } => p.land_hooks(move rows)
+        .HookSaved { words, sync, made } => {
+            if p.saving { p.leave(); p.settle() }
+            p.problem = ""
+            p.say(words)
+            if made.is_some() { p.hook.made = made }
+            if sync { p.work(.SyncHooks) }
+            p.work(.ReadHooks)
+        }
+        .HookRan { id } => { p.hook.running = [x.clone() for x in p.hook.running if x != id]; p.work(.ReadHooks); p.changed_notes() }
+        .SessionsRead { rows } => { p.agents.title = sessions_title(rows); p.agents.rows = move rows; p.agents.loaded = true; p.sessions_in() }
+        .FrontApp { context } => { p.context = context.clone(); if p.edit.blank() { p.draft.context = context } }
+        .Nothing => {}
+    }
+}
+
+priv fn Panel.is_current(p: Panel, id: NoteId, revision: u64) -> bool {
+    (p.draft_save == .Writing || p.draft_save == .Failed) && p.draft.id == id && p.draft.revision == revision
+}
+
+/// A reason cut to one line that fits beside the field.
+pub fn short_reason(why: str) -> str {
+    let line = ""
+    for l in why.split("\n") { if !l.trim().is_empty() { line = l.trim().clone(); break } }
+    let at = 0u64
+    let n = 0u64
+    while at < line.len() {
+        if n == 55 && line.next_grapheme(at) < line.len() { return "${line[..at].trim_end()}…" }
+        at = line.next_grapheme(at)
+        n += 1
+    }
+    line
+}
+
+/// Applies `msg` at `p.now`.
+pub fn Panel.step(mut p: Panel, move msg: Msg) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    match move msg {
+        .Key { press } | .Foot { press } => p.key(press)
+        .Text { text } => p.insert(text, true)
+        .Pasted { text } => p.insert(text, false)
+        .Composing { text, .. } => {
+            p.touch()
+            p.land()
+            if p.mode == .Capture { p.edit.composing = text } else { p.value.composing = text }
+            p.settle()
+        }
+        .Point { x, y, clicks, extend } => {
+            p.touch()
+            p.land()
+            p.pressing = true
+            let ruler = p.ruler
+            if p.mode == .Capture { let at = p.edit.at_point(x, y, FIELD_LINE, ruler); p.edit.press(at, clicks, extend) }
+            else { let at = p.value.at_point(x, y, FIELD_LINE, ruler); p.value.press(at, clicks, extend) }
+            p.settle()
+        }
+        .Lift => p.pressing = false
+        .Mods { mods } => {
+            p.held = mods
+            if !mods.cmd { p.numbers = false }
+            if mods != (ui.Mods { cmd: true }) { p.held_since = .None }
+            else if !p.numbers && p.held_since.is_none() { p.held_since = .Some(p.now) }
+        }
+        .Toggle => {
+            if p.shown() && !p.folding() { if p.keys { p.dismiss() } else { p.out.push(.Summoned) } }
+            else { p.summon() }
+        }
+        .Summon => if p.shown() && !p.folding() { p.out.push(.Summoned) } else { p.summon() }
+        .Quit => { p.save_draft(); p.out.push(.Quit) }
+        .Frame => p.frame()
+        .Blink => p.flips += 1
+        .Due => p.on_due()
+        .Seen { field, rows } => {
+            if (field - p.field_w).abs() > 0.5 && field > 0.0 { p.field_w = field; p.settle() }
+            if rows > 0.0 { p.rows.go(rows, p.now, if p.reduced || p.rows.to == 0.0 || p.fold.now(p.now) < 1.0 { 0u64 } else { UNFOLD_MS }) }
+        }
+        .Did { done } => p.done(move done)
+        .Show { tab } => { if !p.holds() { p.show_tab(tab) }; p.settle() }
+        .Turn { side } => if !p.holds() { p.leave(); p.history = .None; p.side = .Some(side); p.ask_brief(); p.reveal_pick(); p.settle() }
+        .Day { back } => if !p.holds() { p.step_day(back) }
+        .Note { path, act } => { p.press_note(path, act); p.settle() }
+        .Set { id } => { p.press_set(id); p.settle() }
+        .Hook { id } => { p.press_hook(id); p.settle() }
+        .Session { key, open } => { p.press_session(key, open); p.settle() }
+        .Read { act } => { p.read_do(move act); p.settle() }
+        .Star => { p.press_star(); p.settle() }
+        .StarOver { over } => p.spin.hover(over, p.now, p.reduced)
+        .Poll => {}
+    }
+}

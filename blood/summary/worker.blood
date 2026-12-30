@@ -1,0 +1,261 @@
+/// The Summary in the panel: a thread that runs it when the panel asks and hands back what to
+/// show. It never runs on its own, so a hidden panel costs nothing.
+///
+/// [[Desk]] is the thread. [[Today]] is what the panel keeps, and every call on it returns at once.
+namespace sigil.summary
+
+/// How much a request asks. Requests that wait together run once, as the greatest of them.
+@derive(Copy, Eq, Ord)
+pub enum Refresh {
+    /// A summon or a tab switch: asks only outside `summary.refresh_minutes`.
+    Throttled,
+    /// A changed note or a press: reads what is new now.
+    Advance,
+    /// Rereads every note from scratch, so a judgment the summary got wrong is made again.
+    Rebuild,
+}
+
+/// One request, with the settings and the waiting agents of its moment.
+pub struct Order { pub seq: u64, pub how: Refresh, pub config: sigil.Config, pub waiting: Vec<str> }
+
+/// What came of the order `seq`.
+pub struct News { pub seq: u64, pub what: Step }
+
+pub enum Step {
+    /// The agent is reading.
+    Asking,
+    Shown { published: Published },
+    /// The order and all before it are over. `failed` says how the agent's last run went.
+    Done { failed: bool, context_blank: bool },
+}
+
+pub service Desk {
+    /// Hands over an order. False when no thread takes it.
+    fn order(move o: Order) -> bool
+    /// What came back since the last call. Never waits.
+    fn news() -> Vec<News>
+    /// Stops the orders up to `seq`, the running one too.
+    fn halt(seq: u64)
+}
+
+/// The thread and its two queues. Leaving the layer stops an active agent and waits until it is
+/// gone, so no agent outlives Sigil.
+pub layer Desk.Thread(move p: sigil.Paths, move shell: sigil.acp.Shell): Desk needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let crew: Crew = hire(p, shell)
+    defer dismiss(move crew)
+
+    fn order(move o: Order) -> bool { crew.thread.is_some() && std.sync.Channel.send(crew.orders, move o).is_ok() }
+    fn news() -> Vec<News> {
+        let out: Vec<News> = []
+        let _ = std.sync.Channel.drain(crew.news, mut out)
+        out
+    }
+    fn halt(seq: u64) { crew.halted.with { h => h.store(seq, .Release) } }
+}
+
+priv linear struct Crew {
+    orders: std.sync.Channel<Order>
+    news: std.sync.Channel<News>
+    /// Every order up to this one is off.
+    halted: std.sync.Shared<std.sync.Atomic<u64>>
+    thread: Option<std.sys.Thread<()>>
+}
+
+priv linear struct Job { p: sigil.Paths, shell: sigil.acp.Shell, orders: std.sync.Receiver<Order>, news: std.sync.Sink<News>, halted: std.sync.Shared<std.sync.Atomic<u64>> }
+
+priv fn hire(p: sigil.Paths, shell: sigil.acp.Shell) -> Crew needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let orders = std.sync.Channel.unbounded<Order>()
+    let news = std.sync.Channel.unbounded<News>()
+    let halted = std.sync.Shared.new_atomic<u64>(0)
+    let job = Job { p: p.clone(), shell: shell.clone(), orders: orders.with_receiver { r => r.share() }, news: news.sink(), halted: halted.share() }
+    let thread = match move (std.sys.Thread.spawn(move job, { move j => work(move j) })) {
+        .Ok(t) => Option<std.sys.Thread<()>>.Some(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; drop_job(move arg); Option<std.sys.Thread<()>>.None }
+    }
+    Crew { orders, news, halted, thread }
+}
+
+priv fn drop_job(move j: Job) {
+    let Job { orders, news, halted, .. } = move j
+    orders.release()
+    news.release()
+    std.sync.Shared.release_atomic(move halted)
+}
+
+priv fn dismiss(move c: Crew) {
+    let Crew { orders, news, halted, thread } = move c
+    halted.with { h => h.store(std.u64.MAX, .Release) }
+    orders.close()
+    if move thread is .Some(t) { std.sys.Thread.join(move t) }
+    orders.release()
+    news.release()
+    std.sync.Shared.release_atomic(move halted)
+}
+
+/// Stops a run once its order is off.
+layer Caller.Halted(move halted: std.sync.Shared<std.sync.Atomic<u64>>, move seq: u64): sigil.acp.Caller {
+    fn stopped() -> bool { halted.with { h => h.load(.Acquire) >= seq } }
+    fn heard(_e: sigil.acp.Event) {}
+}
+
+priv fn work(move j: Job) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if moved_prompt(j.p) is .Some(why) { complain(why) }
+    let failed = false
+    loop {
+        let o = j.orders.recv() catch { std.sync.ChannelClosed { .. } => break }
+        while j.orders.try_recv() is .Ok(next) { o = Order { how: std.num.max(o.how, next.how), ..next } }
+        let off = j.halted.with { h => h.load(.Acquire) >= o.seq }
+        if !off { failed = provide { Caller.Halted(j.halted.share(), o.seq) } { carry_out(j.p, mut j.shell, o, failed, j.news) } }
+        let _ = j.news.send(News { seq: o.seq, what: .Done { failed, context_blank: is_context_blank(j.p) } })
+    }
+    drop_job(move j)
+}
+
+/// Runs one order and returns whether the agent's last run failed.
+priv fn carry_out(p: sigil.Paths, mut shell: sigil.acp.Shell, o: Order, failed: bool, news: std.sync.Sink<News>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, sigil.acp.Caller } {
+    let .Some(agent) = o.config.summary.agent else { return false }
+    let at = now(shell.get("SIGIL_NOW"))
+    let how = match o.how {
+        .Rebuild => Run.Rebuild
+        .Advance => Run.Advance { throttle: .None }
+        .Throttled => Run.Advance { throttle: .Some(std.num.max(o.config.summary.refresh_minutes, 1).to_i64() * 60) }
+    }
+    let asking = false
+    let ran = try run(p, at, how, o.waiting,
+        { prompt =>
+            if sigil.acp.Caller.stopped() { return .None }
+            if !asking { asking = true; let _ = news.send(News { seq: o.seq, what: .Asking }) }
+            .Some(ask_agent(p, mut shell, o.config, agent, prompt))
+        },
+        // A rebuild starts from an empty state, so its batches stay off screen and the Summary
+        // changes once, when it lands.
+        { published => if o.how != .Rebuild { let _ = news.send(News { seq: o.seq, what: .Shown { published: published.clone() } }) } })
+    match ran {
+        .Ok(r) => {
+            let _ = news.send(News { seq: o.seq, what: .Shown { published: r.published.clone() } })
+            let behind = if r.state.attempted is .Some(tried) { if r.state.updated is .Some(done) { tried > done } else { true } } else { false }
+            (failed && behind) || sigil.acp.status(p, mut shell, o.config, agent) is .Failed { .. }
+        }
+        // A rebuild from the command line holds the lock: what shows stays.
+        .Err(.Busy) => failed
+        // The user turned the Summary off or quit, which is no fault of the agent's.
+        .Err(.Failed { why }) => if sigil.acp.Caller.stopped() { failed } else { complain(why); true }
+    }
+}
+
+priv fn complain(why: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("sigil panel: today's summary: ${why}") }
+
+/// One unattended, read-only turn of the summary agent in the notes folder.
+priv fn ask_agent(p: sigil.Paths, mut shell: sigil.acp.Shell, c: sigil.Config, agent: str, prompt: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, sigil.acp.Caller } {
+    let limit = std.num.max(c.summary.timeout_seconds, 1) * 1_000_000_000
+    match try sigil.acp.ask_unattended(p, mut shell, c, agent, prompt, p.notes, limit, c.summary.tuning()) { .Ok(text) => .Ok(text.clone()), .Err(e) => .Err("${e}") }
+}
+
+/// A thread the user closed from the Summary. It shows done or dropped until a run that started
+/// after `at` lands, which read the capture and says for itself.
+@derive(Copy, Eq)
+priv struct ClosedHere { thread: ThreadId, kind: CloseKind, at: std.time.Timestamp }
+
+pub struct Today {
+    priv config: sigil.Config = sigil.Config {}
+    priv shown: Option<Published> = .None
+    priv failed: bool = false
+    priv context_blank: bool = false
+    priv closed: Vec<ClosedHere> = []
+    priv sent: u64 = 0
+    priv done: u64 = 0
+    /// The newest order the user asked for by hand.
+    priv pressed: u64 = 0
+    priv asking: bool = false
+    /// Orders up to this one were called off, so what they still send back is old.
+    priv off: u64 = 0
+}
+
+pub fn Today.new() -> Today { Today {} }
+
+/// Shows a Summary that no run of this panel made, such as the saved one.
+pub fn Today.show(mut t: Today, p: Published) { t.shown = .Some(p.clone()) }
+
+pub fn Today.enabled(t: Today) -> bool { t.config.summary.agent.is_some() }
+
+/// Takes new settings. What shows stays, and a job already asking its agent finishes with the
+/// settings it started with. Naming no agent stops it and clears the Summary.
+pub fn Today.set_config(mut t: Today, c: sigil.Config) needs { Desk } {
+    t.config = c.clone()
+    if t.enabled() { return }
+    Desk.halt(t.sent)
+    t = Today { config: c.clone(), sent: t.sent, done: t.sent, off: t.sent }
+}
+
+priv fn send(mut t: Today, how: Refresh, waiting: Vec<str>) -> bool needs { Desk } {
+    if !t.enabled() || !Desk.order(Order { seq: t.sent + 1, how, config: t.config.clone(), waiting: waiting.clone() }) { return false }
+    t.sent += 1
+    if how != .Throttled { t.pressed = t.sent }
+    true
+}
+
+/// Reads the new notes, unless the agent was asked within `summary.refresh_minutes`. `waiting`
+/// names each agent waiting on the user, as "tool in project".
+pub fn Today.request(mut t: Today, waiting: Vec<str>) needs { Desk } { let _ = send(mut t, .Throttled, waiting) }
+
+/// Reads the new notes now. During a run it waits its turn, since that run may have started before
+/// the newest note. True when a run was queued.
+pub fn Today.advance_now(mut t: Today, waiting: Vec<str>) -> bool needs { Desk } { send(mut t, .Advance, waiting) }
+
+/// Makes the Summary again from every note. A run already asking the agent is left to finish.
+/// True when a rebuild was queued.
+pub fn Today.rebuild_now(mut t: Today, waiting: Vec<str>) -> bool needs { Desk } { !t.busy() && send(mut t, .Rebuild, waiting) }
+
+/// The agent is reading new notes, or a run the user asked for is not over.
+pub fn Today.busy(t: Today) -> bool { t.asking || t.done < t.pressed }
+
+/// An order is not over, so [[Today.take]] will have news. Look every so often only while this
+/// holds.
+pub fn Today.expects(t: Today) -> bool { t.done < t.sent }
+
+/// Takes in what the thread sent back. True when anything on screen changed.
+pub fn Today.take(mut t: Today) -> bool needs { Desk } {
+    let news = Desk.news()
+    if news.is_empty() || !t.enabled() { return false }
+    let was_busy = t.busy()
+    let moved = false
+    for n in news {
+        if n.seq <= t.off { continue }
+        match n.what {
+            .Asking => t.asking = true
+            .Shown { published } => {
+                let before = t.closed.len()
+                t.closed.retain({ c => if published.updated is .Some(at) { at <= c.at } else { true } })
+                if t.closed.len() != before || t.shown != Option.Some(published.clone()) { moved = true }
+                t.shown = .Some(published.clone())
+            }
+            .Done { failed, context_blank } => {
+                t.asking = false
+                t.done = n.seq
+                if failed != t.failed || context_blank != t.context_blank { moved = true }
+                t.failed = failed
+                t.context_blank = context_blank
+            }
+        }
+    }
+    moved || t.busy() != was_busy
+}
+
+/// `.None` until a run first shows something. An empty briefing is a real answer: nothing is open.
+pub fn Today.published(t: Today) -> Option<Published> { t.shown.clone() }
+/// Has something to show, so the Notes tab opens on its Summary.
+pub fn Today.ready(t: Today) -> bool { if t.shown is .Some(p) { !p.brief.is_empty() } else { false } }
+/// The agent's last run failed, so the Summary says so instead of showing nothing.
+pub fn Today.failed(t: Today) -> bool { t.failed }
+/// `context.md` told the agent nothing when the thread last looked.
+pub fn Today.context_blank(t: Today) -> bool { t.context_blank }
+/// Which stream a note fed.
+pub fn Today.stream_for(t: Today, key: NoteKey) -> Option<str> { if t.shown is .Some(p) { p.note_streams.lookup(key) } else { .None } }
+
+/// Shows the thread done or dropped at once. The caller saves the [[close_note]].
+pub fn Today.close_as(mut t: Today, thread: ThreadId, kind: CloseKind, at: std.time.Timestamp) { t.closed.push(ClosedHere { thread, kind, at }) }
+/// How the user closed the thread, while no later run has spoken for it.
+pub fn Today.close_kind(t: Today, thread: ThreadId) -> Option<CloseKind> {
+    let kinds = [c.kind for c in t.closed if c.thread == thread]
+    if kinds.is_empty() { .None } else { .Some(kinds[kinds.len() - 1]) }
+}

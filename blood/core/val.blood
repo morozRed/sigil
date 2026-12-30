@@ -1,0 +1,160 @@
+/// A small tree for the YAML and JSON Sigil reads: settings, hooks and a note's frontmatter.
+namespace sigil
+
+@derive(Eq)
+pub enum Val {
+    Null,
+    Bool { v: bool },
+    Int { v: i64 },
+    Num { v: f64 },
+    Str { v: str },
+    List { v: Vec<Val> },
+    Map { v: Vec<Entry> },
+}
+
+@derive(Eq)
+pub struct Entry { pub key: str, pub val: Val }
+
+pub fn text_val(s: str) -> Val { Val.Str { v: s.clone() } }
+
+/// The value under `key`, when this is a map that has it.
+pub fn Val.at(v: Val, key: str) -> Option<Val> {
+    if v is .Map { v: entries } { entry(entries, key) } else { .None }
+}
+
+pub fn entry(entries: Vec<Entry>, key: str) -> Option<Val> {
+    for e in entries { if e.key == key { return .Some(e.val.clone()) } }
+    .None
+}
+
+/// The text under `key`, when it is a string.
+pub fn entry_text(entries: Vec<Entry>, key: str) -> Option<str> {
+    if entry(entries, key) is .Some(.Str { v }) { .Some(v.clone()) } else { .None }
+}
+
+pub fn put_entry(mut entries: Vec<Entry>, key: str, move val: Val) {
+    for e in mut entries { if e.key == key { e.val = move val; return } }
+    entries.push(Entry { key: key.clone(), val: move val })
+}
+
+pub fn one_of(set: [str], s: str) -> bool {
+    for x in set { if x == s { return true } }
+    false
+}
+
+/// What a value is, for messages.
+pub fn Val.kind(v: Val) -> str {
+    match v {
+        .Null => "null"
+        .Bool { .. } => "a boolean"
+        .Int { .. } | .Num { .. } => "a number"
+        .Str { .. } => "a string"
+        .List { .. } => "a list"
+        .Map { .. } => "a mapping"
+    }
+}
+
+priv const DEEPEST: u64 = 64
+
+priv fn from_node(d: yaml.Doc, at: yaml.NodeId, depth: u64) -> Val fails { Refused } {
+    if depth > DEEPEST { fail Refused { why: "is nested too deeply" } }
+    let .Some(id) = d.resolve(at) else { fail Refused { why: "uses an alias that names nothing" } }
+    match d.kind(id) {
+        .Map => {
+            let entries: Vec<Entry> = []
+            let key = d.first_child(id)
+            while key is .Some(k) {
+                let .Some(name_at) = d.resolve(k) else { fail Refused { why: "uses an alias that names nothing" } }
+                let .Some(name) = d.as_str(name_at) else { fail Refused { why: "has a key that is not a string" } }
+                let .Some(value) = d.next_child(id, k) else { break }
+                entries.push(Entry { key: move name, val: from_node(d, value, depth + 1)? })
+                key = d.next_child(id, value)
+            }
+            Val.Map { v: move entries }
+        }
+        .Seq => {
+            let items: Vec<Val> = []
+            let next = d.first_child(id)
+            while next is .Some(item) {
+                items.push(from_node(d, item, depth + 1)?)
+                next = d.next_child(id, item)
+            }
+            Val.List { v: move items }
+        }
+        .Doc => match d.first_child(id) { .Some(root) => from_node(d, root, depth + 1)?, .None => .Null }
+        .Scalar | .Alias => {
+            let s = d.as_str(id) ?? ""
+            if d.scalar_style(id) != .Plain { return Val.Str { v: move s } }
+            if d.is_null(id) { return .Null }
+            if d.as_bool(id) is .Some(b) { return Val.Bool { v: b } }
+            if d.as_i64(id) is .Some(n) { return Val.Int { v: n } }
+            if d.as_f64(id) is .Some(n) { return Val.Num { v: n } }
+            Val.Str { v: move s }
+        }
+    }
+}
+
+/// Reads one YAML document. Empty text is `.Null`. A repeated key is refused.
+pub fn read_yaml(text: str) -> Val fails { Refused } {
+    let d = yaml.parse_with(text, yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }) catch {
+        yaml.Error { line, col, msg, .. } => fail Refused { why: "${msg} at line ${line} column ${col}" }
+    }
+    match d.root_id() { .Some(root) => from_node(d, root, 0)?, .None => .Null }
+}
+
+/// The top-level entries of a YAML mapping. Empty text has none.
+pub fn read_entries(text: str) -> Vec<Entry> fails { Refused } {
+    match read_yaml(text)? {
+        .Null => []
+        .Map { v } => v.clone()
+        other => fail Refused { why: "expected a mapping, found ${other.kind()}" }
+    }
+}
+
+priv fn write_val(mut out: str, v: Val, indent: u64) {
+    match v {
+        .Null => out.push(" null\n")
+        .Bool { v } => out.push(" ${v}\n")
+        .Int { v } => out.push(" ${v}\n")
+        .Num { v } => { out.push(" "); std.text.push_f64_shortest(mut out, v); out.push("\n") }
+        .Str { v } => { out.push(" "); out.push(quote_scalar(v)); out.push("\n") }
+        .List { v } => {
+            if v.is_empty() { out.push(" []\n"); return }
+            out.push("\n")
+            for item in v {
+                out.push(" ".repeat(indent))
+                out.push("-")
+                if item is .Map { v: entries } {
+                    if entries.is_empty() { out.push(" {}\n") } else {
+                        let first = true
+                        for e in entries {
+                            out.push(if first { " " } else { " ".repeat(indent + 2) })
+                            first = false
+                            write_entry(mut out, e, indent + 2)
+                        }
+                    }
+                } else { write_val(mut out, item, indent + 2) }
+            }
+        }
+        .Map { v } => {
+            if v.is_empty() { out.push(" {}\n"); return }
+            out.push("\n")
+            for e in v { out.push(" ".repeat(indent)); write_entry(mut out, e, indent) }
+        }
+    }
+}
+
+priv fn write_entry(mut out: str, e: Entry, indent: u64) {
+    out.push(quote_scalar(e.key))
+    out.push(":")
+    // A list sits level with its key, as the Rust app wrote it.
+    write_val(mut out, e.val, if e.val is .List { .. } { indent } else { indent + 2 })
+}
+
+/// Entries as block YAML, one key per line. Only for text Sigil itself writes; a user's file is
+/// changed in place by the functions in `yaml_edit.blood`.
+pub fn write_entries(entries: Vec<Entry>) -> str {
+    let out = ""
+    for e in entries { write_entry(mut out, e, 0) }
+    out
+}

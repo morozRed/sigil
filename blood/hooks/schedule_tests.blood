@@ -1,0 +1,61 @@
+namespace sigil.hooks
+
+priv fn plan(days: u8, hour: u64, minute: u64) -> Schedule { Schedule { days, at: hour * 3600 + minute * 60 } }
+
+test "a slot in the hour a clock skips runs an hour later, and a repeated hour runs once" {
+    provide { World } {
+        let daily = plan(EVERY_DAY, 2, 30)
+        let spring = daily.between(on("03-28T12:00")?, on("03-30T12:00")?)
+        assert [utc(t) for t in spring] == ["2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"]
+        let autumn = daily.between(on("10-24T12:00")?, on("10-26T12:00")?)
+        assert [utc(t) for t in autumn] == ["2026-10-25T00:30:00Z", "2026-10-26T01:30:00Z"]
+        // The same local time on both sides of the change.
+        assert utc(sigil.got(plan(EVERY_DAY, 8, 30).latest(on("10-26T09:00")?))?) == "2026-10-26T07:30:00Z"
+        assert utc(sigil.got(plan(EVERY_DAY, 8, 30).latest(on("10-24T09:00")?))?) == "2026-10-24T06:30:00Z"
+    }
+}
+
+test "only the chosen days have slots, and the end of a span counts but its start does not" {
+    provide { World } {
+        let week = plan(WEEKDAYS, 8, 30)
+        let friday = on("11-13T08:30")?
+        assert week.between(friday, on("11-16T08:30")?) == [on("11-16T08:30")?]
+        assert week.latest(on("11-15T20:00")?) == Option.Some(friday)
+        assert week.latest(on("11-16T08:29")?) == Option.Some(friday)
+        assert week.latest(on("11-16T08:30")?) == Option.Some(on("11-16T08:30")?)
+        // A weekly slot looks back a whole week.
+        assert plan(1, 8, 30).latest(on("11-16T08:00")?) == Option.Some(on("11-09T08:30")?)
+    }
+}
+
+test "a schedule reads as a person says it" {
+    assert "${plan(EVERY_DAY, 8, 5)}" == "every day at 08:05" && "${plan(WEEKDAYS, 18, 0)}" == "weekdays at 18:00"
+    assert "${plan(WEEKENDS, 0, 0)}" == "weekends at 00:00" && "${plan(5, 23, 59)}" == "mon,wed at 23:59"
+}
+
+test "spans read in every form a hook may hold and print in the short one" {
+    let cases = [("90s", "1m 30s"), ("2h 30m", "2h 30m"), ("2h30m", "2h 30m"), ("PT2H30M", "2h 30m"), ("1.5 hours", "1h 30m"), ("1 hour, 5 minutes", "1h 5m"), ("0s", "0s"), ("250ms", "250ms"), ("72h", "72h")]
+    for c in cases { assert span_text(read_span(c.0)?) == c.1 }
+    assert span_text(std.time.Duration { ns: 2_102_123_456_789 }) == "35m 2s 123ms 456µs 789ns"
+    for bad in ["", "10", "ten m", "5m 2h", "5m 5m", "1d", "h", "99999999999h"] { assert (try read_span(bad)).is_err() }
+    let .Err(e) = try read_span("-5m") else { std.test.fail_msg("negative"); return }
+    assert e.why == "\"-5m\" is negative"
+}
+
+test "a time given by hand is an instant, a local time or a date" {
+    provide { World } {
+        for same in ["2026-11-10T08:30", "2026-11-10T08:30:00", "2026-11-10T08:30:00+01:00", "2026-11-10T07:30Z", " 2026-11-10T07:30:00Z "] { assert utc(read_now(same)?) == "2026-11-10T07:30:00Z" }
+        assert utc(read_now("2026-07-01")?) == "2026-06-30T22:00:00Z"
+        for bad in ["", "tomorrow", "2026-13-01", "2026-11-10T25:00", "2026-11-10x08:30", "2026-11-10T08:30[Europe/Madrid]"] { assert (try read_now(bad)).is_err() }
+    }
+}
+
+test "SIGIL_NOW replaces the clock, and a broken one never means the real time" {
+    provide { World } {
+        std.sys.Env.Test.set("SIGIL_NOW", "2026-11-10T08:30")
+        assert clock()? == on("11-10T08:30")?
+        std.sys.Env.Test.set("SIGIL_NOW", "soon")
+        let .Err(e) = try clock() else { std.test.fail_msg("a bad clock ran"); return }
+        assert e.why.starts_with("SIGIL_NOW: \"soon\" is not a time such as")
+    }
+}

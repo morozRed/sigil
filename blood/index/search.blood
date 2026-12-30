@@ -1,0 +1,350 @@
+/// Questions the index answers: a word search, the newest notes, the notes of a day.
+namespace sigil.index
+
+/// `terms` is the user's text as typed. Each word matches as a prefix and every word must match; search
+/// syntax in it is plain text. The other fields narrow the hits.
+pub struct Query {
+    pub terms: str = ""
+    /// Any of these, or every kind when empty.
+    pub kinds: Vec<sigil.Kind> = []
+    /// Created at or after this.
+    pub since: Option<std.time.Timestamp> = .None
+    /// Created before this.
+    pub until: Option<std.time.Timestamp> = .None
+    /// `.None` for all of them.
+    pub limit: Option<u64> = .None
+}
+
+@derive(Eq)
+pub struct Hit {
+    pub id: Option<sigil.NoteId>
+    pub path: str
+    pub created: std.time.Timestamp
+    pub kind: sigil.Kind
+    pub intent: Option<sigil.Intent>
+    pub app: Option<str>
+    /// Who wrote the note. `.None` for a file without Sigil frontmatter.
+    pub source: Option<sigil.Source>
+    /// The body's first line with any text on it, as written: not trimmed, joined or cut.
+    pub first_line: str
+    /// The file's time of change when the index last read it.
+    pub modified: std.time.Timestamp
+    /// Part of the body on one line, at most 160 characters: around the match for a search, the start of
+    /// the body for a listing.
+    pub snippet: str
+    /// The whole body, so a list need not open the file.
+    pub body: str
+}
+
+pub struct Found { pub hits: Vec<Hit>, pub report: Report, pub query_ns: u64 }
+
+/// A capture for browsing across days, without its body.
+@derive(Eq)
+pub struct Capture {
+    pub id: Option<sigil.NoteId>
+    pub path: str
+    pub created: std.time.Timestamp
+    /// When it was last edited, or created.
+    pub stamp: std.time.Timestamp
+    pub parent: Option<sigil.NoteId>
+    /// The user cut it from the note it followed.
+    pub separate: bool
+    pub title: str
+    pub intent: Option<sigil.Intent>
+}
+
+/// Which way [[day_beside]] looks.
+@derive(Copy, Eq)
+pub enum Toward { Earlier, Later }
+
+priv const SNIPPET_CHARS: u64 = 160
+/// How many words around a match a snippet shows.
+priv const SNIPPET_WORDS: u64 = 24
+/// Notes of one second sort by the time in their ids, which has milliseconds.
+priv const NEWEST: str = "n.created DESC, substr(n.id, 1, 10) DESC, n.path"
+priv const COLUMNS: str = "n.id, n.path, n.created, n.kind, n.intent, n.app, n.source, n.first_line, n.mtime_ns, f.body"
+
+priv fn has_word(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphanumeric(c) { return true } }
+    false
+}
+
+/// The words of a search. One without a letter or a digit, such as `-`, finds nothing by itself.
+priv fn words(terms: str) -> Vec<str> { [w.clone() for w in std.text.split_whitespace(terms) if has_word(w)] }
+
+/// The words as an FTS5 expression: quoted, so none of them is syntax, and each a prefix.
+priv fn expression(ws: Vec<str>) -> str {
+    let quoted = ["\"${w.replace("\"", "\"\"")}\"*" for w in ws]
+    std.text.join(quoted, " ")
+}
+
+priv fn ms(t: std.time.Timestamp) -> i64 { t.ns / 1_000_000 }
+priv fn from_ms(n: i64) -> std.time.Timestamp { std.time.Timestamp { ns: n * 1_000_000 } }
+
+/// Appends an `AND` for each filter in `q`.
+priv fn narrow(mut ask: Ask, q: Query) {
+    if !q.kinds.is_empty() {
+        ask.sql.push(" AND n.kind IN (${std.text.join(Vec.filled(q.kinds.len(), "?"), ", ")})")
+        for k in q.kinds { ask.params.push(sql_text(k.name())) }
+    }
+    if q.since is .Some(t) { ask.sql.push(" AND n.created >= ?"); ask.params.push(.Int(ms(t))) }
+    if q.until is .Some(t) { ask.sql.push(" AND n.created < ?"); ask.params.push(.Int(ms(t))) }
+}
+
+/// The query as SQL, or `.None` when its words can match nothing.
+priv fn ask_for(q: Query) -> Option<Ask> {
+    let ws = words(q.terms)
+    if ws.is_empty() && !q.terms.trim().is_empty() { return .None }
+    let ask = Ask { sql: "SELECT ${COLUMNS} FROM notes_fts f JOIN notes n ON n.doc = f.rowid WHERE ", params: [] }
+    let order = NEWEST
+    if ws.is_empty() { ask.sql.push("1") } else {
+        ask.sql.push("f.notes_fts MATCH ?")
+        ask.params.push(sql_text(expression(ws)))
+        order = "bm25(notes_fts), ${NEWEST}"
+    }
+    narrow(mut ask, q)
+    ask.sql.push(" ORDER BY ${order}")
+    if q.limit is .Some(n) { ask.sql.push(" LIMIT ?"); ask.params.push(.Int(std.num.min(n, std.i64.MAX.to_u64()).to_i64())) }
+    .Some(ask)
+}
+
+priv fn id_of(s: Option<str>) -> Option<sigil.NoteId> {
+    let .Some(text) = s else { return .None }
+    try { Option<sigil.NoteId>.Some(sigil.NoteId.read(text)?) } catch { sigil.Refused { .. } => .None }
+}
+
+priv fn intent_of(s: Option<str>) -> Option<sigil.Intent> {
+    let .Some(text) = s else { return .None }
+    try { Option<sigil.Intent>.Some(sigil.Intent.read(text)?) } catch { sigil.Refused { .. } => .None }
+}
+
+priv fn source_of(s: Option<str>) -> Option<sigil.Source> {
+    let .Some(text) = s else { return .None }
+    try { Option<sigil.Source>.Some(sigil.Source.read(text)?) } catch { sigil.Refused { .. } => .None }
+}
+
+priv fn hits_of(p: sigil.Paths, rows: bsqlite.RowSet, ws: Vec<str>) -> Vec<Hit> {
+    let sought = [folded_words(w) for w in ws]
+    let out: Vec<Hit> = Vec.with_capacity(rows.len())
+    for r in rows.rows {
+        let body = text_of(r, 9) ?? ""
+        out.push(Hit {
+            id: id_of(text_of(r, 0))
+            path: std.path.join(p.notes, text_of(r, 1) ?? "")
+            created: from_ms(int_of(r, 2))
+            kind: sigil.Kind.read(text_of(r, 3) ?? "") ?? .Scrap
+            intent: intent_of(text_of(r, 4))
+            app: text_of(r, 5)
+            source: source_of(text_of(r, 6))
+            first_line: text_of(r, 7) ?? ""
+            modified: std.time.Timestamp { ns: int_of(r, 8) }
+            snippet: snippet(body, sought)
+            body
+        })
+    }
+    out
+}
+
+/// Brings the index up to date with the notes, then searches it: ranked by how well they match and then
+/// newest first, or just newest first without words.
+pub fn search(p: sigil.Paths, q: Query) -> Found needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } { find(p, q, true)? }
+
+/// Searches the index as it stands, for each key of a search the panel already refreshed for.
+pub fn peek(p: sigil.Paths, q: Query) -> Vec<Hit> needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } { find(p, q, false)?.hits.clone() }
+
+priv fn find(p: sigil.Paths, q: Query, sync: bool) -> Found needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let .Some(ask) = ask_for(q) else { return Found { hits: [], report: if sync { answer(p, true, nothing())?.report.clone() } else { Report {} }, query_ns: 0 } }
+    let got = answer(p, sync, ask)?
+    Found { hits: hits_of(p, got.rows, words(q.terms)), report: got.report.clone(), query_ns: got.query_ns }
+}
+
+/// Every capture up to `now`, newest first, from the index as it stands.
+pub fn captures(p: sigil.Paths, now: std.time.Timestamp) -> Vec<Capture> needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let ask = Ask {
+        sql: "SELECT n.id, n.path, n.created, n.edited, n.first_line, n.intent, n.continues FROM notes n WHERE n.kind = 'scrap' AND n.created <= ? ORDER BY ${NEWEST}"
+        params: [.Int(ms(now))]
+    }
+    let got = answer(p, false, ask)?
+    let out: Vec<Capture> = Vec.with_capacity(got.rows.len())
+    for r in got.rows.rows {
+        let created = from_ms(int_of(r, 2))
+        let edited = std.time.parse_rfc3339(text_of(r, 3) ?? "") ?? created
+        let continues = text_of(r, 6)
+        out.push(Capture {
+            id: id_of(text_of(r, 0))
+            path: std.path.join(p.notes, text_of(r, 1) ?? "")
+            created
+            // An edit from after `now` has not happened yet for this view.
+            stamp: if edited > created && edited <= now { edited } else { created }
+            separate: continues == .Some("separate")
+            parent: id_of(continues)
+            title: text_of(r, 4) ?? ""
+            intent: intent_of(text_of(r, 5))
+        })
+    }
+    out
+}
+
+/// The notes of one local day, newest first, as a [[Query]].
+pub fn on_day(date: std.time.Date, kinds: Vec<sigil.Kind>) -> Query needs { std.sys.Clock } {
+    Query { kinds: kinds.clone(), since: .Some(day_start(date)), until: .Some(day_start(std.time.add_days(date, 1))) }
+}
+
+/// When the nearest note before or after `date` was created, from the index as it stands. It reads one
+/// row off the `created` index, so a jump over months of empty days costs what a jump over one does.
+pub fn day_beside(p: sigil.Paths, date: std.time.Date, toward: Toward, kinds: Vec<sigil.Kind>) -> Option<std.time.Timestamp> needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let q = match toward {
+        .Earlier => Query { kinds: kinds.clone(), until: .Some(day_start(date)) }
+        .Later => Query { kinds: kinds.clone(), since: .Some(day_start(std.time.add_days(date, 1))) }
+    }
+    let ask = Ask { sql: "SELECT n.created FROM notes n WHERE 1", params: [] }
+    narrow(mut ask, q)
+    ask.sql.push(" ORDER BY n.created ${if toward == .Earlier { "DESC" } else { "ASC" }} LIMIT 1")
+    let got = answer(p, false, ask)?
+    if got.rows.is_empty() { .None } else { .Some(from_ms(int_of(got.rows.rows[0], 0))) }
+}
+
+// Snippets. bsqlite has no `snippet()`, so this picks the part of a body as SQLite's does.
+
+/// A word of a text, lower case and without accents, and where it stands.
+priv struct Word { text: str, from: u64, to: u64 }
+
+/// The letter without its accents, as FTS5 compares it.
+priv fn bare(c: std.text.Char) -> std.text.Char {
+    let at = std.text.fold_char(c)
+    while std.text.decompose(at) is .Some(d) { at = match d { .Single(a) => a, .Pair(a, _) => a } }
+    at
+}
+
+priv fn split_words(s: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let at = 0u64
+    let open = false
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        // An accent written as its own character belongs to the word around it.
+        let accent = d.c >= 0x300 && d.c <= 0x36f
+        if std.text.is_alphanumeric(d.c) || (accent && open) {
+            if !open { out.push(Word { text: "", from: at, to: at }); open = true }
+            let last = out.len() - 1
+            if !accent { std.text.push_char(mut out[last].text, bare(d.c)) }
+            out[last].to = next
+        } else { open = false }
+        at = next
+    }
+    out
+}
+
+priv fn folded_words(s: str) -> Vec<str> { [w.text.clone() for w in split_words(s)] }
+
+/// Whether the words of one search term start at `at`, the last one as a prefix.
+priv fn term_at(text: Vec<Word>, at: u64, term: Vec<str>) -> bool {
+    if term.is_empty() || at + term.len() > text.len() { return false }
+    for i in 0..term.len() - 1 { if text[at + i].text != term[i] { return false } }
+    text[at + term.len() - 1].text.starts_with(term[term.len() - 1])
+}
+
+@derive(Copy)
+priv struct Match { term: u64, at: u64 }
+
+/// How good a window from word `from` is, and the word after its last match. A term it shows for the first
+/// time counts far more than a repeat. `near` is any match at or after `from`, so a long body stays cheap.
+priv fn score(found: Vec<Match>, near: u64, from: u64, terms: Vec<Vec<str>>) -> (u64, u64) {
+    let i = near
+    while i > 0 && found[i - 1].at >= from { i -= 1 }
+    let seen = Vec.filled(terms.len(), false)
+    let total = 0u64
+    let last = from
+    while i < found.len() && found[i].at < from + SNIPPET_WORDS {
+        let m = found[i]
+        total += if seen[m.term] { 1 } else { 1000 }
+        seen[m.term] = true
+        last = std.num.max(last, m.at + terms[m.term].len())
+        i += 1
+    }
+    (total, last)
+}
+
+/// Whether a sentence starts at word `i`.
+priv fn starts_sentence(body: str, text: Vec<Word>, i: u64) -> bool {
+    if i == 0 { return true }
+    let gap = body[text[i - 1].to..text[i].from].trim_end()
+    gap.len() < text[i].from - text[i - 1].to && (gap.ends_with(".") || gap.ends_with(":"))
+}
+
+/// The best window of a body for these terms, or its start when none of them is in it.
+priv fn snippet(body: str, terms: Vec<Vec<str>>) -> str {
+    if terms.is_empty() { return one_line(body, "", false) }
+    let text = split_words(body)
+    let found: Vec<Match> = []
+    for i in 0..text.len() { for t in 0..terms.len() { if term_at(text, i, terms[t]) { found.push(Match { term: t, at: i }) } } }
+    let best = 0u64
+    let from = 0u64
+    let sentence = 0u64
+    let tried = false
+    let next = 0u64
+    for i in 0..found.len() {
+        let at = found[i].at
+        while next <= at { if starts_sentence(body, text, next) { sentence = next; tried = false }; next += 1 }
+        let (here, last) = score(found, i, at, terms)
+        if here > best {
+            best = here
+            // The window sits around everything it matched, not only after the first match.
+            let before = SNIPPET_WORDS.saturating_sub(last - at) / 2
+            from = std.num.min(at.saturating_sub(before), text.len().saturating_sub(SNIPPET_WORDS))
+        }
+        if sentence < at && !tried {
+            tried = true
+            let (found_there, _) = score(found, i, sentence, terms)
+            let whole = found_there + (if sentence == 0 { 120 } else { 100 })
+            if whole > best { best = whole; from = sentence }
+        }
+    }
+    let end = from + SNIPPET_WORDS
+    let start = if from == 0 { 0 } else { text[from].from }
+    let stop = if end < text.len() { text[end - 1].to } else { body.len() }
+    one_line(body[start..stop], if from == 0 { "" } else { "…" }, end < text.len())
+}
+
+/// The text with each run of white space as one space, cut at 160 characters.
+priv fn one_line(text: str, lead: str, more: bool) -> str {
+    let out = lead.clone()
+    let count = if lead.is_empty() { 0u64 } else { 1 }
+    let gap = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) { gap = !out.is_empty(); continue }
+        if gap && count < SNIPPET_CHARS { out.push(" "); count += 1; gap = false }
+        if count >= SNIPPET_CHARS { return "${out}…" }
+        std.text.push_char(mut out, c)
+        count += 1
+    }
+    if more { out.push("…") }
+    out
+}
+
+/// A JSON array of hits, for `sigil search --json`.
+pub fn hits_json(hits: Vec<Hit>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..hits.len() {
+        let h = hits[i].clone()
+        let intent: Option<str> = match h.intent { .Some(x) => .Some(x.name()), .None => .None }
+        let source: Option<str> = match h.source { .Some(x) => .Some("${x}"), .None => .None }
+        let fields: Vec<(str, Option<str>)> = [
+            ("id", id_text(h.id)), ("path", .Some(h.path)), ("created", .Some(std.time.format_rfc3339(h.created))), ("kind", .Some(h.kind.name())), ("intent", intent)
+            ("app", h.app), ("source", source), ("first_line", .Some(h.first_line)), ("modified", .Some(std.time.format_rfc3339(h.modified))), ("snippet", .Some(h.snippet))
+        ]
+        let lead = if i == 0 { "{" } else { ",{" }
+        for f in fields {
+            out.push_str(lead)
+            lead = ","
+            std.json.push_str_with(mut out, f.0, .{})
+            out.push_str(":")
+            if f.1 is .Some(text) { std.json.push_str_with(mut out, text, .{}) } else { out.push_str("null") }
+        }
+        out.push_str("}")
+    }
+    out.push_str("]")
+    out.to_str() ?? "[]"
+}

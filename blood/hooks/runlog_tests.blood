@@ -1,0 +1,109 @@
+namespace sigil.hooks
+
+priv const RUN: str = "01KA0000000000000000ABCDEF"
+
+/// A record at `start` on 10 November.
+priv fn record(start: str, slot: Option<std.time.Timestamp>, move outcome: Outcome) -> Record needs { std.sys.Clock } fails { sigil.Refused } {
+    Record { run: sigil.NoteId.read(RUN)?, hook: "daily", slot, fired_by: .Launchd, started: on("11-10T${start}")?, outcome: move outcome }
+}
+
+test "a record file keeps the format of the Rust app" {
+    provide { World } {
+        let slot = on("11-10T08:30")?
+        let r = Record {
+            fired_by: FiredBy.CatchUp { missed_by: read_span("35m")? }, finished: .Some(std.time.add(on("11-10T09:05")?, std.time.millis(41_500))?)
+            agent: .Some("claude"), prompt_digest: .Some("ab"), output: .Some(sigil.NoteId.read(RUN)?), ..record("09:05", .Some(slot), .Ok)?
+        }
+        let want = r#"{"run":"01KA0000000000000000ABCDEF","hook":"daily","slot":"2026-11-10T07:30:00Z","fired_by":{"catch_up":{"missed_by":"35m"}},"started":"2026-11-10T08:05:00Z","finished":"2026-11-10T08:05:41.5Z","outcome":"ok","agent":"claude","prompt_digest":"ab","output":"01KA0000000000000000ABCDEF"}"#
+        assert r.json() == want && r.key() == "20261110T073000Z"
+        assert r.row() == "2026-11-10 09:05:00  daily  fired_by: catch_up (35m late)  41500 ms  ok  note 01KA0000000000000000ABCDEF"
+        let ends: Vec<Outcome> = [Outcome.Running { pid: 5 }, .Ok, Outcome.Failed { why: "a \"b\"\nc" }, .TimedOut, .SkippedDuplicate, Outcome.SkippedStale { why: "late" }]
+        for end in ends {
+            let x = Record { fired_by: .Manual, ..record("09:05", .None, end.clone())? }
+            assert Record.parse(x.json())? == x && x.key() == RUN
+        }
+        assert record("09:05", .Some(slot), .SkippedDuplicate)?.key() == "20261110T073000Z-${RUN}"
+        // A newer Sigil may add fields.
+        assert Record.parse(want.replace("{\"run\"", "{\"new\":[1],\"run\""))? == r
+        for bad in ["", "{}", want.replace("\"ok\"", "\"fine\""), want.replace("08:05:00Z", "8"), want.replace("daily", "../x")] { assert (try Record.parse(bad)).is_err() }
+    }
+}
+
+test "a slot is claimed once, also after the run that has it died" {
+    provide { World } {
+        let log = RunLog.new(world()?)
+        let slot = on("11-10T08:30")?
+        let .Mine { record: mine } = log.claim("daily", slot, .Launchd, slot)? else { std.test.fail_msg("the first claim lost"); return }
+        assert mine.outcome == (Outcome.Running { pid: 77 }) && sigil.there("/h/state/runs/daily/20261110T073000Z.json")?
+        assert log.claim("daily", slot, .Launchd, slot)? == (Claim.Held { record: mine.clone() })
+        let dead = Record { outcome: Outcome.Running { pid: 5 }, ..mine }
+        log.finish(dead)?
+        assert dead.abandoned() && log.claim("daily", slot, .Launchd, slot)? == (Claim.Held { record: dead })
+        // Another hook's slot is another file.
+        assert log.claim("nightly", slot, .Launchd, slot)? is .Mine { .. }
+    }
+}
+
+test "a running record is closed once, and not after its run ended" {
+    provide { World } {
+        let log = RunLog.new(world()?)
+        let slot = on("11-10T08:30")?
+        let .Mine { record: held } = log.claim("daily", slot, .Launchd, slot)? else { std.test.fail_msg("no claim"); return }
+        assert log.running("daily")? == [held.clone()]
+        let closed = sigil.got(log.close_running(held, "died", on("11-10T09:00")?)?)?
+        assert closed.outcome == (Outcome.Failed { why: "died" }) && log.for_slot("daily", slot)? == Option.Some(closed.clone())
+        assert log.close_running(held, "again", slot)?.is_none() && log.running("daily")?.is_empty()
+        // A run by hand has no slot to close.
+        assert log.close_running(log.start_manual("daily", slot)?, "x", slot)?.is_none()
+    }
+}
+
+test "running slots are found in a folder from before the pointers" {
+    provide { World } {
+        let log = RunLog.new(world()?)
+        assert log.running("daily")?.is_empty()
+        let r = record("08:30", .Some(on("11-10T08:30")?), Outcome.Running { pid: 5 })?
+        put("/h/state/runs/daily/${r.key()}.json", r.json())?
+        assert log.running("daily")? == [r.clone()]
+        // Pointers that name nothing, or a finished run, are passed over.
+        put("/h/state/runs/daily/.running/20260101T000000Z.json", "")?
+        put("/h/state/runs/daily/${r.key()}.json", Record { outcome: .Ok, ..r }.json())?
+        assert log.running("daily")?.is_empty()
+    }
+}
+
+test "the latest run is right with a missing, stale or odd pointer" {
+    provide { World } {
+        let log = RunLog.new(world()?)
+        assert log.latest("daily").is_none()
+        let (one, two) = (on("11-09T08:30")?, on("11-10T08:30")?)
+        for slot in [two, one] { let _ = log.claim("daily", slot, .Launchd, slot)? }
+        // Writing an older slot later does not move the pointer back.
+        assert sigil.got(log.latest("daily"))?.slot == Option.Some(two)
+        for odd in ["", "20261110T073000Z", "20261110T073000Z ${RUN}\n", "../../x ${RUN}\n", "20261109T073000Z ${RUN}\n"] {
+            put("/h/state/runs/daily/.latest", odd)?
+            assert sigil.got(log.latest("daily"))?.slot == Option.Some(two)
+        }
+        // A duplicate is never the latest, and a run by hand does not hide the latest slot.
+        log.finish(Record { run: sigil.NoteId.generate()?, started: on("11-11T10:00")?, ..record("08:30", .Some(two), .SkippedDuplicate)? })?
+        assert sigil.got(log.latest("daily"))?.outcome != .SkippedDuplicate
+        let hand = log.start_manual("daily", on("11-12T10:00")?)?
+        assert log.latest("daily") == Option.Some(hand) && log.latest_slot("daily") == Option.Some(two)
+    }
+}
+
+test "a record that does not parse is reported and hides no other" {
+    provide { World } {
+        let log = RunLog.new(world()?)
+        let a = log.start_manual("daily", on("11-10T10:00")?)?
+        let b = log.start_manual("daily", on("11-10T09:00")?)?
+        put("/h/state/runs/daily/broken.json", "{")?
+        let found = log.records("daily")
+        assert found.records == [b, a] && [e.path.clone() for e in found.unreadable] == ["/h/state/runs/daily/broken.json"]
+        put("/h/state/runs/.x/y.json", "")?
+        assert log.hooks() == ["daily"] && log.records("none") == Records {}
+        // A broken file on a slot is an error, never a free slot.
+        put("/h/state/runs/daily/20261110T073000Z.json", "{")?
+        assert (try log.claim("daily", on("11-10T08:30")?, .Launchd, on("11-10T08:30")?)).is_err()
+    }
+}

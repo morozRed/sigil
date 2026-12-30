@@ -1,0 +1,115 @@
+namespace sigil.hooks
+
+priv fn row(t: Ticked) -> str { match t { .Idle => "idle", .Ran { ran } => "ran ${ran.record.fired_by}", .Skipped { record } => "skipped ${end_of(record)}", .Duplicate { .. } => "duplicate", .Reported { record } => "reported ${end_of(record)}" } }
+priv fn end_of(r: Record) -> str { match r.outcome { .Failed { why } | .SkippedStale { why } => why.clone(), _ => "" } }
+
+test "a slot runs once, on time or late, and writes about its own day" {
+    provide { World } {
+        let p = world()?
+        let h = note_hook("d", "23:50", "")?
+        assert row(tick(p, h, on("11-10T23:50")?)?) == "ran launchd" && row(tick(p, h, on("11-10T23:51")?)?) == "idle"
+        assert row(tick(p, h, on("11-12T00:20")?)?) == "ran catch_up (30m late)"
+        // The run after midnight belongs to the 11th.
+        let out = sigil.markdown_below("/h/notes/out")?
+        out.sort()
+        assert out == ["/h/notes/out/2026-11-10.md", "/h/notes/out/2026-11-11.md"] && sigil.read_note(out[1])?.parsed.body() == "23:50"
+    }
+}
+
+test "a slot past the window or under skip is recorded with the reason and does not run" {
+    provide { World } {
+        let p = world()?
+        let two = note_hook("two", "08:30", "missed: {catch_up_within: 2h}\n")?
+        assert row(tick(p, two, on("11-10T10:30")?)?) == "ran catch_up (2h late)"
+        assert row(tick(p, two, on("11-11T10:31")?)?) == "skipped the Wed 08:30 slot was 2h 1m late, past the hook's 2h catch-up window"
+        let skip = note_hook("skip", "08:30", "missed: skip\n")?
+        assert row(tick(p, skip, on("11-10T08:31")?)?) == "ran launchd"
+        assert row(tick(p, skip, on("11-11T08:32")?)?) == "skipped the Wed 08:30 slot was 2m late, and the hook's missed policy is skip"
+        assert row(tick(p, skip, on("11-11T08:33")?)?) == "idle"
+    }
+}
+
+test "after a week away only the newest slot runs, and the others say why not" {
+    provide { World } {
+        let p = world()?
+        let h = note_hook("d", "08:30", "")?
+        assert row(tick(p, h, on("11-02T08:30")?)?) == "ran launchd"
+        assert row(tick(p, h, on("11-05T09:00")?)?) == "ran catch_up (30m late)"
+        let all = RunLog.new(p).records("d").records
+        assert all.len() == 4 && [end_of(r) for r in all if !end_of(r).is_empty()] == Vec.filled(2, "superseded, because the Thu 08:30 slot was due when Sigil caught up")
+        // A very long absence closes only the last two weeks.
+        let _ = tick(p, h, on("12-20T09:00")?)?
+        assert RunLog.new(p).records("d").records.len() == 4 + 1 + OLDER_LIMIT
+    }
+}
+
+test "a slot from before the hook was scheduled was never owed" {
+    provide { World } {
+        let p = world()?
+        let h = note_hook("d", "08:30", "")?
+        arm(p, "d", on("11-10T10:00")?)?
+        arm(p, "d", on("11-30T10:00")?)?
+        assert armed(p, "d") == Option.Some(on("11-10T10:00")?) && due(p, h, on("11-10T10:00")?)?.is_none()
+        // One that never ran still owes every slot since then.
+        assert sigil.got(due(p, h, on("11-13T08:30")?)?)?.older == [on("11-11T08:30")?, on("11-12T08:30")?]
+    }
+}
+
+test "a hook that is off or manual owes nothing" {
+    provide { World } {
+        let p = world()?
+        let h = note_hook("d", "08:30", "enabled: false\n")?
+        assert row(tick(p, h, on("11-10T08:30")?)?) == "idle" && row(tick(p, Hook { enabled: true, trigger: .Manual, ..h.clone() }, on("11-10T08:30")?)?) == "idle"
+        // Its slot can still be forced, once.
+        assert row(fire(p, h, on("11-10T08:30")?, on("11-10T08:31")?)?) == "ran launchd" && row(fire(p, h, on("11-10T08:30")?, on("11-10T08:31")?)?) == "idle"
+    }
+}
+
+test "a slot another process takes in between is a duplicate and keeps the winner's record" {
+    provide { World } {
+        let p = world()?
+        let slot = on("11-10T08:30")?
+        let .Mine { record: winner } = RunLog.new(p).claim("d", slot, .Launchd, slot)? else { std.test.fail_msg("no claim"); return }
+        let lost = attempt(p, note_hook("d", "08:30", "")?, Owed { slot }, slot)?
+        assert lost is .Duplicate { .. } && RunLog.new(p).for_slot("d", slot)? == Option.Some(winner)
+        assert RunLog.new(p).records("d").records.len() == 2 && !sigil.there("/h/notes/out")?
+    }
+}
+
+test "a run whose process died is reported once and never run again" {
+    provide { World } {
+        let p = world()?
+        let h = note_hook("d", "08:30", "")?
+        let slot = on("11-10T08:30")?
+        let .Mine { record: r } = RunLog.new(p).claim("d", slot, .Launchd, slot)? else { std.test.fail_msg("no claim"); return }
+        // While it lives it is only waited for.
+        assert row(tick(p, h, on("11-10T08:40")?)?) == "idle"
+        RunLog.new(p).finish(Record { outcome: Outcome.Running { pid: 5 }, ..r })?
+        assert row(tick(p, h, on("11-10T08:40")?)?) == "reported its run (pid 5) died before it finished; not rerun"
+        assert row(tick(p, h, on("11-10T08:40")?)?) == "idle" && row(fire(p, h, slot, on("11-10T08:40")?)?) == "idle" && !sigil.there("/h/notes/out")?
+    }
+}
+
+test "a dead run on an old slot is closed while the new slot runs" {
+    provide { World } {
+        let p = world()?
+        let slot = on("11-10T08:30")?
+        let .Mine { record: r } = RunLog.new(p).claim("d", slot, .Launchd, slot)? else { std.test.fail_msg("no claim"); return }
+        RunLog.new(p).finish(Record { outcome: Outcome.Running { pid: 5 }, ..r })?
+        assert row(tick(p, note_hook("d", "08:30", "")?, on("11-11T08:30")?)?) == "ran launchd"
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("(pid 5) died before it finished")
+    }
+}
+
+test "a live process stops counting as a run after an hour, or twice its agents' time" {
+    provide { World } {
+        let p = world()?
+        let slot = on("11-10T08:30")?
+        let h = note_hook("d", "08:30", "")?
+        let _ = RunLog.new(p).claim("d", slot, .Launchd, slot)?
+        assert row(tick(p, h, on("11-10T09:30")?)?) == "idle"
+        assert row(tick(p, h, on("11-10T09:31")?)?) == "reported never finished: process 77 was still alive 1h 1m after it started"
+        h.steps.push(Action.RunAgent { agent: "a", prompt: "p.md", cwd: .None, timeout: read_span("45m")? })
+        assert stuck_after(h) == read_span("90m")?
+    }
+}

@@ -1,0 +1,351 @@
+/// Installs, removes and inspects the hooks that feed `sigil ingest`. The tables mirror
+/// docs/agent-hooks.md, and a test reads that file so the two cannot drift.
+namespace sigil.agents
+
+@derive(Eq)
+pub struct HookEvent { pub name: str, pub timeout: u64 }
+
+/// `Notification` and `SessionStart` are left out on purpose: the doc says how they would mislead.
+priv const CLAUDE_CODE_EVENTS: [(str, u64); 6] = [
+    ("UserPromptSubmit", 5), ("PermissionRequest", 5), ("PostToolUse", 5), ("PostToolUseFailure", 5), ("Stop", 5), ("SessionEnd", 5)
+]
+/// Codex clamps `Interrupt` and `SessionEnd` to 3 s, so Sigil asks for exactly that.
+priv const CODEX_EVENTS: [(str, u64); 6] = [
+    ("UserPromptSubmit", 5), ("PermissionRequest", 5), ("PostToolUse", 5), ("Interrupt", 3), ("Stop", 5), ("SessionEnd", 3)
+]
+
+pub fn hook_events(tool: sigil.Tool) -> Vec<HookEvent> {
+    let table = match tool { .ClaudeCode => CLAUDE_CODE_EVENTS, .Codex => CODEX_EVENTS }
+    [HookEvent { name: e.0.clone(), timeout: e.1 } for e in table]
+}
+
+@derive(Eq)
+pub enum Tracked {
+    NotInstalled,
+    Installed,
+    /// Some events have a Sigil hook and these do not.
+    Partial { missing: Vec<str> },
+    /// Sigil's hooks run another binary, such as an old build. Installing repairs them.
+    OtherBinary { command: str },
+    Unreadable { why: str },
+}
+
+/// How `track status` words it.
+impl Show for Tracked {
+    fn show(t: Self, mut s: str) {
+        match t {
+            .NotInstalled => s.push("Not installed")
+            .Installed => s.push("Installed")
+            .Partial { missing } => s.push("Partial, missing: ${std.text.join(missing, ", ")}")
+            .OtherBinary { command } => s.push("Points at another binary: ${command}")
+            .Unreadable { why } => s.push("Unreadable: ${why}")
+        }
+    }
+}
+
+/// `~/.claude/settings.json`, or `settings.json` in `CLAUDE_CONFIG_DIR` when that is set. Codex has
+/// no such variable here.
+pub fn settings_path(tool: sigil.Tool, home: str, claude_dir: Option<str>) -> str {
+    match tool {
+        .ClaudeCode => std.path.join(claude_dir ?? std.path.join(home, ".claude"), "settings.json")
+        .Codex => std.path.join(home, ".codex/hooks.json")
+    }
+}
+
+pub fn codex_config_path(home: str) -> str { std.path.join(home, ".codex/config.toml") }
+
+priv fn without_comment(line: str) -> str {
+    let quote = 0u8
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if quote == 0 && c == 35 { return line[..i].clone() }
+        if quote == 0 && (c == 34 || c == 39) { quote = c } else if c == quote { quote = 0 }
+    }
+    line.clone()
+}
+
+/// Whether Codex has hooks turned on. A tolerant line check and not a TOML parser, which also
+/// takes a root-level `features.hooks = true`. An inline `features = { hooks = true }` is missed.
+/// Sigil reports this and never edits the file.
+pub fn codex_hooks_on(config: str) -> bool {
+    let table = ""
+    let on = false
+    for raw in config.lines() {
+        let line = without_comment(raw).trim()
+        if line.starts_with("[") {
+            // An array of tables never holds the flags.
+            table = if line.starts_with("[[") || !line.ends_with("]") { "[[" } else { line[1..line.len() - 1].trim() }
+            continue
+        }
+        let at = line.find("=") catch { std.NotFound { .. } => continue }
+        let key = line[..at].clone().replace(" ", "").replace("\"", "").replace("'", "")
+        if (table == "features" && key == "hooks") || (table.is_empty() && key == "features.hooks") { on = line[at + 1..].trim() == "true" }
+    }
+    on
+}
+
+/// Quotes `path` so a shell runs it as one word. A plain path stays bare, like the doc's snippet.
+priv fn shell_quote(path: str) -> str {
+    let plain = !path.is_empty() && std.text.is_ascii(path)
+    for i in 0..(if plain { path.len() } else { 0 }) {
+        if !std.text.is_ascii_alnum(path.byte(i)) && !"/._-+:,=@%".contains(path[i..i + 1]) { plain = false }
+    }
+    if plain { path.clone() } else { "'${path.replace("'", "'\\''")}'" }
+}
+
+/// Undoes [[shell_quote]], and reads the other quoting a person may have typed.
+priv fn shell_unquote(word: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let quote = 0u8
+    let i = 0u64
+    while i < word.len() {
+        let c = word.byte(i)
+        i += 1
+        if quote == 0 && (c == 34 || c == 39) { quote = c; continue }
+        if c == quote && quote != 0 { quote = 0; continue }
+        if c == 92 && quote != 39 && i < word.len() {
+            let n = word.byte(i)
+            i += 1
+            // Between double quotes a backslash only escapes these four.
+            if quote == 34 && n != 34 && n != 92 && n != 36 && n != 96 { out.push_byte(92) }
+            out.push_byte(n)
+            continue
+        }
+        out.push_byte(c)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hook_command(tool: sigil.Tool, binary: str) -> str { "${shell_quote(binary)} ingest ${tool.name()}" }
+
+/// One of Sigil's hooks: where it is in the text, and what it runs.
+priv struct Ours {
+    event: str
+    /// The start of each container from `hooks` down to the group's list, and the place in it.
+    path: Vec<(u64, u64)>
+    at: u64
+    command: str
+    binary: str
+}
+
+priv fn starts(text: str, i: Item, c: u8) -> bool { text.byte(i.at) == c }
+
+/// The start of the root object.
+priv fn root_of(text: str) -> u64 fails { sigil.Refused } {
+    let v = std.json.Value.parse(text) catch { e => fail sigil.Refused { why: "the file is not valid JSON: ${e.format()}" } }
+    if !v.is_object() { fail sigil.Refused { why: "the file's top level is not a JSON object" } }
+    std.json.skip_ws(std.bytes.of_str(text), 0)
+}
+
+/// The `hooks` object of the file.
+priv fn hooks_of(text: str) -> Option<Item> fails { sigil.Refused } {
+    let found = member(text, root_of(text)?, "hooks")?
+    if found is .Some(h) { if !starts(text, h, 123) { fail sigil.Refused { why: "`hooks` in the file is not an object" } } }
+    found
+}
+
+/// Sigil's hooks in the order of the file. With `strict` an event Sigil uses must have the shape
+/// Sigil knows. Without it, all events count and an odd one is not Sigil's to judge.
+priv fn ours(text: str, tool: sigil.Tool, strict: bool) -> Vec<Ours> fails { sigil.Refused } {
+    let out: Vec<Ours> = []
+    let .Some(hooks) = hooks_of(text)? else { return out }
+    let known = [e.name.clone() for e in hook_events(tool)]
+    let root = std.json.skip_ws(std.bytes.of_str(text), 0)
+    let top = 0u64
+    let members = items(text, root)
+    for n in 0..members.len() { if members[n].key == "hooks" { top = n } }
+    let events = items(text, hooks.at)
+    for e in 0..events.len() {
+        let event = events[e].clone()
+        let name = event.key.clone()
+        if strict && !known.contains(name) { continue }
+        if strict { let _ = member(text, hooks.at, name)? }
+        if !starts(text, event, 91) {
+            if strict { fail sigil.Refused { why: "`hooks.${name}` in the file is not an array" } }
+            continue
+        }
+        let groups = items(text, event.at)
+        for g in 0..groups.len() {
+            let group = groups[g].clone()
+            if !starts(text, group, 123) {
+                if strict { fail sigil.Refused { why: "an entry of `hooks.${name}` is not an object" } }
+                continue
+            }
+            let .Some(list) = member(text, group.at, "hooks")? else { continue }
+            if !starts(text, list, 91) {
+                if strict { fail sigil.Refused { why: "a `hooks` list under `hooks.${name}` is not an array" } }
+                continue
+            }
+            let hooks_here = items(text, list.at)
+            for h in 0..hooks_here.len() {
+                let hook = hooks_here[h].clone()
+                if !starts(text, hook, 123) { continue }
+                let .Some(c) = member(text, hook.at, "command")? else { continue }
+                if !starts(text, c, 34) { continue }
+                let command = std.json.decode<str>(text[c.at..c.end]) ?? ""
+                let tail = " ingest ${tool.name()}"
+                let line = command.trim()
+                if !line.ends_with(tail) { continue }
+                let binary = shell_unquote(line[..line.len() - tail.len()].trim())
+                out.push(Ours { event: name.clone(), path: [(root, top), (hooks.at, e), (event.at, g), (list.at, h)], at: hook.at, command, binary })
+            }
+        }
+    }
+    out
+}
+
+/// Whether the settings text has Sigil's hooks, and whether they run `binary`. A missing file is "".
+pub fn tracked(tool: sigil.Tool, settings: str, binary: str) -> Tracked {
+    if settings.trim().is_empty() { return .NotInstalled }
+    let read: Result<Vec<Ours>, sigil.Refused> = try { ours(settings, tool, true)? }
+    match read {
+        .Err(e) => Tracked.Unreadable { why: e.why.clone() }
+        .Ok(has) => {
+            let missing: Vec<str> = []
+            for e in hook_events(tool) { if !has.any({ o => o.event == e.name && o.binary == binary }) { missing.push(e.name.clone()) } }
+            if missing.is_empty() { return .Installed }
+            for o in has { if o.binary != binary { return Tracked.OtherBinary { command: o.command.clone() } } }
+            if has.is_empty() { .NotInstalled } else { Tracked.Partial { missing } }
+        }
+    }
+}
+
+/// Puts one of Sigil's hooks right in its place.
+priv fn mend(text: str, at: u64, command: str, timeout: u64) -> str fails { sigil.Refused } {
+    let new = text.clone()
+    if member(new, at, "command")? is .Some(c) {
+        if (std.json.decode<str>(new[c.at..c.end]) ?? "") != command { new = splice(new, c.at, c.end, std.json.encode(command)) }
+    }
+    match member(new, at, "timeout")? {
+        .Some(t) => if new[t.at..t.end] == "${timeout}" { new } else { splice(new, t.at, t.end, "${timeout}") }
+        .None => append(new, at, .Some("timeout"), "${timeout}")
+    }
+}
+
+/// The settings with Sigil's hooks merged in.
+pub fn with_hooks(tool: sigil.Tool, settings: str, binary: str) -> str fails { sigil.Refused } {
+    let old = if settings.trim().is_empty() { "{}\n" } else { settings.clone() }
+    let text = old.clone()
+    let command = hook_command(tool, binary)
+    let has = ours(text, tool, true)?
+    let events = hook_events(tool)
+    // From the end, so the places before an edit stay right.
+    for i in 0..has.len() {
+        let o = has[has.len() - 1 - i].clone()
+        for e in events { if e.name == o.event { text = mend(text, o.at, command, e.timeout)? } }
+    }
+    for e in events {
+        if has.any({ o => o.event == e.name }) { continue }
+        let group = "{\"hooks\":[{\"type\":\"command\",\"command\":${std.json.encode(command)},\"timeout\":${e.timeout}}]}"
+        let name = std.json.encode(e.name)
+        text = match hooks_of(text)? {
+            .None => append(text, root_of(text)?, .Some("hooks"), "{${name}:[${group}]}")
+            .Some(hooks) => match member(text, hooks.at, e.name)? {
+                .None => append(text, hooks.at, .Some(e.name.clone()), "[${group}]")
+                .Some(event) => append(text, event.at, .None, group)
+            }
+        }
+    }
+    if rest_of(text, tool)? != rest_of(old, tool)? || tracked(tool, text, binary) != .Installed { fail unsafe_edit() }
+    text
+}
+
+/// The settings without Sigil's hooks, whatever binary they run, and without the containers that
+/// leaves empty.
+pub fn without_hooks(tool: sigil.Tool, settings: str) -> str fails { sigil.Refused } {
+    let text = settings.clone()
+    if text.trim().is_empty() { return text }
+    while true {
+        let has = ours(text, tool, false)?
+        if has.is_empty() { break }
+        let o = has[has.len() - 1].clone()
+        let level = 3u64
+        // The last hook of a group takes the group with it, and so on up to `hooks`. The list sits
+        // in the group, so cutting the group is one level up.
+        while level > 0 && items(text, o.path[level].0).len() == 1 { level -= 1 }
+        text = cut(text, o.path[level].0, o.path[level].1)
+    }
+    if text != settings && rest_of(text, tool)? != rest_of(settings, tool)? { fail unsafe_edit() }
+    text
+}
+
+priv fn unsafe_edit() -> sigil.Refused { sigil.Refused { why: "the file cannot be edited safely" } }
+
+/// Everything in the file that is not Sigil's, as compact JSON, to compare before and after an edit.
+/// A container left empty counts as absent on both sides.
+priv fn rest_of(text: str, tool: sigil.Tool) -> str fails { sigil.Refused } {
+    let _ = root_of(text)?
+    let .Object { keys, values } = std.json.Value.parse(text) catch { _ => fail unsafe_edit() } else { fail unsafe_edit() }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let value = std.json.encode(values[i])
+        if keys[i] == "hooks" && values[i] is .Object { keys: names, values: events } {
+            let kept: Vec<str> = []
+            for n in 0..names.len() {
+                let event = std.json.encode(events[n])
+                if events[n] is .List { items: groups } {
+                    let left: Vec<str> = []
+                    for g in 0..groups.len() { if others(groups[g], tool) is .Some(o) { left.push(o.clone()) } }
+                    if left.is_empty() { continue }
+                    event = std.text.join(left, ",")
+                }
+                kept.push("${names[n]}:${event}")
+            }
+            if kept.is_empty() { continue }
+            value = std.text.join(kept, ",")
+        }
+        out.push("${keys[i]}:${value}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The group without Sigil's hooks, or nothing when no hook is left in it.
+priv fn others(group: std.json.Value, tool: sigil.Tool) -> Option<str> {
+    let .Object { keys, values } = group else { return .Some(std.json.encode(group)) }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let value = std.json.encode(values[i])
+        if keys[i] == "hooks" && values[i] is .List { items: hooks } {
+            let left: Vec<str> = []
+            for h in 0..hooks.len() {
+                if !(text_at(hooks[h], "command") ?? "").trim().ends_with(" ingest ${tool.name()}") { left.push(std.json.encode(hooks[h])) }
+            }
+            if left.is_empty() { return .None }
+            value = std.text.join(left, ",")
+        }
+        out.push("${keys[i]}:${value}")
+    }
+    .Some(std.text.join(out, ","))
+}
+
+/// Edits the tool's settings file: `binary` is what the hooks shall run, or `.None` to remove them.
+/// The first change keeps the old file as `<file>.sigil-backup`, which later ones leave alone. A
+/// symlink is followed, since dotfile managers use them. A refused file stays untouched.
+pub fn edit_settings(path: str, tool: sigil.Tool, binary: Option<str>) needs { std.sys.Fs } fails { sigil.Trouble } {
+    let target = settings_target(path)?
+    let old = sigil.read_file(target)?
+    let new = try { match binary { .Some(b) => with_hooks(tool, old ?? "", b)?, .None => without_hooks(tool, old ?? "")? } } catch {
+        sigil.Refused { why } => fail sigil.Trouble.Io { path: path.clone(), why }
+    }
+    if new == (old ?? "") { return }
+    sigil.make_dir(sigil.folder(target))?
+    if old is .Some(text) {
+        sigil.write_once(backup_path(target), text)?
+    }
+    // The agent writes this file too. It has no lock to share, so this narrows the gap and no more.
+    if sigil.read_file(target)? != old { fail sigil.Trouble.Io { path: path.clone(), why: "changed while Sigil was editing it; try again" } }
+    sigil.write_over(target, new)?
+    if sigil.read_file(target)? != Option.Some(new) { fail sigil.Trouble.Io { path: path.clone(), why: "does not hold what Sigil wrote" } }
+}
+
+priv fn settings_target(path: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    std.sys.Fs.resolve(path) catch { e => fail sigil.trouble(e, path) }
+}
+
+priv fn backup_path(target: str) -> str { "${target}.sigil-backup" }
+
+/// Where the file from before Sigil's first change is kept, when there is one.
+pub fn settings_backup(path: str) -> Option<str> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let backup = backup_path(settings_target(path)?)
+    if sigil.there(backup)? { .Some(backup) } else { .None }
+}

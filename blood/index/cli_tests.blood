@@ -1,0 +1,152 @@
+namespace sigil.index
+
+/// Refuses, so a test that reaches the real Trash by mistake fails.
+priv layer NoTrash: Trash { fn take(path: str) -> str fails { sigil.Refused } { fail sigil.Refused { why: "no Trash in a test: ${path}" } } }
+
+priv struct Ran { code: u8, out: str, err: str }
+
+priv fn sigil_with(home: str, name: str, args: [str]) -> Ran needs { std.sys.Fs } fails { std.Malformed } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SIGIL_HOME", home.clone()), ("SIGIL_TRASH_DIR", "/trash")])?), std.sys.Clock.Test, std.sys.Stdio.Capture, NoTrash } {
+        let code = match name {
+            "search" => search_command(args.to_vec())
+            "show" => show(args.to_vec())
+            "rm" => rm(args.to_vec())
+            _ => index(args.to_vec())
+        }
+        Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+priv fn sigil_run(name: str, args: [str]) -> Ran needs { std.sys.Fs } fails { std.Malformed } { sigil_with("/h", name, args)? }
+
+test "search prints hits, their local time and their path below the home" {
+    provide { std.sys.MemFs } {
+        let p = home()
+        let _ = given(p, 1, "2026-11-01T09:00:00Z", "scrap", "", "relay deploy")?
+        let _ = given(p, 2, "2026-11-02T09:00:00Z", "agent_session", "", "deploy session")?
+        let one = sigil_run("search", ["relay"])?
+        assert one.code == 0 && one.out == "relay deploy\n  2026-11-01 09:00  notes/inbox/1.md\n" && one.err.is_empty()
+        let none = sigil_run("search", ["absent"])?
+        assert none.code == 0 && none.out.is_empty() && none.err == "sigil search: no notes match\n"
+        assert sigil_run("search", ["--json", "absent"])?.out == "[]\n"
+        assert sigil_run("search", ["--json", "--", "-relay", "--x"])?.out == "[]\n" && sigil_run("search", ["-", "relay"])?.out == one.out
+        assert sigil_run("search", ["--kind", "agent_session", "--kind", "hook_output"])?.out.starts_with("deploy session\n")
+        assert sigil_run("search", ["--until", "2026-11-01", "deploy"])?.out == one.out && sigil_run("search", ["--limit", "1", "--json"])?.out.contains("deploy session")
+        assert sigil_run("search", ["--timing", "relay"])?.err == "reconcile_ms=0.000 query_ms=0.000\n"
+        sigil.write_over(index_file(p), "broken")?
+        assert sigil_run("search", ["relay"])?.err == "sigil search: rebuilt /h/state/index.sqlite because it was damaged (not a SQLite 3 database)\n"
+    }
+}
+
+test "a wrong command line exits 2 and says what is right" {
+    provide { std.sys.MemFs } {
+        let cases: Vec<(Vec<str>, str)> = [(["--kind", "capture"], "agent_session"), (["--since", "soon"], "2026-11-17"), (["--until", "soon"], "--until <WHEN>"), (["-flag", "--json"], "'-- -"), (["--limit", "x", "a"], "--limit"), (["--tag", "a"], "--tag")]
+        for c in cases {
+            let r = sigil_run("search", c.0)?
+            assert r.code == 2 && r.out.is_empty() && r.err.contains(c.1)
+        }
+        assert sigil_run("search", [])?.code == 2 && sigil_run("index", [])?.code == 2 && sigil_run("index", ["fix"])?.code == 2 && sigil_run("rm", [])?.code == 2 && sigil_run("show", [])?.code == 2
+        assert sigil_run("search", ["--help"])?.code == 0
+    }
+}
+
+priv fn cite(key: str) -> str { "{\"key\":{${key}},\"at\":\"2026-11-01T09:00:00Z\",\"author\":\"you\"}" }
+
+test "a stream narrows the hits to the notes its threads rest on" {
+    provide { std.sys.MemFs } {
+        let p = home()
+        for n in 1u64..4 { let _ = scrap(p, n, "deploy ${n}")? }
+        sigil.write_over("${p.notes}/plain.md", "deploy plain")?
+        assert sigil_run("search", ["--stream", "sigil"])?.err == "sigil search: the Summary has no streams yet; `sigil summary` builds them\n"
+        sigil.make_dir("${p.state}/summary")?
+        sigil.write_over("${p.state}/summary/state.json", "{\"format\":6,\"updated\":null,\"streams\":[{\"id\":1,\"name\":\"Sigil\",\"gist\":null},{\"id\":2,\"name\":\"Sigil site\"}],\"threads\":[{\"id\":1,\"stream\":1,\"cites\":[${cite("\"id\":\"${id_text_of(1)}\"")},${cite("\"path\":\"plain.md\"")}]},{\"id\":2,\"stream\":2,\"cites\":[${cite("\"id\":\"${id_text_of(2)}\"")}]},{\"id\":3,\"stream\":null,\"cites\":[${cite("\"id\":\"${id_text_of(3)}\"")}]}]}")?
+        let exact = sigil_run("search", ["--stream", " SIGIL ", "deploy"])?.out
+        assert exact.contains("deploy 1\n") && exact.contains("deploy plain\n") && !exact.contains("deploy 2") && !exact.contains("deploy 3")
+        assert sigil_run("search", ["--stream", "site"])?.out.contains("deploy 2\n") && sigil_run("search", ["--stream", "sig", "--limit", "1"])?.out.lines().len() == 2
+        assert sigil_run("search", ["--stream", "zz"])?.err == "sigil search: no stream matches \"zz\"; the streams are Sigil, Sigil site\n"
+    }
+}
+
+test "index rebuild counts, and show prints a note or its body" {
+    provide { std.sys.MemFs } {
+        let p = home()
+        let path = scrap(p, 1, "as written")?
+        assert sigil_run("index", ["rebuild"])?.out == "indexed 1 of 1 notes in 0 ms\n"
+        let whole = sigil.got(sigil.read_file(path)?)?
+        for t in [path.clone(), id_text_of(1), std.text.ascii_lower_str(id_text_of(1)), "notes/inbox/1.md"] { assert sigil_run("show", [t.clone()])?.out == whole }
+        assert sigil_run("show", ["--body", path])?.out == "as written\n"
+        sigil.write_over("${p.notes}/bare.md", "no head")?
+        let bare = sigil_run("show", ["notes/bare.md"])?
+        assert bare.out == "no head" && bare.err.starts_with("sigil show: warning: ")
+        let none = sigil_run("show", [id_text_of(5)])?
+        assert none.code == 1 && none.err == "sigil show: no note \"${id_text_of(5)}\" under /h/notes\n"
+    }
+}
+
+test "rm takes an id or a path, tells where the note went and leaves search clean" {
+    provide { std.sys.MemFs } {
+        let p = home()
+        for t in [id_text_of(1), "/h/notes/inbox/1.md", "inbox/1.md", "notes/inbox/1.md"] {
+            let path = scrap(p, 1, "relay ${t}")?
+            assert sigil_run("search", ["relay"])?.out.starts_with("relay")
+            let r = sigil_run("rm", [t.clone()])?
+            assert r.code == 0 && r.out.starts_with("trashed ") && r.err.is_empty() && !sigil.there(path)?
+            assert sigil_run("search", ["relay"])?.out.is_empty()
+        }
+        assert [e.name.clone() for e in sigil.list_dir("/trash")?].len() == 4 && sigil.there("/trash/1 4.md")?
+        assert sigil_run("rm", [id_text_of(1)])?.code == 1
+        let path = scrap(p, 1, "for good")?
+        assert sigil_run("rm", [path.clone(), "--permanent"])?.out == "removed ${path}\n" && !sigil.there(path)? && sigil.list_dir("/trash")?.len() == 4
+        // Broken frontmatter is still a plain note in the lists.
+        sigil.write_over("${p.notes}/broken.md", "---\nkind: [\n---\nhalf written\n")?
+        assert sigil_run("rm", ["broken.md"])?.code == 0
+    }
+}
+
+test "rm refuses session notes, and files that are not visible notes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-rm")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let p = sigil.Paths { home: dir.path().clone(), notes: dir.join("notes")?, state: dir.join("state")? }
+        let session = given(p, 1, "2026-11-01T09:00:00Z", "agent_session", "", "session")?
+        let outside = dir.join("outside.md")?
+        let link = "${p.notes}/link.md"
+        let hidden = "${p.notes}/.git/config.md"
+        sigil.make_dir(sigil.folder(hidden))?
+        for f in [outside.clone(), hidden.clone()] { sigil.write_over(f, "keep")? }
+        std.os.symlink(outside, link)?
+        for t in [(session.clone(), "agent session note"), (outside.clone(), "outside the notes folder"), ("${p.notes}/../outside.md", "outside the notes folder"), (link.clone(), "not a regular file"), (hidden.clone(), "is not a note"), ("${p.notes}/inbox", "not a regular file")] {
+            let r = sigil_with(p.home, "rm", [t.0.clone(), "--permanent"])?
+            assert r.code == 1 && r.err.starts_with("sigil rm: ") && r.err.contains(t.1)
+        }
+        for f in [session, outside, link, hidden] { assert is_there(f) }
+    }
+}
+
+test "a trashed note can be put back" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("SIGIL_TRASH_DIR", "/trash")])?), NoTrash } {
+        let p = home()
+        let path = scrap(p, 1, "back again")?
+        let landed = trash_note(removable(p, path)?, .Some("/trash"))?
+        assert landed == "/trash/1.md" && !sigil.there(path)?
+        sigil.restore_note(p, landed, path, "undo")?
+        assert sigil.read_note(path)?.parsed.body() == "back again\n" && !sigil.there(landed)?
+    }
+}
+
+@target(os: "macos")
+test "the macOS Trash says where the file landed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, MacTrash } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-trash")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("sigil trash tést.md")?
+        sigil.write_over(path, "trash me")?
+        let landed = Trash.take(path)?
+        let gone = !sigil.there(path)?
+        // Put back before the checks, so nothing of the test stays in the real Trash.
+        sigil.move_new(landed, path, "undo")?
+        assert gone && landed.contains("/.Trash/") && sigil.read_file(path)? == Option.Some("trash me")
+        sigil.remove_file(path)?
+        assert (try Trash.take(path)).is_err()
+    }
+}

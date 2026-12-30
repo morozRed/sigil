@@ -1,0 +1,131 @@
+namespace sigil
+
+priv fn codex() -> Agent {
+    Agent {
+        id: "codex", command: "/opt/bin/acp", args: ["--yes", "a b", "x,y", "", "true", "08:30", "[x]", "a: b"], policy: .NotesOnly
+        env: [EnvVar { name: "PATH", value: EnvValue.Plain { v: "/bin:/usr/bin" } }
+              EnvVar { name: "KEY", value: EnvValue.Keychain { service: "sigil-notes", account: "me@x: y" } }
+              EnvVar { name: "EMPTY", value: EnvValue.Plain { v: "" } }]
+    }
+}
+
+priv fn samples(k: SettingKind) -> Vec<str> {
+    match k {
+        .Chord => ["ctrl+alt+space", "cmd+shift+k", "f13"]
+        .Path => ["~/Notes", "~/My Notes #1", "rel/dir", "/abs/with: colon", "true"]
+        .Agent => ["claude", "codex"]
+        .Model => ["haiku", "claude-sonnet-5-5", "opus[1m]"]
+        .Effort => ["low", "xhigh"]
+        .Minutes => ["1", "15", "10080"]
+        .Seconds => ["1", "90", "3600"]
+    }
+}
+
+/// How many lines two texts do not share, counted from both ends.
+priv fn changed(a: str, b: str) -> u64 {
+    let x = a.lines()
+    let y = b.lines()
+    let head = 0u64
+    while head < x.len() && head < y.len() && x[head] == y[head] { head += 1 }
+    let tail = 0u64
+    while tail < x.len() - head && tail < y.len() - head && x[x.len() - 1 - tail] == y[y.len() - 1 - tail] { tail += 1 }
+    std.num.max(x.len(), y.len()) - head - tail
+}
+
+test "the default file is the defaults" { assert Config.parse(DEFAULT_CONFIG)? == Config {} }
+
+test "every setting takes every value, changes one line and disturbs no other" {
+    let text = add_agent(DEFAULT_CONFIG, codex())?
+    for s in SETTINGS {
+        for value in samples(s.kind()) {
+            let before = Config.parse(text)?
+            let new = set_setting(text, s, .Some(value.clone()))?
+            let after = Config.parse(new)?
+            assert s.get(after) == value && changed(text, new) == 1
+            for other in SETTINGS { if other != s { assert other.get(after) == other.get(before) } }
+            assert after.agents == before.agents
+            text = new
+        }
+        if s.optional() { text = set_setting(text, s, .None)?; assert s.get(Config.parse(text)?) == "" }
+        assert set_setting("", s, .Some(samples(s.kind())[0].clone()))?.len() > 0
+        assert Setting.read(s.key())? == s
+    }
+    for line in DEFAULT_CONFIG.lines() { if line.starts_with("#") { assert text.contains(line) } }
+}
+
+test "clearing a setting leaves the comments" {
+    assert set_setting(DEFAULT_CONFIG, .NotesDir, .None)? == DEFAULT_CONFIG
+    let with = set_setting(DEFAULT_CONFIG, .NotesDir, .Some("~/Notes"))?
+    assert set_setting(with, .NotesDir, .Some(""))? == DEFAULT_CONFIG
+    assert set_setting("summary:\n  agent: claude  # today\n", .SummaryAgent, .None)? == "summary:\n  agent: null  # today\n"
+}
+
+test "bad values and unknown names are refused with a reason" {
+    let cases: Vec<(Setting, str)> = [
+        (.Hotkey, ""), (.Hotkey, "a\nb"), (.NotesDir, "a\nb"), (.SummaryRefresh, "0"), (.SummaryRefresh, "-3"), (.SummaryRefresh, "ten")
+        (.SummaryRefresh, "99999999"), (.SummaryTimeout, "3601"), (.SummaryTimeout, "1.5"), (.SummaryModel, "two words"), (.SummaryEffort, "x\"")
+        (.SummaryAgent, "bad id"), (.SummaryAgent, "codex")
+    ]
+    for c in cases { if (try set_setting(DEFAULT_CONFIG, c.0, .Some(c.1.clone()))).is_ok() { std.test.fail_msg(c.1) } }
+    for s in [Setting.Hotkey, .SummaryRefresh, .SummaryTimeout] { assert (try set_setting(DEFAULT_CONFIG, s, .None)).is_err() }
+    assert (try set_setting("summary: [not, a, mapping]\n", .Hotkey, .Some("a"))).is_err()
+    assert (try set_setting("summary: { agent: null }\n", .SummaryRefresh, .Some("5"))).is_err()
+    let why = Setting.read("nope") catch { Refused { why } => { assert why.contains("summary.refresh_minutes"); .Hotkey } }
+    assert why == .Hotkey
+    for bad in ["hotkeys: a\n", "summary:\n  agnt: x\n", "agents:\n  - id: a\n", "hotkey: [a]\n", "hotkey: a\nhotkey: b\n", "agents:\n  - {id: a, command: b, policy: all}\n"] {
+        if (try Config.parse(bad)).is_ok() { std.test.fail_msg(bad) }
+    }
+}
+
+test "agents are added, changed and removed without losing the comments" {
+    let added = add_agent(DEFAULT_CONFIG, codex())?
+    assert Config.parse(added)?.agents == [codex()]
+    assert added.contains("# agents:\n#   - id: claude\n#     command: npx\n")
+    assert (try add_agent(added, codex())).is_err()
+    let policy = set_agent_policy(added, "codex", .NotesAndCwd)?
+    assert changed(added, policy) == 1
+    assert Config.parse(remove_agent(added, "codex")?)? == Config {}
+    let used = set_setting(added, .SummaryAgent, .Some("codex"))?
+    assert (try remove_agent(used, "codex")).is_err()
+    let two = add_agent("agents:\n  - id: a   # mine\n    command: /bin/a\n# about hint\nhint:\n  tags: []\n", codex())?
+    assert two.starts_with("agents:\n  - id: a   # mine\n    command: /bin/a\n  - id: codex\n") && two.contains("# about hint\nhint:")
+}
+
+test "a configured agent replaces the built-in with its id" {
+    let c = Config { agents: [Agent { id: "claude", command: "/bin/x" }] }
+    assert c.known_agents().len() == 4
+    assert got(c.agent("claude"))?.agent.command == "/bin/x" && !got(c.agent("claude"))?.built_in
+    assert got((Config {}).agent("claude"))?.provider == Option.Some("Anthropic") && (Config {}).agent("codex").is_none()
+}
+
+test "a settings file is written only when the edit holds" {
+    provide { std.sys.MemFs } {
+        assert (try edit_config("/h/config.yaml", { _t => .Err(Refused { why: "no" }) })).is_err() && !there("/h/config.yaml")?
+        let c = edit_config("/h/config.yaml", { t => try set_setting(t, .SummaryTimeout, .Some("90")) })?
+        assert c.summary.timeout_seconds == 90
+        assert read_file("/h/config.yaml")?.is_some() && list_dir("/h")?.len() == 1
+        write_over("/h/config.yaml", "# mine\nhotkey: [unclosed\n")?
+        assert (try edit_config("/h/config.yaml", { t => try set_setting(t, .SummaryTimeout, .Some("90")) })).is_err()
+        assert read_file("/h/config.yaml")? == Option.Some("# mine\nhotkey: [unclosed\n")
+    }
+}
+
+test "SIGIL_HOME and notes_dir move the folders" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/u")])?) } {
+        assert Paths.resolve()? == Paths { home: "/u/.sigil", notes: "/u/.sigil/notes", state: "/u/.sigil/state" }
+    }
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/u"), ("SIGIL_HOME", "/lane")])?) } {
+        make_dir("/lane")?
+        write_over("/lane/config.yaml", "notes_dir: ~/Notes/sigil\nagents: invalid\nbrief: {agent: claude}\n")?
+        assert Paths.resolve()?.notes == "/u/Notes/sigil"
+        write_over("/lane/config.yaml", "notes_dir: visible\n")?
+        let p = Paths.resolve()?
+        assert p.notes == "/lane/visible"
+        p.ensure()?
+        p.ensure()?
+        assert read_file(p.config())? == Option.Some("notes_dir: visible\n") && read_file("/lane/.gitignore")? == Option.Some("state/\n")
+        write_over("/lane/config.yaml", "notes_dir: [invalid]\n")?
+        assert (try Paths.resolve()).is_err()
+    }
+    provide { std.sys.MemFs, std.sys.Env.Empty } { assert (try Paths.resolve()) == Result.Err(Trouble.NoHome) }
+}

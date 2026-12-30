@@ -1,0 +1,106 @@
+/// The opening and the close, from the Rust `panel/opening.rs`: the star draws itself, the bar
+/// rolls open out of it, and the field fades in. The close plays that backwards.
+/// `Pose.at` is a pure function of the time, so a test and a snapshot draw the same frame.
+namespace sigil
+
+/// The design's durations are in milliseconds and all run 1.4 times slower.
+priv const K: f32 = 0.0014
+/// When the bar starts to roll, and when it has settled.
+priv const FIELD_AT: f32 = 260.0 * K
+pub const OPEN_SECS: f32 = 580.0 * K
+pub const CLOSE_SECS: f32 = 0.3
+/// A field at opacity 0 takes no focus, so a key typed on the first frame would be lost.
+priv const HIDDEN: f32 = 0.01
+pub const STAR_LEFT: f32 = 14.0
+
+@derive(Copy, Eq) pub enum Going { Open, Rest, Close, Hidden }
+
+@derive(Copy)
+pub struct Opening {
+    pub going: Going = .Open
+    /// Where in the opening this run began, in seconds.
+    priv from: f32 = 0.0
+    /// When it began. The first tick sets it, so time before the window shows doesn't count.
+    priv since: Option<u64> = .None
+}
+
+/// Starts to open, from wherever a close had got to.
+pub fn Opening.open(mut o: Opening, now: u64, reduced: bool) {
+    let from = if o.going == .Hidden { 0.0 } else { o.place(now) }
+    o = Opening { going: if reduced { .Rest } else { .Open }, from, since: .None }
+}
+
+/// Starts to close, from wherever the opening had got to.
+pub fn Opening.close(mut o: Opening, now: u64, reduced: bool) {
+    let from = o.place(now)
+    o = Opening { going: if reduced { .Hidden } else { .Close }, from, since: .None }
+}
+
+/// The first key lands the opening at once.
+pub fn Opening.snap(mut o: Opening) { if o.going == .Open { o.going = .Rest } }
+
+pub fn Opening.moving(o: Opening) -> bool { o.going == .Open || o.going == .Close }
+
+/// Where the opening is at `now`, from 0 to `OPEN_SECS`.
+pub fn Opening.place(o: Opening, now: u64) -> f32 {
+    let ran = match o.since {
+        .Some(t) => if now > t { ((now - t).to_f64() / 1_000_000_000.0).to_f32() } else { 0.0 }
+        .None => 0.0
+    }
+    match o.going {
+        .Rest => OPEN_SECS
+        .Hidden => 0.0
+        .Open => std.num.min<f32>(o.from + ran, OPEN_SECS)
+        .Close => std.num.max<f32>(o.from - ran * OPEN_SECS / CLOSE_SECS, 0.0)
+    }
+}
+
+pub fn Opening.tick(mut o: Opening, now: u64) {
+    if !o.moving() { return }
+    if o.since is .None { o.since = .Some(now) }
+    let at = o.place(now)
+    if o.going == .Open && at >= OPEN_SECS { o.going = .Rest }
+    if o.going == .Close && at <= 0.0 { o.going = .Hidden }
+}
+
+/// What one frame looks like.
+@derive(Copy, Eq)
+pub struct Pose {
+    pub width: f32
+    pub plate: f32
+    pub field: f32
+    pub star: Star
+}
+
+@derive(Copy, Eq)
+pub struct Star {
+    pub left: f32
+    pub opacity: f32
+    pub scale: f32
+    /// How much of the outline is drawn, 0 to 1.
+    pub drawn: f32
+    /// Turns done, counter-clockwise.
+    pub turn: f32
+}
+
+pub fn Pose.at(t: f32) -> Pose {
+    let roll = motion.ease_at(.Bezier { x1: 0.55, y1: 0.0, x2: 0.15, y2: 1.0 }, part(t, FIELD_AT, 320.0 * K))
+    let fade = motion.ease_at(.Bezier { x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }, part(t, FIELD_AT + 140.0 * K, 150.0 * K))
+    let grow = motion.ease_at(.Bezier { x1: 0.2, y1: 0.8, x2: 0.2, y2: 1.0 }, part(t, 0.0, 160.0 * K))
+    Pose {
+        width: lerp(STAR, WIDTH, roll)
+        plate: std.num.max<f32>(part(t, FIELD_AT, 90.0 * K), HIDDEN)
+        field: lerp(HIDDEN, 1.0, fade)
+        star: Star {
+            left: lerp(STAR_LEFT + WIDTH / 2.0 - STAR, STAR_LEFT, roll)
+            opacity: part(t, 0.0, 120.0 * K)
+            scale: lerp(0.7, 1.0, grow)
+            drawn: motion.ease_at(.Bezier { x1: 0.45, y1: 0.0, x2: 0.2, y2: 1.0 }, part(t, 0.0, FIELD_AT))
+            turn: roll
+        }
+    }
+}
+
+/// How far `t` is through the stretch of `length` seconds that begins at `since`, 0 to 1.
+priv fn part(t: f32, since: f32, length: f32) -> f32 { ui.clamp01((t - since) / length) }
+priv fn lerp(from: f32, to: f32, t: f32) -> f32 { from + (to - from) * t }

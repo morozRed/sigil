@@ -1,0 +1,310 @@
+/// The panel's text editor: typing, the caret, a selection, undo and wrapped lines. Blood's own
+/// field holds a single line, and the capture field wraps and grows. Every offset is a byte
+/// offset on a grapheme boundary of `text`.
+namespace sigil
+
+/// One line on screen, `text[lo..hi]`. A hard line ends at a newline or the end of the text.
+@derive(Copy, Eq, Show) pub struct EditLine { pub lo: u64, pub hi: u64, pub hard: bool }
+
+/// A selected stretch of one line, in points.
+@derive(Copy, Eq) pub struct EditMark { pub line: u64, pub left: f32, pub right: f32 }
+
+priv struct Past { text: str, anchor: u64, caret: u64 }
+
+pub struct Edit {
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// What an input method is composing. It shows at the caret and isn't part of `text` yet.
+    pub composing: str = ""
+    priv undo: Vec<Past> = []
+    priv redo: Vec<Past> = []
+    /// The last edit typed text, so the next one joins its undo step.
+    priv typing: bool = false
+    /// The column Up and Down keep to.
+    priv column: Option<f32> = .None
+    // What `lay_out` worked out for the screen.
+    pub lines: Vec<EditLine> = [EditLine { lo: 0, hi: 0, hard: true }]
+    pub marks: Vec<EditMark> = []
+    pub caret_line: u64 = 0
+    pub caret_x: f32 = 0.0
+    /// The first line in view.
+    pub top: u64 = 0
+}
+
+pub const EDIT_ROWS: u64 = 5
+priv const UNDO_STEPS: u64 = 200
+
+/// Measures text on one line, in the window `host` draws in. With no window every character is 8 points wide.
+@derive(Copy) pub struct Ruler { pub host: u64 = 0, pub size: f32 = 17.0, pub face: u8 = FACE_TEXT }
+
+pub fn Ruler.width(r: Ruler, text: str) -> f32 needs { ui.WindowHost } {
+    if text.is_empty() { return 0.0 }
+    if r.host == 0 {
+        let n = 0.0f32
+        for _ in text.chars() { n += 8.0 }
+        return n
+    }
+    ui.WindowHost.measure_text(r.host, text, r.size, r.face.to_u64(), "")
+}
+
+pub fn Ruler.across(r: Ruler, text: str, lo: u64, hi: u64) -> f32 needs { ui.WindowHost } {
+    let piece = text[lo..hi].clone()
+    r.width(piece)
+}
+
+/// What the panel must do after a key.
+@derive(Copy, Eq, Show) pub enum Edited { Ignored, Moved, Changed, Copy, Cut, Paste }
+
+pub fn Edit.holding(text: str) -> Edit { Edit { text: text.clone(), anchor: text.len(), caret: text.len() } }
+pub fn Edit.start(e: Edit) -> u64 { std.num.min(e.anchor, e.caret) }
+pub fn Edit.end(e: Edit) -> u64 { std.num.max(e.anchor, e.caret) }
+pub fn Edit.selected(e: Edit) -> str { e.text[e.start()..e.end()].clone() }
+pub fn Edit.blank(e: Edit) -> bool { e.text.trim().is_empty() }
+
+/// The text as it shows, with what is being composed in place of the selection.
+pub fn Edit.shown(e: Edit) -> str {
+    if e.composing.is_empty() { return e.text.clone() }
+    "${e.text[..e.start()]}${e.composing}${e.text[e.end()..]}"
+}
+
+pub fn Edit.select(mut e: Edit, anchor: u64, caret: u64) {
+    e.anchor = ui.edit_snap(std.bytes.of_str(e.text), 0, e.text.len(), anchor)
+    e.caret = ui.edit_snap(std.bytes.of_str(e.text), 0, e.text.len(), caret)
+    e.typing = false
+}
+
+pub fn Edit.select_all(mut e: Edit) {
+    let end = e.text.len()
+    e.select(0, end)
+}
+
+priv fn Edit.remember(mut e: Edit) {
+    e.undo.push(Past { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+    if e.undo.len() > UNDO_STEPS { let _ = e.undo.remove(0) ?? Past { text: "", anchor: 0, caret: 0 } }
+    e.redo.clear()
+}
+
+/// Puts `with` in place of `lo..hi`, as one undo step or as part of the typing before it.
+priv fn Edit.splice(mut e: Edit, lo: u64, hi: u64, with: str, typed: bool) -> Edited {
+    e.composing = ""
+    if lo == hi && with.is_empty() { return .Moved }
+    if !(typed && e.typing && lo == hi) { e.remember() }
+    e.text = "${e.text[..lo]}${with}${e.text[hi..]}"
+    e.caret = lo + with.len()
+    e.anchor = e.caret
+    e.typing = typed
+    e.column = .None
+    .Changed
+}
+
+/// Typed text, or a whole paste. Line breaks stay. Tabs become spaces and controls are dropped.
+pub fn Edit.insert(mut e: Edit, text: str, typed: bool) -> Edited {
+    let clean = ""
+    for c in text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").chars() {
+        if c == '\n' || (c >= 32 && (c < 127 || c >= 160)) { clean.push_char(c) }
+    }
+    let (lo, hi) = (e.start(), e.end())
+    e.splice(lo, hi, clean, typed)
+}
+
+/// Takes out what is selected, after a cut.
+pub fn Edit.cut(mut e: Edit) -> Edited {
+    let (lo, hi) = (e.start(), e.end())
+    e.splice(lo, hi, "", false)
+}
+
+priv fn Edit.travel(mut e: Edit, back: bool) -> Edited {
+    if (if back { e.undo.is_empty() } else { e.redo.is_empty() }) { return .Moved }
+    let none = Past { text: "", anchor: 0, caret: 0 }
+    let past = if back { e.undo.pop() ?? move none } else { e.redo.pop() ?? move none }
+    let now = Past { text: e.text.clone(), anchor: e.anchor, caret: e.caret }
+    if back { e.redo.push(move now) } else { e.undo.push(move now) }
+    e.anchor = past.anchor
+    e.caret = past.caret
+    e.text = past.text.clone()
+    e.typing = false
+    e.composing = ""
+    .Changed
+}
+
+/// The line that holds byte `at` of the shown text. A soft break belongs to the line after it.
+pub fn Edit.line_of(e: Edit, at: u64) -> u64 {
+    for i in 0..e.lines.len() {
+        let l = e.lines[i]
+        if at < l.hi || (at == l.hi && (l.hard || i + 1 == e.lines.len())) { return i }
+    }
+    e.lines.len() - 1
+}
+
+/// Where a step of `unit` from the caret lands.
+priv fn Edit.reach(e: Edit, unit: ui.CaretUnit, right: bool) -> u64 {
+    match unit {
+        .Line => {
+            let l = e.lines[e.line_of(e.caret)]
+            if !right { l.lo } else if l.hard { l.hi } else { ui.edit_step(std.bytes.of_str(e.text), 0, e.text.len(), l.hi, false, .Grapheme) }
+        }
+        _ => ui.edit_step(std.bytes.of_str(e.text), 0, e.text.len(), e.caret, right, unit)
+    }
+}
+
+priv fn Edit.go(mut e: Edit, to: u64, extend: bool) -> Edited {
+    let anchor = if extend { e.anchor } else { to }
+    e.select(anchor, to)
+    e.column = .None
+    .Moved
+}
+
+/// Up or down one line, which past the first or last line goes to the end of the text.
+priv fn Edit.climb(mut e: Edit, up: bool, extend: bool, ruler: Ruler) -> Edited needs { ui.WindowHost } {
+    let at = e.line_of(e.caret)
+    let column = e.column ?? ruler.across(e.text, e.lines[at].lo, e.caret)
+    let to = if up && at == 0 { 0 } else if !up && at + 1 >= e.lines.len() { e.text.len() } else {
+        nearest(e.text, e.lines[if up { at - 1 } else { at + 1 }], column, ruler)
+    }
+    let _ = e.go(to, extend)
+    e.column = .Some(column)
+    .Moved
+}
+
+/// The byte of `line` whose left edge is nearest `x`.
+priv fn nearest(text: str, line: EditLine, x: f32, ruler: Ruler) -> u64 needs { ui.WindowHost } {
+    let at = line.lo
+    let left = 0.0f32
+    while at < line.hi {
+        let next = text.next_grapheme(at)
+        let right = ruler.across(text, line.lo, next)
+        if x < (left + right) / 2.0 { return at }
+        // The end of a soft line is the start of the next one, so its last place is before it.
+        if next >= line.hi && !line.hard { return at }
+        at = next
+        left = right
+    }
+    at
+}
+
+/// The byte at a point of the field, `y` counted from its top edge.
+pub fn Edit.at_point(e: Edit, x: f32, y: f32, row: f32, ruler: Ruler) -> u64 needs { ui.WindowHost } {
+    let down = if y <= 0.0 { 0 } else { (y / row).to_u64() }
+    let line = std.num.min(e.top + down, e.lines.len() - 1)
+    nearest(e.text, e.lines[line], x, ruler)
+}
+
+/// A press places the caret, a double press takes the word and a triple press its line.
+pub fn Edit.press(mut e: Edit, at: u64, clicks: u32, extend: bool) {
+    if clicks == 2 {
+        let (lo, hi) = ui.edit_run(std.bytes.of_str(e.text), 0, e.text.len(), at)
+        e.select(lo, hi)
+    } else if clicks > 2 {
+        let l = e.lines[e.line_of(at)]
+        e.select(l.lo, l.hi)
+    } else { let _ = e.go(at, extend) }
+}
+
+pub fn Edit.key(mut e: Edit, key: ui.KeyIn, mods: ui.Mods, ruler: Ruler) -> Edited needs { ui.WindowHost } {
+    let plain = !(mods.cmd || mods.opt || mods.ctrl)
+    if key == .Up || key == .Down {
+        if plain { return e.climb(key == .Up, mods.shift, ruler) }
+        if mods.cmd && !(mods.opt || mods.ctrl) {
+            let to = if key == .Up { 0 } else { e.text.len() }
+            return e.go(to, mods.shift)
+        }
+        return .Ignored
+    }
+    if key == .Space && plain { return e.insert(" ", true) }
+    if key == .Enter && mods.shift && !(mods.cmd || mods.opt || mods.ctrl) { return e.insert("\n", false) }
+    match ui.edit_key_on(key, mods, true) {
+        .Pass => .Ignored
+        .Copy => if e.anchor == e.caret { .Ignored } else { .Copy }
+        .Cut => if e.anchor == e.caret { .Ignored } else { .Cut }
+        .Paste => .Paste
+        .Undo => e.travel(true)
+        .Redo => e.travel(false)
+        .SelectAll => { e.select_all(); .Moved }
+        .Move { unit, right, extend } => {
+            // Without Shift, an arrow first lets a selection go.
+            let to = if !extend && e.anchor != e.caret && unit == .Grapheme { if right { e.end() } else { e.start() } } else { e.reach(unit, right) }
+            e.go(to, extend)
+        }
+        .Delete { unit, right } => {
+            let to = if e.anchor != e.caret { e.anchor } else { e.reach(unit, right) }
+            let (lo, hi) = (std.num.min(to, e.caret), std.num.max(to, e.caret))
+            e.splice(lo, hi, "", false)
+        }
+    }
+}
+
+/// Breaks the shown text into lines of at most `width` points and finds the caret in them.
+pub fn Edit.lay_out(mut e: Edit, width: f32, wrap: bool, ruler: Ruler) needs { ui.WindowHost } {
+    let text = e.shown()
+    e.lines = if wrap { wrap_lines(text, width, ruler) } else { [EditLine { lo: 0, hi: text.len(), hard: true }] }
+    let composed = !e.composing.is_empty()
+    let caret = if composed { e.start() + e.composing.len() } else { e.caret }
+    e.caret_line = e.line_of(caret)
+    e.caret_x = ruler.across(text, e.lines[e.caret_line].lo, caret)
+    e.marks.clear()
+    if !composed && e.anchor != e.caret {
+        for i in 0..e.lines.len() {
+            let l = e.lines[i]
+            let lo = std.num.max(l.lo, e.start())
+            let hi = std.num.min(l.hi, e.end())
+            if lo > hi || (lo == hi && !(l.hard && e.end() > l.hi && e.start() <= l.hi)) { continue }
+            let left = ruler.across(text, l.lo, lo)
+            // A selected line break shows as a sliver.
+            let past = if l.hard && e.end() > l.hi { 5.0f32 } else { 0.0f32 }
+            e.marks.push(EditMark { line: i, left, right: ruler.across(text, l.lo, hi) + past })
+        }
+    }
+    let last = if e.lines.len() > EDIT_ROWS { e.lines.len() - EDIT_ROWS } else { 0 }
+    if e.caret_line < e.top { e.top = e.caret_line }
+    if e.caret_line >= e.top + EDIT_ROWS { e.top = e.caret_line + 1 - EDIT_ROWS }
+    e.top = std.num.min(e.top, last)
+}
+
+/// Greedy wrapping. Lines break after spaces, and inside a word only when it is wider than a line.
+pub fn wrap_lines(text: str, width: f32, ruler: Ruler) -> Vec<EditLine> needs { ui.WindowHost } {
+    let out: Vec<EditLine> = []
+    let lo = 0u64
+    loop {
+        let stop = line_end(text, lo)
+        let start = lo
+        let used = 0.0f32
+        let at = lo
+        while at < stop {
+            let word = at
+            while word < stop && text.byte(word) != ' ' { word += 1 }
+            let end = word
+            while end < stop && text.byte(end) == ' ' { end += 1 }
+            let wide = ruler.across(text, at, word)
+            if used + wide > width && at > start {
+                out.push(EditLine { lo: start, hi: at, hard: false })
+                start = at
+                used = 0.0
+            }
+            if wide > width {
+                // A word wider than the field breaks wherever it has to.
+                let from = at
+                while from < word {
+                    let next = text.next_grapheme(from)
+                    if from > start && ruler.across(text, start, next) > width {
+                        out.push(EditLine { lo: start, hi: from, hard: false })
+                        start = from
+                    }
+                    from = next
+                }
+                used = ruler.across(text, start, end)
+            } else { used += ruler.across(text, at, end) }
+            at = end
+        }
+        out.push(EditLine { lo: start, hi: stop, hard: true })
+        if stop >= text.len() { break }
+        lo = stop + 1
+    }
+    out
+}
+
+priv fn line_end(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) != '\n' { at += 1 }
+    at
+}

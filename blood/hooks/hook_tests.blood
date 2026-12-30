@@ -1,0 +1,62 @@
+namespace sigil.hooks
+
+priv const FULL: str = r#"
+title: Stand up
+enabled: false
+trigger:
+  schedule: { weekdays: [mon, friday], at: "08:30" }
+missed: { catch_up_within: 2h 30m }
+steps:
+  - run_agent: { agent: claude, prompt: standup.md, cwd: work, timeout: 90s }
+  - save_note: { path: "standup/{{date}}.md", kind: scrap, template: "{{agent.reply}}" }
+  - notify: { title: Done, link: "sigil://x" }
+"#
+
+test "a hook file reads whole, and what it leaves out has a default" {
+    let h = Hook.parse("standup", FULL)?
+    assert !h.enabled && h.plan() == Option.Some(Schedule { days: 17, at: 30_600 }) && h.missed == (Missed.Within { span: read_span("150m")? })
+    assert h.agents() == ["claude"] && h.steps.len() == 3
+    assert h.steps[1] == (Action.SaveNote { path: "standup/{{date}}.md", kind: .Scrap, template: "{{agent.reply}}" })
+    let small = Hook.parse("x", "title: X\ntrigger: manual\nsteps:\n  - run_agent: {agent: a, prompt: b/c.md}\n")?
+    assert small.enabled && small.plan().is_none() && small.missed == (Missed.Within { span: read_span("12h")? })
+    assert small.steps == [Action.RunAgent { agent: "a", prompt: "b/c.md", cwd: .None, timeout: read_span("10m")? }]
+}
+
+test "a mistake in a hook file is refused and named" {
+    let cases = [
+        ("title: Stand up\n", "titel: x\n", "unknown field `titel`"), ("title: Stand up\n", "", "missing field `title`")
+        ("08:30", "8:30", "is not a time of day"), ("08:30", "24:00", "is not a time of day"), ("friday", "fri day", "is not a weekday")
+        ("[mon, friday]", "[]", "weekdays is empty"), ("2h 30m", "-1h", "is negative"), ("90s", "90x", "is not a duration")
+        ("prompt: standup.md", "prompt: ../secret", "must be relative"), ("prompt: standup.md", "prompt: /etc/passwd", "must be relative")
+        ("{{date}}.md\"", "{{date}}.txt\"", "does not end in .md"), ("standup/{{date}}", "../{{date}}", "must be relative"), ("standup/{{date}}", ".hid/{{date}}", "hidden")
+        ("agent: claude", "agent: .x", "not a valid agent id"), ("kind: scrap", "kind: novel", "kind \"novel\""), ("- notify:", "- shell:", "unknown step `shell`")
+        ("title: Done", "title: Done, body: x", "unknown field `body`"), ("enabled: false", "enabled: maybe", "enabled is a string")
+    ]
+    for c in cases {
+        assert FULL.contains(c.0)
+        match try Hook.parse("x", FULL.replace(c.0, c.1)) { .Ok(_) => std.test.fail_msg("accepted ${c.1}"), .Err(e) => if !e.why.contains(c.2) { std.test.fail_msg("${c.1}: ${e.why}") } }
+    }
+    let .Err(e) = try Hook.parse("x", "title: X\ntrigger: manual\nsteps: []\n") else { std.test.fail_msg("no steps"); return }
+    assert e.why == "steps is empty, so the hook does nothing"
+}
+
+test "a folder loads by id, and a broken file hides no other" {
+    provide { World } {
+        let p = world()?
+        let good = "title: G\ntrigger: manual\nsteps:\n  - notify: {title: x}\n"
+        for name in ["b.yaml", "a.YAML", "dup.yaml", "dup.YAML", ".hidden.yaml", "read me.txt"] { put("/h/hooks/${name}", good)? }
+        put("/h/hooks/old.yml", good)?
+        put("/h/hooks/bad.yaml", "title: [")?
+        put("/h/hooks/has space.yaml", good)?
+        put("/h/hooks/big.yaml", "#".repeat(MAX_BYTES + 1))?
+        sigil.make_dir("/h/hooks/folder.yaml")?
+        let all = Hooks.load(p.hooks())
+        assert [h.id.clone() for h in all.hooks] == ["a", "b", "dup"] && all.paths[2] == "/h/hooks/dup.yaml"
+        assert [sigil.leaf(e.path) for e in all.errors] == ["bad.yaml", "big.yaml", "dup.YAML", "folder.yaml", "has space.yaml", "old.yml"]
+        assert all.errors[2].duplicate && all.errors[5].why.contains("rename it to old.yaml") && all.errors[1].why.contains("larger than")
+        // The loser of a duplicate is no error of the hook itself.
+        assert all.error_for("dup").is_none() && all.error_for("bad").is_some()
+        assert hook_file(p.hooks(), "a")? == "/h/hooks/a.YAML" && hook_file(p.hooks(), "new")? == "/h/hooks/new.yaml"
+        assert Hooks.load("/none") == Hooks {}
+    }
+}

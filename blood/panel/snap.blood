@@ -1,0 +1,111 @@
+/// One offscreen picture of the panel, for design checks. It reads the notes and changes nothing.
+namespace sigil
+
+/// Draws `p` offscreen at 2x, `ms` after it was summoned, and saves the picture. No hotkey, no disk.
+pub fn snap(path: str, mut p: Panel, ms: u64) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(1)
+    let turns = 0u64
+    let ok = false
+    while turns < 12 && r.next(mut p,
+        { p, mut sh => sh.window_with(.Capture, "Sigil", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.Size { w: WIDTH, h: p.height() } }, motion: .Instant }) },
+        { _w, p, mut v => draw(p, mut v) },
+        { mut _p, move _msg, mut _cmds => })
+    {
+        if turns == 0 {
+            let _ = r.with_window(.Capture, { mut w => let _ = load_fonts(mut w) })
+            p.ruler.host = r.window_handle(.Capture)
+            p.prompt = .Some(0)
+            p.now = 1
+            p.opening.open(1, false)
+            p.unfold_at = .Some(1)
+            p.opening.tick(1)
+        }
+        p.now = 1 + ms * 1_000_000
+        p.opening.tick(p.now)
+        if p.opening.going == .Rest { p.fold = Slide.at_rest(1.0); p.settle(); p.tall = Slide.at_rest(p.tall.to) }
+        if turns < 10 {
+            let .Some(ix) = r.find_slot(.Capture) else { return false }
+            let .Some(slot) = r.take_slot(ix) else { return false }
+            if slot.session.scene.rect_of(field_id()) is .Some(b) { p.field_w = b.w }
+            if slot.session.scene.rect_of(body_id()) is .Some(b) { p.rows = Slide.at_rest(b.h + TABS_ROW + FOOT_ROW) }
+            r.restore_slot(ix, move slot)
+        }
+        r.invalidate(.Capture)
+        r.wake_now()
+        turns += 1
+        if turns == 11 { let _ = r.with_window(.Capture, { mut w => ok = w.screenshot(path) }) }
+    }
+    ok
+}
+
+/// Whether a job only reads, so a snapshot may run it.
+priv fn only_reads(j: Job) -> bool {
+    match j {
+        .ReadNote { .. } | .ReadDay { .. } | .Find { .. } | .ReadThoughts | .ReadOriginals { .. } | .CheckConfig { .. } | .ReadTracking | .ReadAgents { .. } | .ReadHooks | .ReadSessions => true
+        _ => false
+    }
+}
+
+/// Runs what the panel asked for, here and now, until it asks for nothing more.
+priv fn settle_jobs(at: Place, mut found: NotesFound, mut p: Panel) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
+    while !p.out.is_empty() {
+        let todo = std.mem.take(mut p.out)
+        for d in move todo {
+            if move d is .Work { job } { if only_reads(job) { p.step(.Did { done: provide { sigil.acp.Caller.Alone } { run_job(at, mut found, move job) } }) } }
+        }
+    }
+}
+
+/// `down`, `cmd+r` or `shift+tab`, as a key press.
+priv fn read_press(text: str) -> Option<Press> {
+    let mods = ui.Mods {}
+    let parts = text.split("+")
+    let name = parts[parts.len() - 1].clone()
+    for i in 0..parts.len() - 1 { match parts[i] { "cmd" => mods.cmd = true, "shift" => mods.shift = true, "opt" => mods.opt = true, "ctrl" => mods.ctrl = true, _ => return .None } }
+    let key: ui.KeyIn = match name {
+        "up" => .Up, "down" => .Down, "left" => .Left, "right" => .Right, "enter" => .Enter, "esc" => .Escape, "tab" => .Tab, "space" => .Space, "backspace" => .Backspace
+        _ => { let only: Option<ui.KeyIn> = .None; for c in name.chars() { if name.len() == 1 { only = .Some(.Char { ch: c }) } }; only ?? return .None }
+    }
+    .Some(Press { key, mods })
+}
+
+/// `--snap OUT.png`, then what to do first: `side=summary`, `key=cmd+2`, `text=words` or `ms=300` into
+/// the opening.
+pub fn snap_command(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
+    if args.is_empty() { std.sys.Stdio.eprintln("sigil panel: --snap needs a file name"); return 2 }
+    let ms = 10_000u64
+    let made: Result<bool, Trouble> = try {
+        let paths = Paths.resolve()?
+        let at = here(paths)
+        let found = NotesFound {}
+        let p = Panel.new(.None)?
+        p.config.now = Config.load(paths.config())?
+        p.config.started = p.config.now.clone()
+        p.reduced = true
+        p.now = std.sys.Clock.now()
+        if try { sigil.summary.cached(paths, std.sys.Clock.wall(), [])? } is .Ok(ran) { p.brief.today.show(ran.published) }
+        p.step(.Summon)
+        settle_jobs(at, mut found, mut p)
+        for i in 1..args.len() {
+            let a = args[i].clone()
+            let cut = a.split_once("=") catch { std.NotFound { .. } => { std.sys.Stdio.eprintln("sigil panel: \"${a}\" is not name=value"); return 2 } }
+            match cut.before {
+                "side" => p.step(.Turn { side: if cut.after == "summary" { .Summary } else { .List } })
+                "text" => p.step(.Text { text: cut.after.clone() })
+                "ms" => ms = cut.after.parse_u64() ?? ms
+                "key" => if read_press(cut.after) is .Some(k) { p.step(.Key { press: k }) } else { std.sys.Stdio.eprintln("sigil panel: no key \"${cut.after}\""); return 2 }
+                _ => { std.sys.Stdio.eprintln("sigil panel: \"${a}\" is not side=, key=, text= or ms="); return 2 }
+            }
+            settle_jobs(at, mut found, mut p)
+        }
+        p.reduced = false
+        snap(args[0], mut p, ms)
+    }
+    match made {
+        .Ok(true) => 0
+        .Ok(false) => { std.sys.Stdio.eprintln("sigil panel: could not draw ${args[0]}"); 1 }
+        .Err(e) => { std.sys.Stdio.eprintln("sigil panel: ${e}"); 1 }
+    }
+}

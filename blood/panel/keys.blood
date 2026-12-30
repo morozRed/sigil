@@ -1,0 +1,133 @@
+/// Which part of the panel a key belongs to. What none of them takes goes to the field's editor.
+namespace sigil
+
+pub fn is_char(k: Press, c: u32) -> bool { k.key is .Char { ch } && ch == c }
+
+/// Tab, or Command with a tab's digit or a comma: the tab it goes to.
+priv fn Panel.tab_for(p: Panel, k: Press) -> Option<Tab> {
+    if k.key == .Tab && !(k.mods.cmd || k.mods.opt || k.mods.ctrl) {
+        let n = TABS.len()
+        return .Some(TABS[(p.tab.digit() - 1 + (if k.mods.shift { n - 1 } else { 1 })) % n])
+    }
+    if k.mods != (ui.Mods { cmd: true }) { return .None }
+    if is_char(k, ',') { return .Some(.Settings) }
+    for t in TABS { if is_char(k, '0' + t.digit().to_u32()) { return .Some(t) } }
+    .None
+}
+
+pub fn Panel.shortcut(mut p: Panel, k: Press) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let bare = k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    if k.key == .Escape { p.escape(); return true }
+    if p.history_key(k) { return true }
+    if cmd && is_char(k, 'z') && p.untrash() { return true }
+    if p.mode == .Searching { if p.searching_key(k) { return true } }
+    else if cmd && is_char(k, 'f') && !(p.mode is .Editing { .. } || p.mode is .Recording { .. } || p.mode is .Confirming { .. }) { p.start_search(); return true }
+    if cmd && is_char(k, 'c') && p.copy_picked() { return true }
+    match p.mode.clone() {
+        .Capture => if p.settings_key(k) || p.hooks_key(k) { return true }
+        .Recording { setting } => { p.record_key(k, setting); return true }
+        .Choosing { setting } => if p.choosing_key(k, setting) { return true }
+        // Any other key withdraws the confirmation and does its usual job.
+        .HookConfirm { .. } => if bare && (k.key == .Space || k.key == .Enter) { p.confirm_hook(); return true } else { p.leave() }
+        _ => {}
+    }
+    let to = p.tab_for(k)
+    if (to.is_some() || (cmd && is_char(k, 'e'))) && p.holds() { return true }
+    if to is .Some(t) { p.show_tab(t); return true }
+    if p.mode == .Capture && p.list_key(k) { return true }
+    if k.key == .Enter && bare { p.enter(); return true }
+    false
+}
+
+/// Goes to a tab. An open edit is left, and the picks of the tab before are dropped.
+pub fn Panel.show_tab(mut p: Panel, t: Tab) {
+    let changed = p.tab != t
+    p.leave()
+    p.held_since = .None
+    p.tab = t
+    if !changed { return }
+    p.history = .None
+    p.drop_picks()
+    match t {
+        .Settings => p.open_settings()
+        .Hooks => p.work(.ReadHooks)
+        .Agents => p.agents.due = .Some(p.now)
+        .Notes => { p.read_notes(); p.ask_brief() }
+    }
+}
+
+pub fn Panel.drop_picks(mut p: Panel) {
+    p.notes.picked = .None
+    p.agents.picked = .None
+    p.hook.picked = .None
+    p.hook.open = .None
+    p.brief.picked = .None
+    p.brief.open = .None
+    p.brief.parked = false
+}
+
+/// The keys of the list or Summary that shows. Up, Down and Enter are its own only while nothing is
+/// typed, and Command-Backspace stays the editor's while something is.
+priv fn Panel.list_key(mut p: Panel, k: Press) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let empty = p.edit.blank()
+    let bare = empty && k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    let shifted = k.mods == ui.Mods { cmd: true, shift: true }
+    let notes = p.tab == .Notes
+    let list = p.side_shown() == .List
+    if notes && !list && p.brief_key(k) { return true }
+    if notes && is_char(k, 'r') && (cmd || shifted) { p.refresh_brief(if shifted { .Rebuild } else { .Advance }); return true }
+    if bare && list && (k.key == .Up || k.key == .Down) {
+        let back = k.key == .Up
+        if notes { if p.notes.list.rows.is_empty() { return false }; p.pick_note(back); return true }
+        return p.tab == .Agents && p.pick_session(back)
+    }
+    if bare && list && notes && (k.key == .Left || k.key == .Right) { p.step_day(k.key == .Left); return true }
+    if bare && list && k.key == .Enter {
+        if p.picked_note() is .Some(r) { p.edit_note(r.path); return true }
+        if p.tab == .Agents && p.picked_session().is_some() { p.open_picked(); return true }
+        return false
+    }
+    if cmd && empty && k.key == .Backspace { if p.picked_note() is .Some(r) { p.work(.TrashNote { path: r.path.clone() }); return true } }
+    if cmd && is_char(k, 'o') {
+        if p.picked_note() is .Some(r) { p.out.push(.Open { path: r.path.clone() }); return true }
+        if p.tab == .Agents && list && p.picked_session().is_some() { p.open_picked(); return true }
+    }
+    if shifted && (is_char(k, 'o') || is_char(k, 'O')) { if p.picked_note() is .Some(r) { if first_url(r.text) is .Some(u) { p.out.push(.OpenUrl { url: u.clone() }); return true } } }
+    // The Hooks list has a Command-E of its own, which opens the hook's file.
+    if cmd && is_char(k, 'e') && !(p.tab == .Hooks && list) {
+        let path = if p.picked_note() is .Some(r) { Option.Some(r.path.clone()) } else if p.last_saved.is_some() { p.last_saved.clone() } else { p.notes.list.newest.clone() }
+        if path is .Some(q) { p.edit_note(q) }
+        return true
+    }
+    false
+}
+
+pub fn Panel.edit_note(mut p: Panel, path: str) { p.work(.ReadNote { path: path.clone() }) }
+
+/// What is picked, with nothing typed and nothing selected, as text another app can use.
+priv fn Panel.copy_picked(mut p: Panel) -> bool {
+    if !p.active().text.is_empty() || !(p.mode == .Capture || p.mode == .Searching) { return false }
+    let words: Option<str> = if p.picked_note() is .Some(r) { Option.Some("${r.text}\n\n(sigil note: ${r.path})") } else if p.mode == .Capture { p.brief_copy() } else { .None }
+    if words is .Some(t) { p.out.push(.Copy { text: t.clone() }); p.say("Copied"); return true }
+    false
+}
+
+priv fn Panel.searching_key(mut p: Panel, k: Press) -> bool {
+    let bare = k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    let shifted = k.mods == ui.Mods { cmd: true, shift: true }
+    let settled = p.search.loaded && p.search.asked == p.search.answered
+    if bare && (k.key == .Up || k.key == .Down) { p.pick_note(k.key == .Up); return true }
+    if (bare && k.key == .Enter) || (cmd && is_char(k, 'e')) {
+        // Never a row the typed words may be about to replace.
+        if settled { if p.picked_note() is .Some(r) { p.edit_note(r.path) } else if !p.search.rows.is_empty() { p.edit_note(p.search.rows[0].path) } }
+        return true
+    }
+    if cmd && is_char(k, 'o') { if p.picked_note() is .Some(r) { p.out.push(.Open { path: r.path.clone() }) }; return true }
+    if shifted && (is_char(k, 'o') || is_char(k, 'O')) { if p.picked_note() is .Some(r) { if first_url(r.text) is .Some(u) { p.out.push(.OpenUrl { url: u.clone() }) } }; return true }
+    if k.key == .Backspace && settled && (shifted || (cmd && p.value.text.is_empty())) { if p.picked_note() is .Some(r) { p.work(.TrashNote { path: r.path.clone() }); return true } }
+    if cmd && is_char(k, 'f') { p.value.select_all(); return true }
+    false
+}

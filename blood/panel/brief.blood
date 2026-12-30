@@ -1,0 +1,335 @@
+/// The Notes tab's Summary: first the reading list made from the notes, and behind it the projects
+/// as the summary agent wrote them.
+namespace sigil
+
+pub struct Brief {
+    pub today: sigil.summary.Today = sigil.summary.Today.new()
+    /// What `today` published last.
+    pub shown: Option<sigil.summary.Published> = .None
+    /// When each thread's newest capture was made, such as `14:05`.
+    pub times: Map<sigil.summary.ThreadId, str> = Map.new<sigil.summary.ThreadId, str>()
+    pub list: Vec<Thought> = []
+    /// The projects show although there is a reading list.
+    pub projects: bool = false
+    pub picked: Option<sigil.summary.SummaryPick> = .None
+    /// The one stream whose threads show.
+    pub open: Option<sigil.summary.StreamId> = .None
+    pub parked: bool = false
+    /// Notes the Summary has not read yet.
+    pub newer: u64 = 0
+    /// When the changed notes are read.
+    pub due: Option<u64> = .None
+    /// The panel was summoned, and the Summary is asked once the sessions are in.
+    pub summoned: bool = false
+}
+
+/// What a click in the Summary or a history asks for.
+pub enum ReadDo {
+    Pick { pick: sigil.summary.SummaryPick }
+    Edit { note: sigil.summary.NoteRef }
+    Notes { note: sigil.summary.NoteRef }
+    Close { id: sigil.summary.ThreadId, kind: sigil.summary.CloseKind }
+    Parked
+    Projects { on: bool }
+    History { id: NoteId, thread: Option<sigil.summary.ThreadId> }
+    Told { id: NoteId }
+    Back
+    Follow { id: NoteId }
+    Cut
+    Activity
+    Recover
+    Context
+}
+
+/// The Summary reads this long after the last changed note, so a burst of lines is one run.
+pub const SETTLED_NS: u64 = 20_000_000_000
+
+pub fn Panel.has_projects(p: Panel) -> bool { p.brief.today.ready() || p.brief.today.failed() }
+pub fn Panel.reading_now(p: Panel) -> bool { !p.brief.list.is_empty() && !p.brief.projects }
+pub fn Panel.summary_on(p: Panel) -> bool { p.config.now.summary.agent.is_some() }
+
+/// Each agent waiting on the user, as the Summary names it.
+pub fn Panel.waiting_agents(p: Panel) -> Vec<str> { [s.who.clone() for s in p.agents.rows if s.stage == .Waiting] }
+
+/// Asks the Summary to catch up, where it shows.
+pub fn Panel.ask_brief(mut p: Panel) {
+    if p.summary_on() && p.tab == .Notes && p.side != Option.Some(Side.List) { p.out.push(.Summary { how: .Throttled }) }
+}
+
+pub fn Panel.refresh_brief(mut p: Panel, how: sigil.summary.Refresh) { if p.summary_on() { p.out.push(.Summary { how }) } }
+
+/// The notes or the Summary changed: what stands on them is worked out again.
+pub fn Panel.think_again(mut p: Panel) needs { std.sys.Clock } {
+    p.brief.shown = p.brief.today.published()
+    p.brief.list = p.reading_list(std.sys.Clock.wall())
+    if !p.has_projects() || p.brief.list.is_empty() { p.brief.projects = false }
+    let times = Map.new<sigil.summary.ThreadId, str>()
+    let newer = 0u64
+    if p.brief.shown is .Some(s) {
+        for rows in [s.brief.streams.clone(), s.brief.parked.clone()] { for r in rows { for t in r.threads {
+            if t.latest is .Some(n) { let _ = times.put(t.id, std.time.format_civil(std.time.at_offset(n.at, std.sys.Clock.zone_offset(n.at) ?? 0), "%H:%M")) }
+        } } }
+        for c in p.thoughts.notes { if c.id is .Some(id) { if s.pending(.Id { id: id.clone() }, c.stamp) { newer += 1 } } }
+    }
+    p.brief.times = move times
+    p.brief.newer = newer
+    p.tell()
+}
+
+/// Every row that can be picked, in the order it shows.
+priv fn Panel.brief_items(p: Panel) -> Vec<sigil.summary.SummaryPick> {
+    if p.reading_now() {
+        let out: Vec<sigil.summary.SummaryPick> = [.Thought { id: t.id.clone() } for t in p.brief.list]
+        if p.has_projects() { out.push(.Projects) }
+        return out
+    }
+    match p.brief.shown { .Some(s) => s.brief.pickable(p.brief.open, p.brief.parked), .None => [] }
+}
+
+/// What is picked, while it still shows.
+pub fn Panel.picked_item(p: Panel) -> Option<sigil.summary.SummaryPick> {
+    let .Some(pick) = p.brief.picked else { return .None }
+    if p.brief_items().contains(pick) { .Some(pick.clone()) } else { .None }
+}
+
+pub fn Panel.picked_thread(p: Panel) -> Option<sigil.summary.ThreadRow> {
+    let .Some(.Thread { id }) = p.picked_item() else { return .None }
+    if p.brief.shown is .Some(s) { s.brief.thread(id) } else { .None }
+}
+
+pub fn pick_key(pick: sigil.summary.SummaryPick) -> str {
+    match pick { .Thought { id } => "thought-${id.text}", .Projects => "projects", .Stream { id } => "stream-${id.n}", .Thread { id } => "thread-${id.n}" }
+}
+
+/// The note behind what is picked.
+pub fn Panel.brief_note(p: Panel) -> Option<NoteId> {
+    if p.tab != .Notes || p.side_shown() != .Summary { return .None }
+    match p.picked_item() {
+        .Some(.Thought { id }) => .Some(id.clone())
+        .Some(.Thread { id }) => {
+            let last: Option<NoteId> = .None
+            if p.brief.shown is .Some(s) { if s.sources.lookup(id) is .Some(src) { for n in src.notes { if p.thoughts.at.contains(n) { last = .Some(n.clone()) } } } }
+            last
+        }
+        _ => .None
+    }
+}
+
+/// Brings what is picked in the list or the Summary into view.
+pub fn Panel.reveal_pick(mut p: Panel) {
+    if p.tab != .Notes { return }
+    if p.side_shown() == .Summary { if p.picked_item() is .Some(i) { p.out.push(.Reveal { row: pick_key(i) }) }; return }
+    for i in 0..p.notes.list.rows.len() { if p.notes.picked == Option.Some(p.notes.list.rows[i].path.clone()) { p.out.push(.Reveal { row: "row-${i}" }) } }
+}
+
+priv fn Panel.pick_brief(mut p: Panel, back: bool) -> bool {
+    let items = p.brief_items()
+    if items.is_empty() { return false }
+    let at: Option<u64> = .None
+    if p.brief.picked is .Some(was) { for i in 0..items.len() { if items[i] == was { at = .Some(i) } } }
+    let to = items[step_row(at, items.len(), back)].clone()
+    p.brief.picked = .Some(to.clone())
+    p.out.push(.Reveal { row: pick_key(to) })
+    true
+}
+
+/// The file of a cited note, from what the index knows.
+priv fn Panel.path_of(p: Panel, n: sigil.summary.NoteRef) -> Option<str> {
+    match n.key {
+        .Id { id } => if p.thoughts.get(id) is .Some(c) { .Some(c.path.clone()) } else { .None }
+        .Path { path } => { for c in p.thoughts.notes { if c.path.ends_with("/${path}") { return .Some(c.path.clone()) } }; .None }
+    }
+}
+
+priv fn Panel.edit_cited(mut p: Panel, n: sigil.summary.NoteRef) { if !p.holds() { if p.path_of(n) is .Some(path) { p.edit_note(path) } } }
+
+/// Shows the day of a cited note in the list, with the note picked.
+priv fn Panel.show_cited(mut p: Panel, n: sigil.summary.NoteRef) needs { std.sys.Clock } {
+    if p.holds() { return }
+    let .Some(path) = p.path_of(n) else { return }
+    p.side = .Some(.List)
+    p.notes.list.day = .Some(sigil.index.local_day(n.at))
+    p.notes.steps = 0
+    p.notes.picked = .Some(path)
+    p.notes.jumped = true
+    p.read_notes()
+}
+
+/// Closes a thread by a note that says so, so the notes stay the source of truth. It shows at once.
+pub fn Panel.close_thread(mut p: Panel, id: sigil.summary.ThreadId, kind: sigil.summary.CloseKind) needs { std.sys.Clock, std.sys.Random } {
+    if p.holds() || p.brief.today.close_kind(id).is_some() { return }
+    let .Some(s) = p.brief.shown else { return }
+    let .Some(row) = s.brief.thread(id) else { return }
+    let last: Option<NoteId> = .None
+    if s.sources.lookup(id) is .Some(src) { if !src.notes.is_empty() { last = .Some(src.notes[src.notes.len() - 1].clone()) } }
+    let d = Draft { text: sigil.summary.close_note(kind, row.title), continues: last, ..p.fresh() }
+    p.work(.Commit { draft: move d })
+    p.brief.today.close_as(id, kind, std.sys.Clock.wall())
+}
+
+priv fn Panel.enter_brief(mut p: Panel) -> bool needs { std.sys.Clock } {
+    match p.picked_item() {
+        .Some(.Thought { id }) => p.open_history(id)
+        .Some(.Projects) => p.show_projects(true)
+        .Some(.Stream { id }) => p.press_stream(id)
+        .Some(.Thread { .. }) => if p.picked_thread() is .Some(t) && t.latest is .Some(n) { p.edit_cited(n) } else { return false }
+        .None => return false
+    }
+    true
+}
+
+pub fn Panel.show_projects(mut p: Panel, on: bool) {
+    if p.holds() { return }
+    p.brief.projects = on && p.has_projects()
+    p.brief.picked = .None
+}
+
+priv fn Panel.press_stream(mut p: Panel, id: sigil.summary.StreamId) {
+    p.brief.picked = .Some(.Stream { id })
+    p.brief.open = if p.brief.open == Option.Some(id) { .None } else { .Some(id) }
+    p.out.push(.Reveal { row: "stream-${id.n}" })
+}
+
+/// The Summary's own keys. The field keeps every key while something is typed.
+pub fn Panel.brief_key(mut p: Panel, k: Press) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let empty = p.edit.blank()
+    let bare = empty && k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    if cmd && (is_char(k, 'd') || (k.key == .Backspace && empty)) {
+        let .Some(t) = p.picked_thread() else { return false }
+        p.close_thread(t.id, if k.key == .Backspace { .Dropped } else { .Done })
+        return true
+    }
+    if cmd && is_char(k, 'e') {
+        match p.picked_item() {
+            .Some(.Projects) => return true
+            .Some(.Thought { id }) => { if p.thoughts.get(id) is .Some(c) { p.edit_note(c.path) }; return true }
+            .Some(.Thread { .. }) => if p.picked_thread() is .Some(t) && t.latest is .Some(n) { p.edit_cited(n); return true }
+            _ => {}
+        }
+        return false
+    }
+    if !bare { return false }
+    match k.key {
+        .Down => p.pick_brief(false)
+        .Up => p.pick_brief(true)
+        .Enter => p.enter_brief()
+        .Right => match p.picked_item() {
+            .Some(.Projects) => { p.show_projects(true); true }
+            .Some(.Stream { id }) => { p.brief.open = .Some(id); p.out.push(.Reveal { row: "stream-${id.n}" }); true }
+            _ => false
+        }
+        .Left => p.leave_stream()
+        _ => false
+    }
+}
+
+/// Left closes the open stream, from a thread of it too, and then leaves the projects.
+priv fn Panel.leave_stream(mut p: Panel) -> bool {
+    if p.brief.projects && p.brief.open.is_none() { p.show_projects(false); return true }
+    let .Some(s) = p.brief.shown else { return false }
+    match p.picked_item() {
+        .Some(.Stream { id }) if p.brief.open == Option.Some(id) => { p.brief.open = .None; true }
+        .Some(.Thread { id }) => {
+            let .Some(up) = s.brief.parent_stream(id) else { return false }
+            p.brief.open = .None
+            p.brief.picked = .Some(.Stream { id: up })
+            p.out.push(.Reveal { row: "stream-${up.n}" })
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn Panel.read_do(mut p: Panel, move act: ReadDo) needs { std.sys.Clock, std.sys.Random } {
+    match move act {
+        .Pick { pick } => {
+            if p.holds() { return }
+            match pick {
+                .Projects => p.show_projects(true)
+                .Stream { id } => p.press_stream(id)
+                .Thought { id } => { p.brief.picked = .Some(pick.clone()); p.open_history(id) }
+                .Thread { .. } => { p.brief.picked = .Some(pick.clone()); p.out.push(.Reveal { row: pick_key(pick) }) }
+            }
+        }
+        .Edit { note } => p.edit_cited(note)
+        .Notes { note } => p.show_cited(note)
+        .Close { id, kind } => p.close_thread(id, kind)
+        .Parked => if !p.holds() { p.brief.parked = !p.brief.parked }
+        .Projects { on } => p.show_projects(on)
+        .History { id, thread } => p.open_history(id, thread)
+        .Told { id } => p.pick_told(id)
+        .Back => p.close_history()
+        .Follow { id } => p.follow(id)
+        .Cut => p.cut_or_tie()
+        .Activity => if p.history is .Some(h) { p.history = .Some(History { sessions_open: !h.sessions_open, ..h.clone() }) }
+        .Recover => p.recover_follow_up()
+        .Context => if !p.holds() { p.out.push(.OpenContext) }
+    }
+}
+
+/// What Command-C takes from the Summary, with the stream a thread belongs to.
+pub fn Panel.brief_copy(p: Panel) -> Option<str> {
+    if p.tab != .Notes || p.side_shown() != .Summary { return .None }
+    match p.picked_item() {
+        .Some(.Thought { id }) => if p.thoughts.get(id) is .Some(c) { .Some(c.title.clone()) } else { .None }
+        .Some(.Thread { id }) => {
+            let .Some(t) = p.picked_thread() else { return .None }
+            let words = t.title.clone()
+            if !t.detail.is_empty() { words.push("\n${t.detail}") }
+            if p.brief.shown is .Some(s) { for r in s.brief.streams { if r.threads.any({ x => x.id == id }) { words.push("\n(stream: ${r.name})") } } }
+            .Some(words)
+        }
+        .Some(.Stream { id }) => {
+            let .Some(s) = p.brief.shown else { return .None }
+            let .Some(r) = s.brief.streams.find({ x => x.stream == Option.Some(id) }) else { return .None }
+            let words = r.name.clone()
+            for t in r.threads { words.push("\n- ${t.title}") }
+            .Some(words)
+        }
+        _ => .None
+    }
+}
+
+/// Notes behind a thread whose title has every typed word. The words may be in none of its notes.
+pub fn Panel.also_named(p: Panel, words: str) -> Vec<(NoteId, str)> {
+    let out: Vec<(NoteId, str)> = []
+    let terms = [w.clone() for w in words.lower().split(" ") if !w.is_empty()]
+    if terms.is_empty() { return out }
+    let .Some(s) = p.brief.shown else { return out }
+    for src in s.sources.values() {
+        let title = src.title.lower()
+        if terms.any({ w => !title.contains(w) }) { continue }
+        for n in src.notes { if p.thoughts.get(n) is .Some(c) { if !out.any({ x => x.0 == n }) { out.push((n.clone(), c.path.clone())) } } }
+    }
+    out
+}
+
+/// The footer's keys for what is picked. True keeps the hint for the tabs.
+pub fn Panel.brief_foot(p: Panel, mut out: Vec<(str, str, Option<Press>)>) -> bool {
+    let cmd = ui.Mods { cmd: true }
+    match p.picked_item() {
+        .None => true
+        .Some(.Stream { .. }) => { out.push(("↵", "toggle", .Some(Press { key: .Enter }))); true }
+        .Some(.Thread { .. }) => {
+            out.push(("⌘D", "done", .Some(Press { key: .Char { ch: 'd' }, mods: cmd })))
+            out.push(("⌘E", "edit", .Some(Press { key: .Char { ch: 'e' }, mods: cmd })))
+            out.push(("⌘⌫", "drop", .Some(Press { key: .Backspace, mods: cmd })))
+            false
+        }
+        .Some(i) => {
+            out.push(("↵", "open", .Some(Press { key: .Enter })))
+            if i is .Thought { .. } { out.push(("⌘↵", "continue", .Some(Press { key: .Enter, mods: cmd }))) }
+            false
+        }
+    }
+}
+
+/// The stream a note fed, at the right of its row in the list.
+pub fn Panel.stream_of(p: Panel, r: NoteRow) -> str {
+    let .Some(s) = p.brief.shown else { return "" }
+    if r.id is .Some(id) { s.note_streams.lookup(.Id { id: id.clone() }) ?? "" } else { "" }
+}
+
+/// The sessions are in after a summon, so the Summary can name the agents that wait.
+pub fn Panel.sessions_in(mut p: Panel) { if p.brief.summoned && p.shown() { p.brief.summoned = false; p.ask_brief() } }

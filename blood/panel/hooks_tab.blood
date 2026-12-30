@@ -1,0 +1,283 @@
+/// The Hooks tab: every hook with its next run and its last result, and what a key does to one.
+namespace sigil
+
+/// One hook, or a file that did not load, in the words its row draws.
+@derive(Eq)
+pub struct HookLine {
+    pub path: str
+    /// None for a file that did not load, which has nothing to run or edit.
+    pub id: Option<str> = .None
+    /// `08:30`, `manual`, `Off`, or `error` for a file that did not load.
+    pub time: str
+    pub title: str
+    /// When the next run is not today: `tomorrow`, `Monday`.
+    pub day: Option<str> = .None
+    pub result: str
+    pub failed: bool = false
+    pub off: bool = false
+    /// Who would get notes if the hook were turned on.
+    pub agent: Option<str> = .None
+    pub fields: Vec<(sigil.hooks.Field, str)> = []
+}
+
+pub struct HooksTab {
+    pub rows: Vec<HookLine> = []
+    pub loaded: bool = false
+    /// The picked item: a hook's path, that and a field's name, or `new`.
+    pub picked: Option<str> = .None
+    /// The file of the one hook that shows its fields.
+    pub open: Option<str> = .None
+    /// Hooks started here that have not finished, by id.
+    pub running: Vec<str> = []
+    /// A hook just made, which is picked and opened when the list with it lands.
+    pub made: Option<str> = .None
+}
+
+/// A row of the list: a hook, one field of the open hook, or the row that starts a new one.
+@derive(Eq)
+pub struct HookItem { pub id: str, pub at: Option<u64> = .None, pub field: Option<sigil.hooks.Field> = .None }
+
+priv const NEW_HOOK: str = "new"
+
+pub fn HooksTab.items(h: HooksTab) -> Vec<HookItem> {
+    let out: Vec<HookItem> = []
+    if !h.loaded { return out }
+    for i in 0..h.rows.len() {
+        let r = h.rows[i]
+        out.push(HookItem { id: r.path.clone(), at: .Some(i) })
+        if h.open == Option.Some(r.path.clone()) { for f in r.fields { out.push(HookItem { id: "${r.path}·${f.0.name()}", at: .Some(i), field: .Some(f.0) }) } }
+    }
+    out.push(HookItem { id: NEW_HOOK })
+    out
+}
+
+pub fn HooksTab.picked_item(h: HooksTab) -> Option<HookItem> {
+    let .Some(q) = h.picked else { return .None }
+    for i in h.items() { if i.id == q { return .Some(i.clone()) } }
+    .None
+}
+
+pub fn Panel.land_hooks(mut p: Panel, move rows: Vec<HookLine>) {
+    p.hook.rows = move rows
+    p.hook.loaded = true
+    if p.hook.made.clone() is .Some(path) { if p.hook.rows.any({ r => r.path == path }) {
+        p.hook.picked = .Some(path.clone())
+        p.hook.open = .Some(path)
+        p.hook.made = .None
+    } }
+    if p.hook.open is .Some(o) { if !p.hook.rows.any({ r => r.path == o && r.id.is_some() }) { p.hook.open = .None } }
+    if p.tab != .Hooks || p.hook.picked_item().is_some() { return }
+    // A pick whose row is gone moves up to its hook.
+    let first: Option<str> = .Some(p.hook.items()[0].id.clone())
+    if p.hook.picked is .Some(q) { for r in p.hook.rows { if q.starts_with("${r.path}·") { first = .Some(r.path.clone()) } } }
+    p.hook.picked = first
+}
+
+/// Opens the fields of the picked hook, or closes them.
+priv fn Panel.open_hook(mut p: Panel, open: bool) -> bool {
+    let .Some(i) = p.hook.picked_item() else { return false }
+    let .Some(at) = i.at else { return false }
+    let path = p.hook.rows[at].path.clone()
+    if open { if p.hook.rows[at].id.is_some() { p.hook.open = .Some(path) } }
+    else { if p.hook.open.is_some() { p.hook.picked = .Some(path) }; p.hook.open = .None }
+    true
+}
+
+pub fn Panel.hooks_key(mut p: Panel, k: Press) -> bool {
+    if p.tab != .Hooks || !p.edit.blank() || p.side_shown() != .List { return false }
+    let bare = k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    if bare && (k.key == .Up || k.key == .Down) {
+        let items = p.hook.items()
+        if items.is_empty() { return false }
+        let at: Option<u64> = .None
+        if p.hook.picked is .Some(q) { for i in 0..items.len() { if items[i].id == q { at = .Some(i) } } }
+        let next = step_row(at, items.len(), k.key == .Up)
+        p.hook.picked = .Some(items[next].id.clone())
+        p.out.push(.Reveal { row: "hook-${next}" })
+        return true
+    }
+    if bare && k.key == .Right { return p.open_hook(true) }
+    if bare && k.key == .Left { return p.open_hook(false) }
+    let .Some(i) = p.hook.picked_item() else { return false }
+    if bare && k.key == .Enter { p.enter_hook(i); return true }
+    if bare && k.key == .Space {
+        // On another row Space does nothing, so a picked row never puts a stray space in the field.
+        if i.at is .Some(at) { if i.field.is_none() || i.field == Option.Some(sigil.hooks.Field.Enabled) { p.toggle_hook(at) } }
+        return true
+    }
+    if cmd && k.key == (ui.KeyIn.Char { ch: 'r' }) { if i.at is .Some(at) { p.run_hook(at) }; return true }
+    if cmd && k.key == (ui.KeyIn.Char { ch: 'e' }) { if i.at is .Some(at) { p.out.push(.Open { path: p.hook.rows[at].path.clone() }); return true } }
+    false
+}
+
+pub fn Panel.press_hook(mut p: Panel, id: str) {
+    if p.holds() { return }
+    p.leave()
+    p.hook.picked = .Some(id.clone())
+    let .Some(i) = p.hook.picked_item() else { return }
+    if i.at.is_some() && i.field.is_none() { let _ = p.open_hook(p.hook.open != Option.Some(id.clone())); return }
+    p.enter_hook(i)
+}
+
+priv fn Panel.enter_hook(mut p: Panel, i: HookItem) {
+    let .Some(at) = i.at else { p.start_edit(.NewHook, ""); return }
+    let path = p.hook.rows[at].path.clone()
+    let .Some(f) = i.field else { p.out.push(.Open { path }); return }
+    if f == .Enabled { p.toggle_hook(at); return }
+    let seed = ""
+    for one in p.hook.rows[at].fields { if one.0 == f { seed = one.1.clone() } }
+    p.start_edit(.HookField { path, field: f.name(), title: f.title() }, seed)
+}
+
+/// Turning on a hook that asks an agent waits for a second press, because it sends notes.
+priv fn Panel.toggle_hook(mut p: Panel, at: u64) {
+    let r = p.hook.rows[at].clone()
+    if r.id.is_none() { return }
+    if r.off { if r.agent is .Some(a) { p.mode = .HookConfirm { path: r.path.clone(), agent: a.clone() }; return } }
+    p.work(.TurnHook { path: r.path.clone(), on: r.off })
+}
+
+pub fn Panel.confirm_hook(mut p: Panel) {
+    let mode = p.mode.clone()
+    p.leave()
+    if mode is .HookConfirm { path, .. } { p.work(.TurnHook { path: path.clone(), on: true }) }
+}
+
+/// A hook started here is not started again before it ends.
+priv fn Panel.run_hook(mut p: Panel, at: u64) {
+    let r = p.hook.rows[at].clone()
+    let .Some(id) = r.id else { return }
+    if p.hook.running.contains(id) { p.problem = "${r.title} is already running"; return }
+    p.hook.running.push(id.clone())
+    p.say("Running ${r.title}…")
+    p.work(.RunHook { id: id.clone() })
+}
+
+pub fn HooksTab.scheduled(h: HooksTab) -> Vec<HookLine> { [r.clone() for r in h.rows if r.time.contains(":")] }
+
+/// Every hook in one pass: those on by next run, those off, then the files that did not load.
+pub fn read_hooks(p: Paths, now: std.time.Timestamp) -> Vec<HookLine> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let all = sigil.hooks.hook_overview(p, now, true)
+    let out: Vec<HookLine> = []
+    for r in all.rows {
+        let h = r.hook
+        let title = h.title.trim()
+        let agents = h.agents()
+        out.push(HookLine {
+            path: r.path.clone(), id: .Some(h.id.clone()), title: if title.is_empty() { h.id.clone() } else { title.clone() }
+            time: if !h.enabled { "Off" } else if h.plan().is_none() { "manual" } else { r.next_time() ?? "none" }
+            day: if h.enabled { r.next_day(now) } else { .None }
+            result: r.last_text(now), failed: r.last_failed(), off: !h.enabled
+            agent: if agents.is_empty() { .None } else { .Some(agents[0].clone()) }, fields: sigil.hooks.hook_fields(h)
+        })
+    }
+    for e in all.errors { out.push(HookLine { path: e.path.clone(), time: "error", title: leaf(e.path), result: first_text(e.why), failed: true }) }
+    out
+}
+
+// The view.
+
+pub fn draw_hooks(p: Panel, mut v: ui.View<Msg>) {
+    v.row("days", ui.Box { h: .Fixed { pt: 28.0 }, pad: ui.Insets { left: PICK_PAD } }) { mut v => label(mut v, "label", "Next runs") }
+    if !p.hook.loaded { return }
+    if p.hook.rows.is_empty() { empty_note(mut v, "No hooks yet."); gap(mut v, "g", 10.0) }
+    let items = p.hook.items()
+    v.scroll("list", ui.Box { max_h: LIST_MAX }) { mut v =>
+        for n in 0..items.len() {
+            let i = items[n].clone()
+            let picked = p.hook.picked == Option.Some(i.id.clone())
+            if i.at is .Some(at) {
+                let r = p.hook.rows[at].clone()
+                if i.field is .Some(f) {
+                    let value = ""
+                    for one in r.fields { if one.0 == f { value = one.1.clone() } }
+                    draw_small(mut v, "hook-${n}", f.title(), value, picked, LEAD_W + ROW_GAP)
+                } else {
+                    // A file that did not load says so in its first column already.
+                    let tail = r.day.clone() ?? ""
+                    if r.failed && r.id.is_some() { tail = if tail.is_empty() { "failed" } else { "${tail} · failed" } }
+                    draw_line(mut v, "hook-${n}", Line { lead: r.time.clone(), title: r.title.clone(), rgb: if r.off { INK_2 } else { INK }, tail, tail_rgb: if r.failed { ORANGE } else { INK_3 }, detail: r.result.clone(), picked })
+                }
+            } else { draw_small(mut v, "hook-${n}", "New hook…", "", picked, 0.0) }
+            v.on_click(.Hook { id: i.id.clone() })
+        }
+    }
+}
+
+/// A field of the open hook, under its title, or the row that starts a new one.
+priv fn draw_small(mut v: ui.View<Msg>, key: str, left: str, right: str, picked: bool, inset: f32) {
+    let shade = v.style(row_fill(picked))
+    let words = v.style(type_style(14.5, 20.0, if inset > 0.0 { INK_3 } else { INK_2 }))
+    let value = v.style(ui.Style { text_align: .Some(.Right), ..type_style(14.5, 20.0, INK_3) })
+    let tight = if inset > 0.0 { 6.0f32 } else { 8.0 }
+    v.row(key, ui.Box { gap: ROW_GAP, pad: ui.Insets { left: PICK_PAD + inset, top: tight, right: PICK_PAD, bottom: tight }, style: shade }) { mut v =>
+        v.text_box("left", left, .Hug, .Fixed { pt: 20.0 }, words)
+        let said = if picked { right.clone() } else { clipped(mut v, right, type_style(14.5, 20.0, INK).font, LIST_W - inset - 160.0) }
+        v.text_box("right", said, .Fill, .Hug, value)
+    }
+}
+
+/// A Summary written from data: a heading, and up to three lines of coloured words.
+@derive(Copy, Eq) pub enum Tone { Plain, Bright, Waiting }
+
+pub fn draw_said(mut v: ui.View<Msg>, title: str, lines: Vec<Vec<(str, Tone)>>, empty: str) {
+    v.row("days", ui.Box { h: .Fixed { pt: 28.0 }, pad: ui.Insets { left: PICK_PAD } }) { mut v => label(mut v, "label", title) }
+    if lines.is_empty() { empty_note(mut v, empty); return }
+    v.col("said", ui.Box { gap: 6.0, pad: ui.Insets.xy(PICK_PAD, 0.0) }) { mut v => for i in 0..lines.len() { draw_words(mut v, "said-${i}", lines[i], 17.0, 27.0, LIST_W - PICK_PAD * 2.0, 3) } }
+}
+
+/// Words of several colours as one paragraph. Blood colours a whole text box, so the lines are broken
+/// here and every piece gets a box of its own.
+pub fn draw_words(mut v: ui.View<Msg>, key: str, parts: Vec<(str, Tone)>, size: f32, high: f32, width: f32, most: u64) {
+    let font = type_style(size, high, INK, FACE_TEXT).font
+    let rows: Vec<Vec<(str, Tone)>> = [[]]
+    let x = 0.0f32
+    for part in parts {
+        let run = ""
+        let start = 0u64
+        let text = part.0.replace("\n", " ")
+        while start < text.len() {
+            // A word with the spaces after it.
+            let end = start
+            while end < text.len() && text.byte(end) != ' ' { end += 1 }
+            let word_end = end
+            while end < text.len() && text.byte(end) == ' ' { end += 1 }
+            let w = v.measure_text(text[start..word_end], font)
+            if x + w > width && x > 0.0 {
+                if !run.is_empty() { rows[rows.len() - 1].push((run.clone(), part.1)); run = "" }
+                rows.push([])
+                x = 0.0
+            }
+            run.push(text[start..end])
+            x += v.measure_text(text[start..end], font)
+            start = end
+        }
+        if !run.is_empty() { rows[rows.len() - 1].push((run, part.1)) }
+    }
+    v.col(key, ui.Box {}) { mut v =>
+        for n in 0..std.num.min(rows.len(), most) {
+            v.row("l-${n}", ui.Box { h: .Fixed { pt: high } }) { mut v =>
+                for i in 0..rows[n].len() {
+                    let last = n + 1 == most && rows.len() > most && i + 1 == rows[n].len()
+                    let word = if last { "${rows[n][i].0.trim_end()}…" } else { rows[n][i].0.clone() }
+                    let rgb = match rows[n][i].1 { .Plain => INK_2, .Bright => INK, .Waiting => ORANGE }
+                    let s = v.style(type_style(size, high, rgb, FACE_TEXT))
+                    v.text_box("w-${i}", word, .Hug, .Fixed { pt: high }, s)
+                }
+            }
+        }
+    }
+}
+
+/// `Morning review at 8:30 tomorrow.`
+pub fn hook_said(h: HooksTab) -> Vec<Vec<(str, Tone)>> {
+    let out: Vec<Vec<(str, Tone)>> = []
+    for r in h.scheduled() {
+        if out.len() == 3 { break }
+        let time = if r.time.starts_with("0") && !r.time.starts_with("0:") { r.time[1..].clone() } else { r.time.clone() }
+        let day = if r.day is .Some(d) { " ${d}" } else { "" }
+        out.push([(r.title.clone(), Tone.Bright), (" at ${time}${day}.", Tone.Plain)])
+    }
+    out
+}

@@ -1,0 +1,111 @@
+namespace sigil.acp
+
+/// What one command printed, and how it ended.
+@derive(Eq)
+pub struct Told { pub code: u8, pub out: str, pub err: str }
+
+/// Runs a command line in `home`, away from this Mac's own settings and login shell.
+pub fn tell(home: str, args: str, more: Vec<(str, str)> = []) -> Told needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { std.Malformed } {
+    let vars: Vec<(str, str)> = [("SIGIL_HOME", home.clone()), ("HOME", home.clone()), ("PATH", "/usr/bin:/bin"), ("SIGIL_LOGIN_PATH", "off")]
+    for v in more { vars.push((v.0.clone(), v.1.clone())) }
+    let words = args.split(" ")
+    let rest = words.slice(1, words.len())
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.Stdio.Capture } {
+        let code = if words[0] == "ask" { ask_command(rest) } else if words[0] == "agents" { agents_command(rest) } else { config_command(rest) }
+        Told { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "config lists, reads and changes settings and keeps the comments" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let home = t.path().clone()
+        let file = "${home}/config.yaml"
+        let list = tell(home, "config list")?
+        assert list.code == 0 && list.out.lines().len() == 7 && list.out.contains("notes_dir                -\n") && list.out.starts_with("hotkey                   cmd+shift+space\n")
+        let json = tell(home, "config list --json")?.out
+        assert json.starts_with("{\"hotkey\": \"cmd+shift+space\", \"notes_dir\": null, ") && json.contains("\"summary.refresh_minutes\": 10")
+        assert !sigil.there(file)? && tell(home, "config path")?.out == "${file}\n"
+        for (key, value) in [("hotkey", "cmd+shift+k"), ("notes_dir", "~/Elsewhere"), ("summary.refresh_minutes", "45"), ("summary.model", "haiku")] {
+            assert tell(home, "config set ${key} ${value}")?.out == "${key} = ${value}\n" && tell(home, "config get ${key}")?.out == "${value}\n"
+        }
+        assert sigil.got(sigil.read_file(file)?)?.starts_with("# Sigil settings.")
+        assert tell(home, "config set notes_dir x")?.err.contains("restart") && tell(home, "config unset notes_dir")?.out == "notes_dir = -\n"
+
+        let before = sigil.read_file(file)?
+        for (args, code, said) in [
+            ("config set summary.refresh_minutes soon", 1u8, "sigil config: "), ("config unset hotkey", 1, "cannot be unset"), ("config get colour", 2, "summary.agent")
+            ("config set summary.agent claude", 1, "sends your note text to claude's provider; run again with --yes"), ("config set summary.agent nope --yes", 1, "Known agents: claude")
+            ("config set hotkey notachord", 1, "is not a chord"), ("config set hotkey k", 1, "add cmd, ctrl or alt"), ("config set hotkey shift+k", 1, "add cmd"), ("config frobnicate", 2, "frobnicate")
+        ] {
+            let r = tell(home, args)?
+            assert r.code == code && r.err.contains(said) && r.out.is_empty()
+        }
+        assert sigil.read_file(file)? == before
+        assert tell(home, "config set summary.agent claude --yes")?.code == 0 && tell(home, "config set hotkey f5")?.code == 0
+    }
+}
+
+test "agents are added, listed, limited and removed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let home = t.path().clone()
+        // Options after the command belong to it.
+        assert tell(home, "agents add mine /bin/sh -c true --env API_KEY=x")? == Told { code: 0, out: "added agent mine\n", err: "" }
+        assert tell(home, "agents add other --env A_TOKEN=x --secret K=svc/acct --policy notes_only /bin/sh")?.out.contains("A_TOKEN is saved in config.yaml as plain text")
+        let list = tell(home, "agents list")?.out
+        assert list.contains("claude  built in  not found: ") && list.contains("mine  /bin/sh -c true --env API_KEY=x  policy notes_and_cwd  not tried yet\n") && list.contains("other  /bin/sh  policy notes_only  keychain K  not tried yet\n")
+        let ghost = tell(home, "agents add ghost /nonexistent/agent")?
+        assert ghost.code == 0 && ghost.err.contains("not an executable file; the profile is saved anyway")
+        let again = tell(home, "agents add mine /nonexistent --env A_KEY=1")?
+        assert again.code == 1 && again.out.is_empty() && !again.err.contains("saved anyway")
+        for args in ["agents add x --secret K=svc /bin/sh", "agents add x --env =v /bin/sh", "agents add x --env A=1 --env A=2 /bin/sh"] { assert tell(home, args)?.code == 1 }
+        assert tell(home, "agents add x")?.code == 2 && tell(home, "agents policy mine all")?.code == 2
+        assert tell(home, "agents policy mine notes_only")?.out == "mine  policy notes_only\n"
+        assert tell(home, "config set summary.agent mine --yes")?.code == 0 && tell(home, "agents remove mine")?.err.contains("summary.agent still uses")
+        assert tell(home, "config unset summary.agent")?.code == 0 && tell(home, "agents remove mine")?.out == "removed agent mine\n"
+        assert !tell(home, "agents list")?.out.contains("mine")
+    }
+}
+
+test "agents are checked and their models listed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let home = d.paths.home.clone()
+        assert tell(home, "agents add fake ${d.script} --options")?.code == 0
+        assert tell(home, "agents models fake --cached")?.err.contains("no models read for fake yet")
+        let checked = tell(home, "agents check fake")?
+        assert checked.code == 0 && checked.out.contains("agent         fake: Fake 1.2\ncommand       ${d.script}\nprotocol      1\n") && checked.out.contains("auth          login\n")
+        let models = "default  Default  (effort low high)\nfast     Fast  (no effort choice)\ndeep     Deep  (effort low high)\n"
+        assert tell(home, "agents models fake")?.out == models && tell(home, "agents models fake --cached")?.out == models
+        assert tell(home, "agents list")?.out.contains("  worked 20") && tell(home, "agents check nope")?.err.starts_with("sigil agents: no agent nope; known agents: claude")
+    }
+}
+
+test "ask streams the reply, attaches a note and says where it saved the turn" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let home = d.paths.home.clone()
+        assert tell(home, "agents add fake ${d.script} --narrate --record ${d.root}/sent")?.code == 0
+        let id = sigil.NoteId.generate()?
+        let _ = sigil.commit(d.paths, sigil.Note.with_id(id, .Cli, "the note's text"))?
+        let r = tell(home, "ask --cwd ${d.paths.notes} --note ${id.text} what is this")?
+        assert r.code == 0 && r.out == "Let me look.pong\n"
+        assert r.err.starts_with("sigil ask: Tool `Glob`, pending\nsigil ask: saved, notes/agents/20") && r.err.ends_with(".md\n")
+        let sent = sigil.got(sigil.read_file("${d.root}/sent")?)?
+        assert sent.contains("what is this") && sent.contains("the note's text")
+
+        assert tell(home, "ask --cwd ${home} hi")?.err.starts_with("sigil ask: warning: the cwd is your home folder or holds it")
+        // A bad note or folder is found before anything of the agent's is.
+        assert tell(home, "agents add vault --secret T=sigil-test-absent/nobody /bin/sh")?.code == 0
+        assert tell(home, "ask --agent vault --note missing.md hi")?.err.contains("missing.md") && tell(home, "ask --agent vault --cwd ${home}/none hi")?.err.contains("cwd ${home}/none: ")
+        assert tell(home, "ask --agent vault hi")?.err.contains("cannot read T: no Keychain item for service \"sigil-test-absent\" account \"nobody\"")
+        assert tell(home, "ask hi")?.err.contains("name an agent with --agent") && tell(home, "ask --agent fake")?.code == 2
+    }
+}

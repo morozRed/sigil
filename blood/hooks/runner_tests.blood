@@ -1,0 +1,103 @@
+namespace sigil.hooks
+
+priv const ASKS: str = "title: A\ntrigger: manual\nsteps:\n  - run_agent: {agent: claude, prompt: p.md, cwd: work, timeout: 90s}\n  - save_note: {path: \"a/{{date}}.md\", template: \"# {{date}}\\n\\n{{ agent.reply }}\\n\"}\n"
+
+priv fn why(r: Ran) -> str { match r.record.outcome { .Failed { why } => why.clone(), _ => "" } }
+
+test "a run writes its note and one record, and a second one keeps both notes" {
+    provide { World } {
+        let p = world()?
+        let h = Hook.parse("daily", "title: T\ntrigger: manual\nsteps:\n  - save_note: {path: \"daily/{{date}}.md\", template: \"By {{hook}} at {{time}}, {{ run }}\"}\n  - notify: {title: \"done {{date}}\"}\n")?
+        let ran = run_manual(p, h, on("11-09T09:15")?)?
+        assert ran.notes == ["/h/notes/daily/2026-11-09.md"] && ran.record.outcome == .Ok && ran.record.finished.is_some()
+        let .Note { note } = sigil.read_note(ran.notes[0])?.parsed else { std.test.fail_msg("no frontmatter"); return }
+        assert note.kind == .HookOutput && note.source == (sigil.Source.Hook { hook: "daily" }) && note.body == "By daily at 09:15, ${ran.record.run}"
+        assert ran.record.output == Option.Some(note.id.clone()) && RunLog.new(p).records("daily").records == [ran.record.clone()]
+        assert std.sys.Stdio.Capture.stderr_text()? == "notify: done 2026-11-09\n"
+        let again = run_manual(p, h, on("11-09T09:16")?)?
+        assert again.notes[0] == "/h/notes/daily/2026-11-09-${sigil.got(again.record.output)?.short()}.md"
+        assert RunLog.new(p).records("daily").records.len() == 2
+    }
+}
+
+test "the agent gets the filled-in prompt, and its reply goes in as it is" {
+    provide { World } {
+        let p = world()?
+        put("/h/prompts/p.md", "Sum up {{date}}")?
+        put("/reply", "About {{weather}} and {{date}}.")?
+        let ran = run_manual(p, Hook.parse("a", ASKS)?, on("11-09T09:15")?)?
+        assert text_in("/asked")? == "claude in /h/notes/work for 1m 30s: Sum up 2026-11-09\n"
+        assert sigil.read_note("/h/notes/a/2026-11-09.md")?.parsed.body() == "# 2026-11-09\n\nAbout {{weather}} and {{date}}.\n"
+        assert ran.record.agent == Option.Some("claude") && sigil.got(ran.record.prompt_digest)? == std.text.to_hex(std.hash.blake3(std.bytes.of_str("Sum up 2026-11-09")).to_vec())
+    }
+}
+
+test "an agent that fails or takes too long ends the run before the next step" {
+    provide { World } {
+        let p = world()?
+        put("/h/prompts/p.md", "x")?
+        put("/reply", "TIMEOUT")?
+        let late = run_manual(p, Hook.parse("a", ASKS)?, on("11-09T09:15")?)?
+        assert late.record.outcome == .TimedOut && late.record.agent == Option.Some("claude")
+        put("/reply", "FAIL")?
+        assert why(run_manual(p, Hook.parse("a", ASKS)?, on("11-09T09:16")?)?) == "no login"
+        assert !sigil.there("/h/notes/a")?
+    }
+}
+
+test "a mistake in any step stops the hook before the agent is asked" {
+    provide { World } {
+        let p = world()?
+        put("/h/prompts/p.md", "x")?
+        let cases = [
+            (ASKS.replace("{{ agent.reply }}", "{{weather}}"), "unknown variable {{weather}}"), (ASKS.replace("{{ agent.reply }}", "{{date"), "is never closed")
+            (ASKS.replace("a/{{date}}", "a/{{notes.since(yesterday)}}"), "unknown variable"), (ASKS.replace("p.md", "none.md"), "none.md")
+        ]
+        for c in cases { let said = why(run_manual(p, Hook.parse("a", c.0)?, on("11-09T09:15")?)?); if !said.contains(c.1) { std.test.fail_msg("${c.1}: ${said}") } }
+        let alone = "title: T\ntrigger: manual\nsteps:\n  - save_note: {path: x.md, template: \"{{agent.reply}}\"}\n"
+        assert why(run_manual(p, Hook.parse("b", alone)?, on("11-09T09:15")?)?) == "agent.reply requires an earlier run_agent step"
+        assert !sigil.there("/asked")? && sigil.markdown_below("/h/notes")?.is_empty()
+    }
+}
+
+test "a prompt that links out of its folder is not sent" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let home = std.sys.Fs.resolve(t.path())?
+        let p = sigil.Paths { notes: "${home}/notes", state: "${home}/state", home: home.clone() }
+        p.ensure()?
+        sigil.write_over("${home}/secret", "secret")?
+        sigil.write_over("${home}/prompts/p.md", "fine")?
+        std.sys.Fs.symlink("../secret", "${home}/prompts/out.md")?
+        std.sys.Fs.symlink("p.md", "${home}/prompts/in.md")?
+        assert dry_run(p, Hook.parse("a", ASKS.replace("p.md", "in.md"))?, std.sys.Clock.wall())? == ["fine"]
+        match try { let _ = dry_run(p, Hook.parse("a", ASKS.replace("p.md", "out.md"))?, std.sys.Clock.wall())?; "" } catch { sigil.Refused { why } => why, _ => "other" } { said => assert said.ends_with("is outside prompts/") }
+    }
+}
+
+test "yesterday is a local day, and on Monday the days since Friday" {
+    provide { World } {
+        assert window(on("11-04T08:30")?) == (on("11-03T00:00")?, on("11-04T00:00")?)
+        assert window(on("10-26T08:30")?) == (on("10-23T00:00")?, on("10-26T00:00")?)
+    }
+}
+
+test "the notes of yesterday go in newest first, sessions apart, and long ones cut" {
+    provide { World } {
+        let p = world()?
+        let n = 0u64
+        for x in [("11-09T00:00", "scrap", "first"), ("11-09T23:59", "scrap", "  last  \n"), ("11-09T12:00", "agent_session", "a session"), ("11-08T23:59", "scrap", "too old"), ("11-10T00:00", "scrap", "today")] {
+            n += 1
+            put("/h/notes/inbox/${n}.md", "---\nid: 01KA000000000000000000000${n}\ncreated: ${utc(on(x.0)?)}\nkind: ${x.1}\nsource: cli\n---\n${x.2}")?
+        }
+        put("/h/notes/broken.md", "---\nid: x\n")?
+        let _ = run_manual(p, note_hook("other", "08:30", "")?, on("11-09T10:00")?)?
+        put("/h/prompts/p.md", "N{{notes.since(yesterday)}}S{{sessions.since(yesterday)}}R{{runs.since(yesterday)}}")?
+        let sent = dry_run(p, Hook.parse("a", ASKS)?, on("11-10T08:30")?)?[0].clone()
+        assert sent.starts_with("N\n---\n2026-11-09T22:59:00Z\nlast\n\n---\n2026-11-08T23:00:00Z\nfirst\nS\n---\n2026-11-09T11:00:00Z\na session\nR2026-11-09 10:00:00  other  fired_by: manual  ")
+        put("/h/notes/inbox/1.md", "---\nid: 01KA0000000000000000000001\ncreated: ${utc(on("11-09T00:00")?)}\nkind: scrap\nsource: cli\n---\n${"é".repeat(40_000)}")?
+        let cut = dry_run(p, Hook.parse("a", ASKS)?, on("11-10T08:30")?)?[0].len()
+        assert cut > 32_000 && cut < 34_000
+    }
+}

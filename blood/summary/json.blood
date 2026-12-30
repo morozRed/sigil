@@ -1,0 +1,55 @@
+/// `sigil summary --json`: the briefing for other programs, each thread with what the state knows
+/// of it beyond the words on screen.
+namespace sigil.summary
+
+@derive(std.Json)
+priv struct SummaryOut { as_of: Option<str>, updated: Option<str>, headline: str, waiting: Vec<str>, streams: Vec<StreamOut>, parked: Vec<StreamOut>, landed: Vec<LandedOut>, resting: Vec<ThreadOut> }
+/// With a null `id`, one thread that belongs to no stream.
+@derive(std.Json)
+priv struct StreamOut { id: Option<str>, name: str, gist: str, status: str, meta: str, threads: Vec<ThreadOut> }
+@derive(std.Json)
+priv struct LandedOut { title: str, when: str }
+@derive(std.Json)
+priv struct ThreadOut {
+    id: str
+    title: str
+    status: str
+    meta: str
+    detail: str
+    @std.Json(rename: "with") ball: str
+    due: Option<str>
+    latest_capture: Option<std.json.Value>
+    cites: Vec<CiteFile>
+}
+
+/// One JSON object and a newline. `p` must come from `s`.
+priv fn summary_json(s: State, p: Published) -> str {
+    let b = p.brief
+    "${std.json.encode_pretty(SummaryOut {
+        as_of: p.as_of.clone(), updated: stamp_text(p.updated), headline: b.headline.clone(), waiting: b.waiting.clone()
+        streams: [stream_out(s, r) for r in b.streams], parked: [stream_out(s, r) for r in b.parked]
+        landed: [LandedOut { title: x.title.clone(), when: x.when.clone() } for x in b.landed], resting: threads_out(s, b.resting)
+    })}\n"
+}
+
+priv fn stream_out(s: State, r: StreamRow) -> StreamOut {
+    let parked = if r.stream is .Some(id) && s.stream(id) is .Some(x) { x.parked } else { false }
+    StreamOut {
+        id: if r.stream is .Some(id) { .Some("${id}") } else { .None }, name: r.name.clone(), gist: r.gist.clone(), status: if parked { "parked" } else { "active" }, meta: r.meta.clone()
+        threads: threads_out(s, if r.alone is .Some(t) { [t.clone()] } else { r.threads.clone() })
+    }
+}
+
+priv fn threads_out(s: State, rows: Vec<ThreadRow>) -> Vec<ThreadOut> {
+    let out: Vec<ThreadOut> = []
+    for r in rows {
+        let .Some(t) = s.thread(r.id) else { continue }
+        out.push(ThreadOut {
+            id: "${t.id}", title: r.title.clone(), status: t.status.name(), meta: r.meta.clone(), detail: r.detail.clone(), ball: t.ball.label()
+            due: if t.due is .Some(d) { .Some(std.time.format_date(d)) } else { .None }
+            latest_capture: if r.latest is .Some(c) { .Some(key_json(c.key)) } else { .None }
+            cites: cites_json(t.cites)
+        })
+    }
+    out
+}

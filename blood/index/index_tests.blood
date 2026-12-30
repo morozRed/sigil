@@ -1,0 +1,129 @@
+namespace sigil.index
+
+test "edits, additions and removals on disk reach the next search" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let a = scrap(p, 1, "notes on caching the router")?
+        let b = scrap(p, 2, "delete this layout note")?
+        let first = search(p, Query { terms: "caching" })?
+        assert first.report.added == 2 && first.report.reset.is_none() && first.hits.len() == 1 && first.hits[0].path == a
+        assert refresh(p)? == Report { notes: 2 }
+        let _ = scrap(p, 1, "notes on hashing the wide router")?
+        sigil.remove_file(b)?
+        let c = scrap(p, 3, "a new one")?
+        assert refresh(p)? == Report { notes: 2, added: 1, changed: 1, removed: 1 }
+        assert paths_for(p, "hashing")? == [a.clone()] && paths_for(p, "new")? == [c]
+        assert paths_for(p, "caching")?.is_empty() && paths_for(p, "delete")?.is_empty()
+        // What the changes built up is what a rebuild finds.
+        let before = search(p, Query {})?.hits.clone()
+        assert rebuild(p)? == Report { notes: 2, added: 2 } && search(p, Query {})?.hits == before
+    }
+}
+
+test "peek does not look at the notes folder, and builds a missing index" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let _ = scrap(p, 1, "one router")?
+        assert peek(p, Query { terms: "router" })?.len() == 1
+        let _ = scrap(p, 2, "two router")?
+        assert peek(p, Query { terms: "router" })?.len() == 1
+        let _ = refresh(p)?
+        assert peek(p, Query { terms: "router" })?.len() == 2
+    }
+}
+
+test "files without readable frontmatter are found, hidden ones are not" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        for f in [("hand/written.md", "---\nid: [unclosed\n---\nkeyboard one"), ("plain.md", "keyboard two"), ("newer.md", "---\nschema: 9\nid: ${id_text_of(7)}\n---\nkeyboard three"), (".git/x.md", "keyboard"), (".x.md", "keyboard"), ("x.txt", "keyboard")] {
+            let path = "${p.notes}/${f.0}"
+            sigil.make_dir(sigil.folder(path))?
+            sigil.write_over(path, f.1)?
+        }
+        std.sys.Fs.write("${p.notes}/bytes.md", [255, 32, 107, 101, 121, 98, 111, 97, 114, 100])?
+        let hits = search(p, Query { terms: "keyboard" })?.hits.clone()
+        assert hits.len() == 4
+        for h in hits { assert h.id.is_some() == h.path.ends_with("newer.md") && h.kind == .Scrap && h.source.is_none() }
+    }
+}
+
+test "whatever is wrong with the index file, the notes rebuild it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        for n in 1u64..60 { let _ = scrap(p, n, "damaged pages note ${"padding ".repeat(40)}")? }
+        let _ = refresh(p)?
+        let file = index_file(p)
+        let good = std.sys.Fs.read(file)?
+        assert good.len() > 30_000
+        let cases: Vec<(str, Vec<u8>)> = []
+        cases.push(("not a SQLite", std.bytes.of_str("not a database ".repeat(400))))
+        cases.push(("not a SQLite", []))
+        cases.push(("end of file", good.slice(0, 5000)))
+        // The header still reads fine. Only the pages behind it are gone.
+        let pages = good.slice(0, 4096)
+        for _ in 4096..good.len() { pages.push(0xa5) }
+        cases.push(("damaged", pages))
+        // As the Rust app marks its file.
+        let rust = good.clone()
+        rust[63] = 4
+        cases.push(("schema version 4, this Sigil uses 5", rust))
+        for c in cases {
+            std.sys.Fs.write(file, c.1)?
+            let got = search(p, Query { terms: "damaged" })?
+            assert got.hits.len() == 59 && got.report.added == 59 && got.report.unsaved.is_none()
+            assert sigil.got(got.report.reset)?.contains(c.0)
+            assert refresh(p)? == Report { notes: 59 }
+        }
+        // What an old file left beside it must not reach the new one.
+        for end in ["-journal", "-wal", "-shm"] { std.sys.Fs.write("${file}${end}", good)? }
+        std.sys.Fs.write(file, [])?
+        assert paths_for(p, "damaged")?.len() == 59
+        for end in ["-journal", "-wal", "-shm", ".new"] { assert !sigil.there("${file}${end}")? }
+    }
+}
+
+test "an index that cannot be written still answers" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let _ = scrap(p, 1, "still found")?
+        std.sys.Fs.write(p.state, std.bytes.of_str("a file where the folder goes"))?
+        let got = search(p, Query { terms: "found" })?
+        assert got.hits.len() == 1 && got.report.unsaved.is_some()
+        assert (try refresh(p)).is_err() && (try rebuild(p)).is_err()
+    }
+}
+
+test "a search does not wait forever for another Sigil" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-index")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let p = sigil.Paths { home: dir.path().clone(), notes: dir.join("notes")?, state: dir.join("state")? }
+        let _ = scrap(p, 1, "behind a lock")?
+        let _ = refresh(p)?
+        let _ = scrap(p, 2, "new behind a lock")?
+        {
+            // A reader beside another reader does not wait. A search with a change to write gives up.
+            let other = std.sys.Fs.lock_path(index_file(p), .Shared)?
+            defer std.sys.Fs.Lock.release(move other)
+            assert peek(p, Query { terms: "behind" })?.len() == 1
+            let got = search(p, Query { terms: "behind" })?
+            assert got.hits.len() == 2 && got.report.unsaved.is_some()
+        }
+        let after = search(p, Query { terms: "behind" })?
+        assert after.hits.len() == 2 && after.report == Report { notes: 2, added: 1 }
+    }
+}
+
+test "a folder that cannot be read is named and the rest is searched" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-index")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let p = sigil.Paths { home: dir.path().clone(), notes: dir.join("notes")?, state: dir.join("state")? }
+        let open = scrap(p, 1, "folder note in the open")?
+        let shut = "${p.notes}/shut"
+        std.sys.Fs.create_dir_mode(shut, 0)?
+        let got = search(p, Query { terms: "folder" })?
+        std.sys.Fs.remove(shut)?
+        assert got.hits.len() == 1 && got.hits[0].path == open && got.report.skipped.len() == 1 && got.report.skipped[0].path == shut
+    }
+}

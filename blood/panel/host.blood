@@ -1,0 +1,331 @@
+/// Runs the panel: the window, the timers, the threads and what `Panel.out` asks for.
+namespace sigil
+
+@derive(Copy, Eq) pub enum Win { Capture }
+
+priv const TICK_MS: i64 = 8
+/// How often it looks for the answer of an agent, which takes seconds.
+priv const SLOW_MS: i64 = 120
+/// AppKit's own caret period.
+priv const BLINK_MS: i64 = 560
+/// From the top of the screen to the panel.
+priv const TOP: f32 = 180.0
+
+/// The window, and the timers it needs now. A hidden panel has none, so it uses no CPU.
+pub fn shell(p: Panel, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Capture, "Sigil", ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.Size { w: WIDTH, h: p.height() }, visible: p.visible() }
+    })
+    if p.moving() || p.folding() { sh.every("frame", std.time.millis(TICK_MS), .Frame) }
+    if p.blinks() { sh.every("blink ${p.touches}", std.time.millis(BLINK_MS), .Blink) }
+    if p.due() is .Some(t) { sh.at("due", t, .Due) }
+    // Threads can't wake the window, so it looks for answers while it waits for some.
+    if p.waiting > 0 { sh.every("work", std.time.millis(TICK_MS), .Poll) }
+    else if p.slow > 0 || p.brief.today.expects() { sh.every("slow work", std.time.millis(SLOW_MS), .Poll) }
+    if p.door is .Some(fd) { sh.fd(fd, .Poll) }
+}
+
+/// The Accessibility setting. The key is missing, and `defaults` fails, until it was ever set.
+priv fn reduces_motion() -> bool needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command("/usr/bin/defaults")
+        for a in ["read", "com.apple.universalaccess", "reduceMotion"] { std.sys.arg(mut cmd, a) }
+        std.sys.Process.run_status(cmd)?.stdout.trim() == "1"
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Inter sits in `fonts` beside the binary's folder, or in the app bundle's Resources.
+pub fn load_fonts(mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Env } {
+    let dir: str = try {
+        let exe = (std.os.argv0_bytes() ?? fail std.NotFound {}).to_str()?
+        exe[0..exe.rfind("/")?].clone()
+    } catch { std.NotFound { .. } => ".", std.Malformed { .. } => "." }
+    for place in ["${dir}/../fonts", "${dir}/../Resources/fonts"] {
+        if w.font(FACE_TEXT, "${place}/Inter-Regular.ttf", 0) {
+            return w.font(FACE_MEDIUM, "${place}/Inter-Medium.ttf", 0) && w.font(FACE_DIGITS, "${place}/Inter-Regular.ttf", 0)
+                && w.font_features(FACE_TEXT, "cv11,ss01") && w.font_features(FACE_MEDIUM, "cv11,ss01") && w.font_features(FACE_DIGITS, "cv11,ss01,tnum")
+        }
+    }
+    false
+}
+
+/// The hour on the wall, or noon when the time zone is unknown.
+priv fn local_hour() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    try { ((t.ns / 1_000_000_000 + std.sys.Clock.zone_offset(t)?) / 3600 % 24).to_u64() } catch { std.sys.IoError { .. } => 12 }
+}
+
+/// No visible frost, but any at all makes the host drop its opaque backing, so only the bar shows
+/// while it rolls. Setting it again also redraws the window's shadow around the bar.
+priv fn clear_backing(mut w: ui.Window) needs { ui.WindowHost } {
+    let _ = w.set_glass(ui.GlassKnobs { corner_radius: CORNER, frost_opacity: 0.003, ..ui.GlassKnobs.off() })
+}
+
+/// Centred, a little below the top of the display the pointer is on.
+priv fn place(p: Panel, mut w: ui.Window) needs { ui.WindowHost } {
+    if w.display_at_pointer() is .Some(d) {
+        let f = d.frame
+        let _ = w.set_panel_origin((f.lane(0) + (f.lane(2) - WIDTH) / 2.0).round(), f.lane(1) + f.lane(3) - TOP - p.height())
+    }
+}
+
+/// Applies `msg` at the time it is now, and keeps the keyboard in the field.
+pub fn update(mut p: Panel, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    p.now = std.sys.Clock.now()
+    p.step(move msg)
+    cmds.focus(field_id())
+}
+
+/// What the window measured and whether it has the keyboard. True when that changed something.
+pub fn observe(mut r: ui.app.Runner<Win, Msg>, mut p: Panel) -> bool needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    let .Some(ix) = r.find_slot(.Capture) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    let field = match slot.session.scene.rect_of(field_id()) { .Some(b) => b.w, .None => 0.0 }
+    let body = match slot.session.scene.rect_of(body_id()) { .Some(b) => b.h, .None => 0.0 }
+    r.restore_slot(ix, move slot)
+    let rows = if body > 0.0 { body + TABS_ROW + FOOT_ROW } else { 0.0 }
+    if (field <= 0.0 || (field - p.field_w).abs() < 0.5) && (rows <= 0.0 || (rows - p.rows.to).abs() < 0.5) { return false }
+    p.now = std.sys.Clock.now()
+    p.step(.Seen { field, rows })
+    true
+}
+
+/// Which thread does a job.
+priv fn lane_of(j: Job) -> Lane {
+    match j {
+        .ReadNote { .. } | .ReadDay { .. } | .Find { .. } | .ReadHooks | .ReadSessions | .ReadThoughts | .ReadOriginals { .. } => .Read
+        .CheckConfig { .. } | .EditConfig { .. } | .ReadTracking | .Track { .. } | .ReadAgents { .. } | .TurnHook { .. } | .SetHookField { .. } | .CreateHook { .. } => .Settings
+        .ReadOptions { .. } | .CheckAgent { .. } | .RunHook { .. } | .SyncHooks => .Own
+        // The next key may need the context, and `open` can take a while.
+        .FindFront | .OpenFile { .. } | .OpenNote { .. } | .OpenWeb { .. } | .OpenContext => .Own
+        _ => .Write
+    }
+}
+
+/// Does what the panel asked for. True when it should quit.
+priv fn run_out(mut r: ui.app.Runner<Win, Msg>, mut p: Panel, mut lanes: Lanes, paths: Paths) -> bool
+    needs { ui.WindowHost, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash, sigil.summary.Desk }
+{
+    let quit = false
+    let todo = std.mem.take(mut p.out)
+    for d in move todo {
+        match move d {
+            .Work { job } => { let lane = lane_of(job); lanes.send(move job, lane) }
+            .Copy { text } => { let _ = r.with_window(.Capture, { mut w => let _ = w.clipboard_write(text) }) }
+            .Paste => {
+                let text: Option<str> = .None
+                let _ = r.with_window(.Capture, { mut w => text = w.clipboard_read() })
+                if text is .Some(t) { p.step(.Pasted { text: t.clone() }); r.invalidate(.Capture) }
+            }
+            .Summoned => {
+                p.prompt = .Some(match p.prompt { .None => 0, .Some(last) => next_prompt(last, local_hour(), p.now / 1000) })
+                lanes.send(.FindFront, .Own)
+                let _ = r.with_window(.Capture, { mut w => place(p, mut w) })
+            }
+            // Read while hidden, so a summon never waits for it.
+            .Hidden => p.reduced = reduces_motion()
+            .Quit => quit = true
+            .Say { why } => std.sys.Stdio.eprintln("sigil panel: ${why}")
+            .Open { path } => lanes.send(.OpenFile { path }, .Own)
+            .OpenUrl { url } => lanes.send(.OpenWeb { url }, .Own)
+            .OpenConfig => lanes.send(.OpenFile { path: config_path(paths) }, .Own)
+            .OpenContext => lanes.send(.OpenContext, .Own)
+            .Rebind => bind_hotkey(mut r, mut p)
+            .Configured => p.brief.today.set_config(p.config.now)
+            .Summary { how } => {
+                let waiting = p.waiting_agents()
+                let took = match how {
+                    .Throttled => { p.brief.today.request(waiting); false }
+                    .Advance => p.brief.today.advance_now(waiting)
+                    .Rebuild => p.brief.today.rebuild_now(waiting)
+                }
+                // This run reads the newest notes, so the wait for them is over.
+                if took { p.brief.due = .None }
+            }
+            .Reveal { row } => p.reveal = .Some(row)
+        }
+    }
+    p.waiting = lanes.waiting
+    p.slow = lanes.slow
+    quit
+}
+
+/// What the threads need to know about where they run.
+pub fn here(paths: Paths) -> Place needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let exe = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } => "sigil" }
+    Place { paths: paths.clone(), vars: std.sys.Env.vars(), exe }
+}
+
+/// A custom config file is `config.yaml` in the Sigil home, which is made when it is first opened.
+priv fn config_path(paths: Paths) -> str needs { std.sys.Fs } {
+    let made: Result<(), Trouble> = try { if !there(paths.config())? { let _ = write_new(paths.config(), "config", "# Sigil settings. `sigil config list` names every key.\n")? } }
+    let _ = made
+    paths.config()
+}
+
+/// Registers the chord in the settings. The old one goes first, since the two may share keys. A
+/// chord that is taken or can't be read leaves the panel without one, so stderr and the panel say so.
+priv fn bind_hotkey(mut r: ui.app.Runner<Win, Msg>, mut p: Panel) needs { ui.WindowHost, std.sys.Stdio } {
+    let want = p.config.now.hotkey.clone()
+    let chord = read_chord(want) catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("sigil panel: hotkey ${want}: ${why}; using ${DEFAULT_CHORD}")
+            read_chord(DEFAULT_CHORD) catch { Refused { .. } => return }
+        }
+    }
+    let bound = false
+    let _ = r.with_window(.Capture, { mut w =>
+        let _ = w.unregister_hotkey(HOTKEY)
+        bound = w.register_hotkey(HOTKEY, chord.code, chord.mods)
+    })
+    if bound { return }
+    std.sys.Stdio.eprintln("sigil panel: ${want} is taken. Set `hotkey` in config.yaml to a free chord.")
+    p.problem = "${want} is taken by another app"
+}
+
+priv const DEFAULT_CHORD: str = "cmd+shift+space"
+
+/// What another `sigil` or a link asked for.
+priv fn answer_door(mut p: Panel, door: sigil.install.Door) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    let any = false
+    while door.take() is .Some(link) {
+        any = true
+        p.now = std.sys.Clock.now()
+        match link {
+            .Summon => p.step(.Summon)
+            .Open { note } => p.work(.OpenNote { id: note.clone() })
+            .Quit => p.step(.Quit)
+        }
+    }
+    any
+}
+
+/// Scrolls the list the least it takes to show the row that was picked, once it has been drawn.
+priv fn show_row(mut r: ui.app.Runner<Win, Msg>, mut p: Panel) needs { ui.WindowHost } {
+    let .Some(row) = p.reveal else { return }
+    let .Some(ix) = r.find_slot(.Capture) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    let list = list_id()
+    let to: Option<f32> = .None
+    if slot.session.scene.rect_of(list) is .Some(l) {
+        let at = slot.session.scene.rect_of(list.child(row))
+        // A thread of an open stream sits one box deeper.
+        if at.is_none() && p.brief.open is .Some(s) { at = slot.session.scene.rect_of(list.child("threads-${s.n}").child("rows").child(row)) }
+        if at is .Some(b) {
+            p.reveal = .None
+            let up = l.y - b.y
+            let down = b.y + b.h - l.y - l.h
+            let now = slot.session.scene.scroll_of(list)
+            if up > 0.0 || b.h > l.h { to = .Some(now - up) } else if down > 0.0 { to = .Some(now + down) }
+        }
+    }
+    r.restore_slot(ix, move slot)
+    if to is .Some(y) {
+        let still = p.reduced
+        let _ = r.send(mut p, .Capture, .Poll, { mut _p, move _m, mut cmds => cmds.animate(list, .Scroll, std.num.max<f32>(y, 0.0), if still { motion.INSTANT } else { motion.GLIDE }) })
+    }
+}
+
+/// Tells the input method where the caret is, so its candidates open under it.
+priv fn place_input(mut r: ui.app.Runner<Win, Msg>, p: Panel) needs { ui.WindowHost } {
+    if !p.keys || !p.shown() { return }
+    let .Some(ix) = r.find_slot(.Capture) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    let field = slot.session.scene.rect_of(field_id())
+    r.restore_slot(ix, move slot)
+    let .Some(f) = field else { return }
+    let e = p.active()
+    let line = (e.caret_line - std.num.min(e.top, e.caret_line)).to_f32() * FIELD_LINE
+    let at = ui.Rect { x: f.x + e.caret_x, y: f.y + line, w: 2.0, h: FIELD_LINE }
+    let _ = r.with_window(.Capture, { mut w => let _ = w.set_ime_cursor(ui.ImeCursor.at(at, 0, 0)) })
+}
+
+pub fn panel() -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, sigil.index.Trash } {
+    try {
+        let paths = Paths.resolve()?
+        paths.ensure()?
+        // The store assumes one writer, so a second panel on a home would write notes twice.
+        let .Some(door) = sigil.install.open_door(paths)? else {
+            std.sys.Stdio.eprintln("sigil panel: another panel already runs on ${paths.home}")
+            return 1
+        }
+        defer door.close()
+        let place = here(paths)
+        provide { sigil.summary.Desk.Thread(paths.clone(), sigil.acp.Shell.of(place.vars.clone())) } { run_panel(paths, place, door)? }
+    } catch { e => { std.sys.Stdio.eprintln("sigil panel: ${e}"); 1 } }
+}
+
+/// The panel as it starts: the draft and the follow-ups that were never saved, and the settings.
+priv fn first_panel(paths: Paths) -> Panel needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Trouble } {
+    // Pending commits are recovered here, so it comes before the writer takes a job.
+    let restored = load_draft(paths) catch { e => { std.sys.Stdio.eprintln("sigil panel: the saved draft was not restored: ${e}"); .None } }
+    let p = Panel.new(restored)?
+    p.unsaved_follow_ups = follow_ups(paths) catch { e => { std.sys.Stdio.eprintln("sigil panel: follow-ups were not restored: ${e}"); [] } }
+    p.reduced = reduces_motion()
+    p.config.stamp = stamp_of(paths.config())
+    p.config.now = Config.load(paths.config())?
+    p.config.started = p.config.now.clone()
+    p
+}
+
+priv fn run_panel(paths: Paths, at: Place, door: sigil.install.Door) -> u8
+    needs { ui.WindowHost, std.sys.Threads, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, sigil.index.Trash, sigil.summary.Desk } fails { Trouble }
+{
+    let p = first_panel(paths)?
+    p.door = .Some(door.fd())
+    p.brief.today.set_config(p.config.now)
+    // What the first summon shows is read while nobody waits for it, and launchd's jobs are made
+    // to match the hooks.
+    p.read_notes()
+    p.work(.ReadThoughts)
+    p.work(.SyncHooks)
+    let lanes = Lanes.open(at)
+    defer lanes.close()
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let ready = false
+    let reshade = 0u64
+    while r.next(mut p, shell, { _w, p, mut v => draw(p, mut v) }, { mut p, move msg, mut cmds => update(mut p, move msg, mut cmds) }) {
+        if r.quit_requested() { p.now = std.sys.Clock.now(); p.step(.Quit) }
+        if !ready {
+            ready = true
+            let fonts = false
+            let _ = r.with_window(.Capture, { mut w => fonts = load_fonts(mut w); clear_backing(mut w) })
+            if !fonts { std.sys.Stdio.eprintln("sigil panel: Inter not found, using the system font") }
+            bind_hotkey(mut r, mut p)
+            p.ruler.host = r.window_handle(.Capture)
+            p.settle()
+        }
+        let had = p.keys
+        let keys = false
+        let _ = r.with_window(.Capture, { mut w => keys = w.panel_has_key_focus() })
+        p.keys = keys
+        let landed = answer_door(mut p, door)
+        while lanes.take() is .Some(done) {
+            p.now = std.sys.Clock.now()
+            p.step(.Did { done: move done })
+            landed = true
+        }
+        if p.brief.today.take() { p.now = std.sys.Clock.now(); p.think_again(); landed = true }
+        let turned = p.visible() && p.spin.moving(p.now)
+        p.spin.tick(p.shown() && p.busy(), std.sys.Clock.now(), p.reduced)
+        if !turned && p.visible() && p.spin.moving(std.sys.Clock.now()) { landed = true }
+        let seen = p.visible() && observe(mut r, mut p)
+        let asked = !p.out.is_empty()
+        if run_out(mut r, mut p, mut lanes, paths) { break }
+        if p.reveal.is_some() && !asked { show_row(mut r, mut p) }
+        place_input(mut r, p)
+        if landed || seen || asked || had != keys {
+            r.invalidate(.Capture)
+            r.wake_now()
+        }
+        // The shadow follows the bar, and once more after the settled frame is on screen.
+        if p.moving() { reshade = 2 }
+        if reshade > 0 {
+            let _ = r.with_window(.Capture, { mut w => clear_backing(mut w) })
+            if !p.moving() { reshade -= 1; r.wake_now() }
+        }
+    }
+    0
+}

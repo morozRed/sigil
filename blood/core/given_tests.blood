@@ -1,0 +1,7 @@
+/// Helpers the tests share.
+namespace sigil
+
+/// The value, or a failed test.
+pub fn got<T>(move o: Option<T>) -> T fails { std.NotFound } {
+    match move o { .Some(v) => v, .None => fail std.NotFound {} }
+}

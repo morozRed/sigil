@@ -1,5 +1,7 @@
 # How the Sigil v1 plan was chosen
 
+> This is the record of the Rust version, up to 0.1.3. Sigil 0.2.0 is written in Blood. See the [agent guide](../AGENTS.md) for how to work on it.
+
 > Historical record of the arena on 8 Nov 2026. `plan.md` has changed since. It now has 18 PRs, notes live under `~/.sigil/notes` with the index in `~/.sigil/state`, the panel is a single-line field that follows `docs/design/summon.html`, and Rune is pinned to upstream `dev` at its tip, `e970367b` when last checked. Where this file and `plan.md` differ, `plan.md` is right.
 
 `plan.md` came out of a three-way arena on 8 Nov 2026. Each candidate got the same brief, the Sigil README, the Cowl, Scry and Sigil research doc, and Rune at local `744878c9`.

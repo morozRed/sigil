@@ -1,0 +1,224 @@
+/// `sigil index`, `sigil search`, `sigil show` and `sigil rm`.
+namespace sigil.index
+
+/// Prints what a command made. A reader that closed the pipe has what it wanted.
+priv fn print_out(name: str, text: str) -> u8 needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text) catch { std.sys.IoError { kind, .. } => return failed(name, "stdout: ${kind.message()}") }
+    0
+}
+
+priv fn failed(name: str, why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("sigil ${name}: ${why}"); 1 }
+
+/// A core error as one line, so a command can fail in one way.
+priv fn plain<T>(move r: Result<T, sigil.Trouble>) -> T fails { sigil.Refused } {
+    match move r { .Ok(v) => v, .Err(e) => fail sigil.Refused { why: "${e}" } }
+}
+
+priv fn note_report(name: str, r: Report) needs { std.sys.Stdio } {
+    for s in r.skipped { std.sys.Stdio.eprintln("sigil ${name}: skipped ${s.path}: ${s.reason}") }
+}
+
+/// Manage the search index in state/index.sqlite, which Sigil derives from notes/.
+@derive(cli.Command, Copy)
+@cli.Command(name: "sigil index")
+priv enum IndexArgs {
+    /// Build the index again from every note.
+    Rebuild
+}
+
+pub fn index(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let _ = cli.parse<IndexArgs>(args) catch { u => return cli.report(move u) }
+    try {
+        let p = sigil.Paths.resolve()?
+        let t = std.time.Timer.start()
+        let r = rebuild(p)?
+        let took = t.elapsed_ms()
+        note_report("index", r)
+        print_out("index", "indexed ${r.added} of ${r.notes} notes in ${took} ms\n")
+    } catch { e => failed("index", "${e}") }
+}
+
+/// Search notes. Each word matches as a prefix, and every word must match.
+@derive(cli.Command)
+@cli.Command(name: "sigil search")
+priv struct SearchArgs {
+    @cli.Command(positional: true, value_name: "TERMS", help: "Words to find. Search syntax in them is plain text. Put `--` before words that start with `-`. With only `--json` or a filter, it lists the newest notes")
+    terms: Vec<str>
+    @cli.Command(value_name: "KIND", help: "Only notes of this kind: scrap (a capture), agent_session or hook_output. Repeat to allow more kinds")
+    kind: Vec<str>
+    @cli.Command(value_name: "WHEN", help: "Only notes created at or after this time: today, yesterday, a span back from now such as 3h, 2d or 1w, a date such as 2026-11-17 (its local midnight), or an RFC 3339 time")
+    since: Option<str>
+    @cli.Command(value_name: "WHEN", help: "Only notes created before this time. Takes the same forms as `--since`, and a day includes that whole day")
+    until: Option<str>
+    @cli.Command(value_name: "STREAM", help: "Only notes cited by threads of this stream in the saved Summary. Matches the name whatever its case, in full if any stream has it, else any part of it")
+    stream: Option<str>
+    @cli.Command(value_name: "LIMIT", default: "20", help: "Print at most this many hits")
+    limit: u64
+    @cli.Command(help: "Print the hits as a JSON array")
+    json: bool
+    @cli.Command(help: "Print reconcile_ms (opening the index included) and query_ms to stderr")
+    timing: bool
+}
+
+priv fn bad_value(text: str, flag: str, why: str) -> cli.Usage {
+    cli.refuse("error: invalid value '${text}' for '${flag}': ${why}\n\nFor more information, try '--help'.\n")
+}
+
+priv fn when_arg(text: Option<str>, flag: str, day_end: bool) -> Option<std.time.Timestamp> needs { std.sys.Clock } fails { cli.Usage } {
+    let .Some(s) = text else { return .None }
+    .Some(read_when(s, day_end) catch { sigil.Refused { why } => fail bad_value(s, "--${flag} <WHEN>", why) })
+}
+
+priv fn query_of(a: SearchArgs) -> Query needs { std.sys.Clock } fails { cli.Usage } {
+    if a.terms.is_empty() && a.kind.is_empty() && a.since.is_none() && a.until.is_none() && a.stream.is_none() && !a.json {
+        fail cli.refuse("error: the following required arguments were not provided:\n  <TERMS>...\n\nUsage: sigil search <TERMS>...\n\nFor more information, try '--help'.\n")
+    }
+    let kinds: Vec<sigil.Kind> = []
+    for k in a.kind {
+        match k {
+            "scrap" => kinds.push(.Scrap)
+            "agent_session" => kinds.push(.AgentSession)
+            "hook_output" => kinds.push(.HookOutput)
+            _ => fail bad_value(k, "--kind <KIND>", "expected scrap, agent_session or hook_output")
+        }
+    }
+    // A stream narrows after the query, so the limit applies to what is left.
+    let limit: Option<u64> = if a.stream.is_some() { .None } else { .Some(a.limit) }
+    Query { terms: std.text.join(a.terms, " "), kinds, since: when_arg(a.since, "since", false)?, until: when_arg(a.until, "until", true)?, limit }
+}
+
+pub fn search_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let a = cli.parse<SearchArgs>(args) catch { u => return cli.report(move u) }
+    let q = query_of(a) catch { u => return cli.report(move u) }
+    try {
+        let p = plain(try sigil.Paths.resolve())?
+        let cited: Option<Vec<str>> = match a.stream { .Some(name) => .Some(cited_by(p, name)?), .None => .None }
+        let t = std.time.Timer.start()
+        let found = plain(try search(p, q))?
+        let all_ns = t.elapsed_ns()
+        if found.report.reset is .Some(why) { std.sys.Stdio.eprintln("sigil search: rebuilt ${index_file(p)} because ${why}") }
+        note_report("search", found.report)
+        if found.report.unsaved is .Some(why) { std.sys.Stdio.eprintln("sigil search: the index could not be used, so this search read every note: ${why}") }
+        if a.timing { std.sys.Stdio.eprintln("reconcile_ms=${in_ms(all_ns.saturating_sub(found.query_ns))} query_ms=${in_ms(found.query_ns)}") }
+        let hits = found.hits.clone()
+        if cited is .Some(keys) {
+            hits.retain({ h => keys.contains(match h.id { .Some(id) => id.text.clone(), .None => below(h.path, p.notes) }) })
+            hits.truncate(a.limit)
+        }
+        if a.json { return print_out("search", "${hits_json(hits)}\n") }
+        if hits.is_empty() { std.sys.Stdio.eprintln("sigil search: no notes match") }
+        let out = ""
+        for h in hits {
+            let at = std.time.at_offset(h.created, offset(h.created.ns / 1_000_000_000))
+            out.push("${h.snippet}\n  ${std.time.format_civil(at, "%Y-%m-%d %H:%M")}  ${below(h.path, p.home)}\n")
+        }
+        print_out("search", out)
+    } catch { sigil.Refused { why } => failed("search", why) }
+}
+
+/// Nanoseconds as milliseconds with three decimals.
+priv fn in_ms(ns: u64) -> str {
+    let us = ns / 1000
+    let part = "${us % 1000}"
+    "${us / 1000}.${"0".repeat(3 - part.len())}${part}"
+}
+
+/// `path` without `root` in front, when it is there.
+priv fn below(path: str, root: str) -> str { if path.starts_with("${root}/") { path[root.len() + 1..].clone() } else { path.clone() } }
+
+// The part of the Summary's saved state that `--stream` reads. Formats 5 and 6 agree on it.
+@derive(std.Json)
+priv struct Stream { id: u64, name: str }
+@derive(std.Json)
+priv struct NoteKey { id: Option<str> = .None, path: Option<str> = .None }
+@derive(std.Json)
+priv struct Cite { key: NoteKey }
+@derive(std.Json)
+priv struct Thread { stream: Option<u64> = .None, cites: Vec<Cite> }
+@derive(std.Json)
+priv struct Summary { format: u64 = 0, streams: Vec<Stream> = [], threads: Vec<Thread> = [] }
+
+/// The notes that threads of the named streams rest on: a note's id, or its path below the notes folder
+/// when it has none. A stream with exactly this name wins over ones that only contain it.
+pub fn cited_by(p: sigil.Paths, name: str) -> Vec<str> needs { std.sys.Fs } fails { sigil.Refused } {
+    // A state that cannot be read is no state: the next `sigil summary` builds it again.
+    let state = try { std.json.decode<Summary>(sigil.read_file(std.path.join(p.state, "summary/state.json"))? ?? "{}")? } catch { _ => Summary {} }
+    if (state.format != 5 && state.format != 6) || state.streams.is_empty() { fail sigil.Refused { why: "the Summary has no streams yet; `sigil summary` builds them" } }
+    let wanted = std.text.lower(name.trim())
+    let ids = [s.id for s in state.streams if std.text.lower(s.name) == wanted]
+    if ids.is_empty() && !wanted.is_empty() { ids = [s.id for s in state.streams if std.text.lower(s.name).contains(wanted)] }
+    if ids.is_empty() { fail sigil.Refused { why: "no stream matches \"${name}\"; the streams are ${std.text.join([s.name.clone() for s in state.streams], ", ")}" } }
+    let out: Vec<str> = []
+    for t in state.threads {
+        let .Some(id) = t.stream else { continue }
+        if !ids.contains(id) { continue }
+        for c in t.cites { if c.key.id is .Some(key) { out.push(key.clone()) } else if c.key.path is .Some(key) { out.push(key.clone()) } }
+    }
+    out
+}
+
+/// Print a note as it is saved, frontmatter and all.
+@derive(cli.Command)
+@cli.Command(name: "sigil show")
+priv struct ShowArgs {
+    @cli.Command(positional: true, value_name: "NOTE", help: "The note's id from its frontmatter, or its path (relative paths also try the Sigil home)")
+    note: str
+    @cli.Command(help: "Print only the body")
+    body: bool
+}
+
+/// The note an id or a path names. A relative path that names nothing from here is tried from `roots`.
+priv fn locate(p: sigil.Paths, target: str, roots: [str]) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    if id_of(.Some(target.clone())) is .Some(id) { return sigil.find_note(p, id)? }
+    if target.starts_with("/") || is_there(target) { return target.clone() }
+    for root in roots {
+        let path = std.path.join(root, target)
+        if is_there(path) { return path }
+    }
+    target.clone()
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    let st: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.lstat(path)? }
+    st.is_ok()
+}
+
+pub fn show(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let a = cli.parse<ShowArgs>(args) catch { u => return cli.report(move u) }
+    try {
+        let p = sigil.Paths.resolve()?
+        let path = locate(p, a.note, [p.home.clone()])?
+        let found = sigil.read_note(path)?
+        if found.parsed.warning(path) is .Some(why) { std.sys.Stdio.eprintln("sigil show: warning: ${why}") }
+        if a.body { print_out("show", found.parsed.body()) } else { print_out("show", found.text) }
+    } catch { e => failed("show", "${e}") }
+}
+
+/// Move a note to the macOS Trash. Agent session notes and files outside the notes folder are refused.
+@derive(cli.Command)
+@cli.Command(name: "sigil rm")
+priv struct RmArgs {
+    @cli.Command(positional: true, value_name: "TARGET", help: "Note ULID or path inside your notes directory")
+    target: str
+    @cli.Command(help: "Unlink directly instead of moving to macOS Trash")
+    permanent: bool
+}
+
+pub fn rm(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, Trash } {
+    let a = cli.parse<RmArgs>(args) catch { u => return cli.report(move u) }
+    try {
+        let p = plain(try sigil.Paths.resolve())?
+        // The home too, since `sigil search` prints paths below it.
+        let target = plain(try locate(p, a.target, [p.notes.clone(), p.home.clone()]))?
+        let path = removable(p, target)?
+        if a.permanent {
+            plain(try sigil.remove_file(path))?
+            plain(try sigil.sync_dir(sigil.folder(path)))?
+        } else { let _ = trash_note(path, std.sys.Env.var_non_empty("SIGIL_TRASH_DIR"))? }
+        let code = print_out("rm", "${if a.permanent { "removed" } else { "trashed" }} ${target}\n")
+        // The note is gone either way, and the next search brings a stale index up to date.
+        let updated: Result<Report, sigil.Trouble> = try { refresh(p)? }
+        if updated is .Err(e) { std.sys.Stdio.eprintln("sigil rm: warning: the index was not updated: ${e}") }
+        code
+    } catch { sigil.Refused { why } => failed("rm", why) }
+}

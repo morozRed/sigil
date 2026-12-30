@@ -1,0 +1,133 @@
+namespace sigil.agents
+
+priv fn at(s: i64) -> std.time.Timestamp { std.time.Timestamp { ns: (1_794_000_000 + s) * 1_000_000_000 } }
+priv fn home() -> sigil.Paths { sigil.Paths { home: "/h", notes: "/h/notes", state: "/h/state" } }
+priv fn note_id(n: u8) -> sigil.NoteId { sigil.NoteId.from_parts(1_762_681_272_000, Vec.filled(16, n)) }
+
+priv fn event(kind: Kind, s: i64) -> Event {
+    Event { tool: .ClaudeCode, session: "s1", cwd: "/w/rune", transcript: .None, kind: kind.clone(), at: at(s) }
+}
+priv fn prompt(text: str) -> Kind { Kind.Prompted { prompt: .Some(text.clone()) } }
+priv fn stop() -> Kind { Kind.TurnDone { interrupted: false, reply: .Some("Done.") } }
+
+/// The session after each kind in turn, one second apart.
+priv fn walk(kinds: Vec<Kind>) -> Live {
+    let l = Live.start(event(kinds[0], 0), .None, note_id(1))
+    for i in 1..kinds.len() { if l.apply(event(kinds[i], i.to_i64())) is .Some(next) { l = next.clone() } }
+    l
+}
+
+priv fn read(tool: sigil.Tool, name: str, more: str) -> Result<Kind, sigil.Refused> {
+    try { Event.read(tool, "{\"hook_event_name\":\"${name}\",\"session_id\":\"s1\",\"cwd\":\"/w\"${more}}", at(0))?.kind }
+}
+
+test "each hook of both tools maps to its kind" {
+    assert read(.ClaudeCode, "UserPromptSubmit", ",\"prompt\":\"hi\"") == .Ok(prompt("hi"))
+    assert read(.Codex, "PermissionRequest", ",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}") == .Ok(Kind.NeedsYou { ask: .Some("Bash: ls") })
+    assert read(.ClaudeCode, "PermissionRequest", ",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"Which?\"}]}") == .Ok(Kind.NeedsYou { ask: .Some("AskUserQuestion: Which?") })
+    assert read(.Codex, "PostToolUse", "") == .Ok(.Resumed) && read(.ClaudeCode, "PostToolUseFailure", "") == .Ok(.Resumed)
+    assert read(.Codex, "Stop", ",\"last_assistant_message\":\"ok\"") == .Ok(Kind.TurnDone { interrupted: false, reply: .Some("ok") })
+    assert read(.Codex, "Interrupt", "") == .Ok(Kind.TurnDone { interrupted: true, reply: .None })
+    assert read(.ClaudeCode, "SessionEnd", ",\"reason\":\"exit\"") == .Ok(Kind.Ended { reason: "exit" })
+    assert read(.ClaudeCode, "SessionEnd", "") == .Ok(Kind.Ended { reason: "other" })
+    // These would show a wrong state, and each tool has events the other lacks.
+    for name in ["Notification", "SessionStart", "Interrupt"] { assert read(.ClaudeCode, name, "").is_err() }
+    assert read(.Codex, "PostToolUseFailure", "").is_err()
+    // A detail of another type costs the detail and not the event.
+    assert read(.ClaudeCode, "UserPromptSubmit", ",\"prompt\":[1]") == .Ok(Kind.Prompted { prompt: .None })
+    assert read(.ClaudeCode, "PermissionRequest", ",\"tool_name\":7,\"tool_input\":3") == .Ok(Kind.NeedsYou { ask: .None })
+}
+
+test "broken payloads and session ids that could leave the folder are refused" {
+    for bad in ["", "not json", "[]", "{}", "{\"hook_event_name\":\"Stop\",\"session_id\":\"a\"}", "{\"hook_event_name\":\"Stop\",\"session_id\":\"../x\",\"cwd\":\"/\"}", "{\"hook_event_name\":\"Stop\",\"session_id\":\"\",\"cwd\":\"/\"}"] {
+        let got: Result<Event, sigil.Refused> = try { Event.read(.ClaudeCode, bad, at(0))? }
+        assert got is .Err(e) && e.why.contains("does not parse")
+    }
+}
+
+test "an excerpt is one bounded line" {
+    assert excerpt("  a\n\n b\tc ", 160) == .Some("a b c") && excerpt(" \n ", 160).is_none()
+    let long = sigil.got(excerpt("é".repeat(400), LINE_MAX))?
+    let n = 0u64
+    for _ in long.chars() { n += 1 }
+    assert n == LINE_MAX && long.ends_with("…")
+}
+
+test "a session walks its states and keeps what it was asked" {
+    let l = walk([prompt("fix it"), Kind.NeedsYou { ask: .Some("Bash: ls") }])
+    assert l.state == .WaitingOnYou && l.since == at(1) && l.detail.ask == .Some("Bash: ls") && l.detail.prompt == .Some("fix it")
+    l = walk([prompt("fix it"), Kind.NeedsYou { ask: .Some("Bash: ls") }, .Resumed])
+    assert l.state == .Running && l.detail.ask.is_none() && l.detail.turn_started == .Some(at(0))
+    l = walk([prompt("fix it"), .Resumed, stop()])
+    assert l.state == State.Done { why: .Stopped } && l.since == at(2) && l.started == at(0) && l.detail.reply == .Some("Done.")
+    assert walk([Kind.Ended { reason: "exit" }]).state == State.Done { why: Why.Ended { reason: "exit" } }
+    assert walk([prompt("a"), Kind.TurnDone { interrupted: true, reply: .None }]).state == State.Done { why: .Interrupted }
+}
+
+test "an event that changes nothing, or is older than the last, is dropped" {
+    let l = walk([prompt("a")])
+    assert l.apply(event(.Resumed, 5)).is_none()
+    assert walk([prompt("a"), stop()]).apply(event(prompt("late"), 0)).is_none()
+    // A prompt queued while the turn runs is new, but the turn is not.
+    let queued = sigil.got(l.apply(event(prompt("b"), 9)))?
+    assert queued.detail.prompt == .Some("b") && queued.since == at(0) && queued.detail.turn_started == .Some(at(0)) && queued.last_event == at(9)
+}
+
+test "a session silent for a day is stale until its next event" {
+    let l = walk([prompt("a"), Kind.NeedsYou { ask: .Some("x") }])
+    let day = 86_400i64
+    l.expire(at(day))
+    assert l.state == .WaitingOnYou
+    l.expire(at(day + 1))
+    assert l.state == State.Done { why: .Stale } && l.since == at(1) && l.detail.ask.is_none()
+    assert sigil.got(l.apply(event(prompt("back"), day + 2)))?.state == .Running
+}
+
+test "a live file reads back, also one from before details were kept" {
+    let l = Live { branch: .Some("router"), ..walk([prompt("a"), Kind.Ended { reason: "exit" }]) }
+    provide { std.sys.MemFs } {
+        put_live(home(), l)?
+        assert live_path(home(), .ClaudeCode, "s1") == "/h/state/agents/claude-code-s1.json"
+        assert get_live(home(), .ClaudeCode, "s1")? == .Some(l)
+        assert std.sys.Fs.read_text("/h/state/agents/claude-code-s1.json")?.contains("\"reason\": \"session_end:exit\"")
+        assert get_live(home(), .Codex, "s1")?.is_none()
+    }
+    let old = "{\"tool\":\"codex\",\"session\":\"s2\",\"cwd\":\"/w\",\"state\":\"running\",\"since\":\"2026-11-09T09:41:12Z\",\"started\":\"2026-11-09T09:41:12Z\",\"last_event\":\"2026-11-09T09:41:12Z\",\"note\":\"${note_id(1)}\"}"
+    let read = Live.read(old)?
+    assert read.detail == Detail {} && read.branch.is_none() && read.state == .Running
+    assert (try Live.read(old.replace("\"s2\"", "\"../s2\""))).is_err() && (try Live.read(old.replace("running", "done"))).is_err()
+}
+
+test "loading names damaged files, keeps the rest and never waits on a pipe" {
+    provide { std.sys.MemFs } {
+        assert load_live(home(), at(0))? == Loaded {}
+        put_live(home(), Live { last_event: at(40_000), ..walk([prompt("a")]) })?
+        put_live(home(), Live { session: "s2", last_event: at(50_000), ..walk([prompt("a"), stop()]) })?
+        std.sys.Fs.write("/h/state/agents/codex-bad.json", [123u8, 32])?
+        std.sys.Fs.write("/h/state/agents/.x.json", [123u8])?
+        let all = load_live(home(), at(10))?
+        assert [l.session.clone() for l in all.sessions] == ["s2", "s1"]
+        assert all.damaged.len() == 1 && "${all.damaged[0]}".starts_with("/h/state/agents/codex-bad.json: ")
+        // A finished session leaves the list after a day.
+        assert [l.session.clone() for l in recent_live(home(), at(86_402))?.sessions] == ["s1"]
+    }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-live")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let p = sigil.Paths { home: "", notes: "", state: dir.path() }
+        sigil.make_dir("${p.state}/agents")?
+        let mkfifo = std.sys.command("/usr/bin/mkfifo")
+        mkfifo.args = ["${p.state}/agents/codex-pipe.json"]
+        let _ = std.sys.Process.run(mkfifo)?
+        let all = load_live(p, at(0))?
+        assert all.damaged.len() == 1 && "${all.damaged[0]}".ends_with("not a regular file")
+    }
+}
+
+test "the table lines up and the JSON is a list" {
+    let a = walk([prompt("a")])
+    let b = Live { tool: .Codex, cwd: "/w/sigil/", state: .WaitingOnYou, since: at(228), ..a.clone() }
+    assert live_table([a, b], at(240)) == "claude-code  running         rune   4m\ncodex        waiting on you  sigil  12s\n"
+    assert live_json([]) == "[]\n" && live_table([], at(0)) == ""
+    assert elapsed(-5) == "0s" && elapsed(3_600_000_000_000) == "1h" && elapsed(172_800_000_000_000) == "2d"
+}

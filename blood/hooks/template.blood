@@ -1,0 +1,152 @@
+/// The `{{name}}` variables of a hook, and what fills them.
+namespace sigil.hooks
+
+/// Of one note, and of all notes or runs together, in bytes.
+priv const NOTE_PART: u64 = 32_768
+priv const WHOLE_PART: u64 = 131_072
+/// Notes larger than this are left out.
+priv const BIGGEST_NOTE: u64 = 67_108_864
+
+/// Where the values of one run come from. The two that read many files are read once.
+pub struct Values {
+    paths: sigil.Paths
+    hook: str
+    run: str
+    /// The scheduled time for a scheduled run, so a late one still writes about its own day.
+    at: std.time.Timestamp
+    notes: Option<(str, str)> = .None
+    runs: Option<str> = .None
+}
+
+priv fn Values.simple(v: Values, name: str) -> Option<str> needs { std.sys.Clock } {
+    match name {
+        "date" => .Some(std.time.format_civil(local(v.at), "%F"))
+        "time" => .Some(std.time.format_civil(local(v.at), "%H:%M"))
+        "hook" => .Some(v.hook.clone())
+        "run" => .Some(v.run.clone())
+        _ => .None
+    }
+}
+
+priv fn Values.lookup(mut v: Values, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Trouble } {
+    match name {
+        "notes.since(yesterday)" | "sessions.since(yesterday)" => {
+            let found = match v.notes { .Some(n) => n.clone(), .None => recent_notes(v.paths, window(v.at))? }
+            v.notes = .Some(found.clone())
+            .Some(if name.starts_with("notes") { found.0 } else { found.1 })
+        }
+        "runs.since(yesterday)" => {
+            let found = match v.runs { .Some(r) => r.clone(), .None => recent_runs(v.paths, window(v.at)) }
+            v.runs = .Some(found.clone())
+            .Some(found)
+        }
+        _ => v.simple(name)
+    }
+}
+
+/// A template cut into its text and its variable names, in turn, starting with text.
+priv fn cut_template(text: str) -> Vec<str> fails { sigil.Refused } {
+    let out: Vec<str> = []
+    let at = 0u64
+    loop {
+        let open = text.find_from("{{", at) catch { std.NotFound { .. } => break }
+        let close = text.find_from("}}", open + 2) catch { std.NotFound { .. } => fail refuse("{{ at byte ${open} is never closed") }
+        out.push(text[at..open].clone())
+        out.push(text[open + 2..close].trim())
+        at = close + 2
+    }
+    out.push(text[at..].clone())
+    out
+}
+
+/// The template filled in, cut at every `{{split}}`. Whoever joins the parts puts the value in as
+/// it is, so a reply that holds `{{date}}` keeps it.
+pub fn Values.fill(mut v: Values, template: str, split: Option<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Refused, sigil.Trouble } {
+    let out: Vec<str> = []
+    let now = ""
+    let is_name = false
+    for piece in cut_template(template)? {
+        if !is_name { now.push(piece) }
+        else if split is .Some(x) && x == piece { out.push(now); now = "" }
+        else { now.push(v.lookup(piece)? ?? fail refuse("unknown variable {{${piece}}}")) }
+        is_name = !is_name
+    }
+    out.push(now)
+    out
+}
+
+/// The template filled in.
+pub fn Values.fill_text(mut v: Values, template: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Refused, sigil.Trouble } {
+    std.text.join(v.fill(template, .None)?, "")
+}
+
+/// A note's path filled in, from the variables that cost nothing.
+pub fn Values.fill_path(v: Values, template: str) -> str needs { std.sys.Clock } fails { sigil.Refused } {
+    let out = ""
+    let is_name = false
+    for piece in cut_template(template)? {
+        if is_name { out.push(v.simple(piece) ?? fail refuse("unknown variable {{${piece}}}")) } else { out.push(piece) }
+        is_name = !is_name
+    }
+    check_note_path(out)?
+    out
+}
+
+/// Yesterday's local day. On Monday it starts with Friday.
+priv fn window(at: std.time.Timestamp) -> (std.time.Timestamp, std.time.Timestamp) needs { std.sys.Clock } {
+    let today = local(at).date
+    let back = if weekday_no(today) == 0 { 3i64 } else { 1 }
+    (instant_of(std.time.add_days(today, -back), 0), instant_of(today, 0))
+}
+
+priv struct Recent { created: std.time.Timestamp, path: str, session: bool, body: str }
+
+/// The notes made in the window, newest first, as (notes, agent sessions). A note that cannot be
+/// read is left out, so one broken file does not stop the hook.
+priv fn recent_notes(p: sigil.Paths, w: (std.time.Timestamp, std.time.Timestamp)) -> (str, str) needs { std.sys.Fs } fails { sigil.Trouble } {
+    let found: Vec<Recent> = []
+    for path in sigil.markdown_below(p.notes)? {
+        let read: Result<Option<Recent>, sigil.Trouble> = try { read_recent(path)? }
+        if read is .Ok(.Some(r)) { if r.created >= w.0 && r.created < w.1 { found.push(r.clone()) } }
+    }
+    std.sort.sort_by_key(mut found, { r => (-r.created.ns, r.path.clone()) })
+    let out = ("", "")
+    for r in found {
+        let part = "\n---\n${std.time.format_rfc3339(r.created)}\n${r.body}\n"
+        if r.session { if out.1.len() < WHOLE_PART { out.1.push(part) } } else if out.0.len() < WHOLE_PART { out.0.push(part) }
+    }
+    out
+}
+
+priv fn read_recent(path: str) -> Option<Recent> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let .Some(text) = sigil.read_regular(path, BIGGEST_NOTE)? else { return .None }
+    let parsed = sigil.parse_note(text) catch { sigil.Refused { .. } => sigil.Parsed.Bare { body: text.clone() } }
+    let created = match parsed {
+        .Note { note } => note.created
+        _ => match parsed.id() {
+            .Some(id) => id.created()
+            .None => (std.sys.Fs.lstat(path) catch { e => fail sigil.trouble(e, path) }).modified
+        }
+    }
+    let session = if parsed is .Note { note } { note.kind == .AgentSession } else { false }
+    let whole = parsed.body()
+    // The cap covers the file, so the frontmatter counts.
+    let room = NOTE_PART - std.num.min(NOTE_PART, text.len() - whole.len())
+    let end = std.num.min(room, whole.len())
+    while !whole.is_char_boundary(end) { end -= 1 }
+    .Some(Recent { created, path: path.clone(), session, body: whole[..end].trim() })
+}
+
+/// The log rows of every hook's runs that started in the window.
+priv fn recent_runs(p: sigil.Paths, w: (std.time.Timestamp, std.time.Timestamp)) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let log = RunLog.new(p)
+    let out = ""
+    for hook in log.hooks() {
+        for r in log.records(hook).records {
+            if r.started < w.0 || r.started >= w.1 { continue }
+            out.push("${r.row()}\n")
+            if out.len() >= WHOLE_PART { return out }
+        }
+    }
+    out
+}

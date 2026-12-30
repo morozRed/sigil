@@ -1,0 +1,138 @@
+/// How captures hang together: explicit follow-ups, and notes that share uncommon words. Shared
+/// words only propose a detour. They never write anything or join two histories.
+namespace sigil
+
+@derive(Copy, Eq) pub enum Thinks { Question, Idea, Decision, Task, Closed, Plain }
+
+const DECIDED: [str; 6] = ["decided ", "we decided ", "decision:", "i decided ", "we chose ", "i chose "]
+const SUPPOSED: [str; 6] = ["idea:", "maybe ", "what if ", "could try ", "try ", "we could "]
+
+priv fn begins(line: str, with: [str]) -> bool {
+    for w in with { if line.starts_with(w) { return true } }
+    false
+}
+
+/// What sort of thought a capture is, by its intent and its first words.
+pub fn thinks(c: sigil.index.Capture) -> Thinks {
+    let line = c.title.trim().lower()
+    if c.intent == Option.Some(Intent.Done) || begins(line, ["done:", "dropped:"]) { return .Closed }
+    if c.intent == Option.Some(Intent.Question) || line.ends_with("?") || line.ends_with("？") { return .Question }
+    if begins(line, DECIDED) { return .Decision }
+    if begins(line, SUPPOSED) { return .Idea }
+    if c.intent == Option.Some(Intent.Todo) { .Task } else { .Plain }
+}
+
+/// The thread title a capture closes, such as `Done: <title>`.
+pub fn closes_title(text: str) -> Option<str> {
+    for mark in ["Done: ", "Dropped: "] {
+        if text.starts_with(mark) { let title = text[mark.len()..].trim().clone(); return if title.is_empty() { .None } else { .Some(title) } }
+    }
+    .None
+}
+
+const COMMON: str = " about after again already another before being better could doing first going great having ideas later maybe might needs should something still their there these think those today tomorrow trying using want wants where which would working thing things really started finished update change changes "
+const MOST_WORDS: u64 = 20
+
+/// The words of a title that say what it is about, sorted, each once.
+priv fn telling_words(title: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let letters = 0u64
+    let any = false
+    for c in "${title} ".chars() {
+        if std.text.is_alphanumeric(c) { std.text.push_char(mut word, c); letters += 1; any = any || std.text.is_alphabetic(c); continue }
+        if letters >= 5 && any { let w = word.lower(); if !COMMON.contains(" ${w} ") { out.push(w) } }
+        word = ""
+        letters = 0
+        any = false
+    }
+    out.sort()
+    let once: Vec<str> = []
+    for w in out { if once.is_empty() || once[once.len() - 1] != w { once.push(w.clone()) } }
+    once.truncate(MOST_WORDS)
+    once
+}
+
+/// Every capture, newest first, and how they hang together.
+pub struct Thoughts {
+    pub notes: Vec<sigil.index.Capture> = []
+    /// Where a note stands in `notes`.
+    pub at: Map<NoteId, u64> = Map.new<NoteId, u64>()
+    priv children: Map<NoteId, Vec<NoteId>> = Map.new<NoteId, Vec<NoteId>>()
+    /// Notes that share uncommon words with one, the closest first.
+    pub alike: Map<NoteId, Vec<NoteId>> = Map.new<NoteId, Vec<NoteId>>()
+}
+
+const MOST_ALIKE: u64 = 6
+
+pub fn Thoughts.of(move notes: Vec<sigil.index.Capture>) -> Thoughts {
+    let t = Thoughts {}
+    let words = Map.new<str, Vec<u64>>()
+    for i in 0..notes.len() {
+        let c = notes[i]
+        let .Some(id) = c.id else { continue }
+        let _ = t.at.put(id.clone(), i)
+        if c.parent is .Some(up) { t.children.push_entry(up.clone(), id.clone()) }
+        if c.separate || thinks(c) == .Closed { continue }
+        for w in telling_words(c.title) { words.push_entry(w.clone(), i) }
+    }
+    // Very frequent words say little, and would make the work grow with the square of the notes.
+    let limit = std.num.max(10, std.num.min(32, notes.len() / 10))
+    let scores = Map.new<u64, Map<u64, u64>>()
+    for places in words.values() {
+        if places.len() < 2 || places.len() > limit { continue }
+        for a in places { for b in places {
+            if a == b { continue }
+            let slot = scores.ensure_default(a)
+            scores.with_value_mut(slot, { mut m => let one = m.ensure_default(b); m.with_value_mut(one, { mut n => n += 1 }) })
+        } }
+    }
+    for (i, found) in scores.entries() {
+        let ranked = [(other, score) for (other, score) in found.entries() if score >= 2]
+        if ranked.is_empty() { continue }
+        ranked.sort_by({ a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } })
+        let near: Vec<NoteId> = []
+        for (other, _) in ranked { if near.len() < MOST_ALIKE { if notes[other].id is .Some(id) { near.push(id.clone()) } } }
+        if notes[i].id is .Some(id) { let _ = t.alike.put(id.clone(), near) }
+    }
+    t.notes = move notes
+    t
+}
+
+pub fn Thoughts.get(t: Thoughts, id: NoteId) -> Option<sigil.index.Capture> {
+    match t.at.lookup(id) { .Some(i) => .Some(t.notes[i].clone()), .None => .None }
+}
+
+/// Grows `ids` by every explicit link, in both directions. A missing parent ends a chain.
+pub fn Thoughts.link(t: Thoughts, mut ids: Set<NoteId>) {
+    let todo = ids.items()
+    while !todo.is_empty() {
+        let id = todo.pop() catch { std.NotFound { .. } => return }
+        let next = t.children.lookup(id) ?? []
+        if t.get(id) is .Some(c) { if c.parent is .Some(up) { if t.at.contains(up) { next.push(up.clone()) } } }
+        for n in next { if ids.insert(n.clone()) { todo.push(n.clone()) } }
+    }
+}
+
+/// The note a chain of follow-ups starts with, or none where the chain was cut or goes in a ring.
+pub fn Thoughts.root(t: Thoughts, id: NoteId) -> Option<NoteId> {
+    let at = id.clone()
+    let seen = Set.new<NoteId>()
+    while seen.insert(at.clone()) {
+        let .Some(c) = t.get(at) else { return .None }
+        if c.separate { return .None }
+        let .Some(up) = c.parent else { return .Some(at) }
+        at = up.clone()
+    }
+    .None
+}
+
+/// Oldest first, and only the notes that are there.
+pub fn Thoughts.in_order(t: Thoughts, ids: Set<NoteId>) -> Vec<NoteId> {
+    let places = [t.at.lookup(id) ?? 0 for id in ids.items() if t.at.contains(id)]
+    places.sort()
+    places.reverse()
+    let out: Vec<NoteId> = []
+    for i in places { if t.notes[i].id is .Some(id) { out.push(id.clone()) } }
+    out
+}

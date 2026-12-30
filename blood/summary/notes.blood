@@ -1,0 +1,88 @@
+/// The notes the Summary reads, what a "Done: <title>" note means, and the way back from a cite to
+/// its file.
+namespace sigil.summary
+
+/// One note as a run finds it.
+@derive(Eq)
+pub struct Listed {
+    pub key: NoteKey
+    pub kind: sigil.Kind
+    pub created: std.time.Timestamp
+    /// When its file last changed.
+    pub modified: std.time.Timestamp
+    pub parsed: sigil.Parsed
+}
+
+/// `whole` is false when a note may be missing from `notes`: a file could not be read, or the
+/// folder is not there, as on an unmounted drive. Such a listing never says a note is gone.
+@derive(Eq)
+pub struct Listing { pub notes: Vec<Listed>, pub whole: bool }
+
+/// The most of one note that is read. A prompt takes less than this of any of them.
+priv const MAX_NOTE: u64 = 24_000
+
+/// Every note under the notes folder.
+pub fn list_notes(p: sigil.Paths) -> Listing needs { std.sys.Fs } fails { sigil.Trouble } {
+    let out = Listing { notes: [], whole: sigil.there(p.notes)? }
+    for path in sigil.markdown_below(p.notes)? {
+        let one: Result<Option<Listed>, sigil.Trouble> = try { list_one(p, path)? }
+        match one { .Ok(.Some(n)) => out.notes.push(n.clone()), _ => out.whole = false }
+    }
+    out
+}
+
+priv fn list_one(p: sigil.Paths, path: str) -> Option<Listed> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let at = std.sys.Fs.lstat(path) catch { e => fail sigil.trouble(e, path) }
+    let .Some(text) = read_head(path, MAX_NOTE)? else { return .None }
+    let parsed = sigil.parse_note(text) catch { sigil.Refused { .. } => sigil.Parsed.Bare { body: text } }
+    let id = parsed.id()
+    let (kind, created) = match parsed {
+        .Note { note } => (note.kind, note.created)
+        _ => (sigil.Kind.Scrap, if id is .Some(x) { x.created() } else { at.modified })
+    }
+    .Some(Listed { key: note_key(p, path, id), kind, created, modified: at.modified, parsed })
+}
+
+/// The pointer a thread's cite keeps for a note.
+pub fn note_key(p: sigil.Paths, path: str, id: Option<sigil.NoteId>) -> NoteKey {
+    if id is .Some(x) { return .Id { id: x.clone() } }
+    let root = "${p.notes}/"
+    .Path { path: if path.starts_with(root) { path[root.len()..].clone() } else { path.clone() } }
+}
+
+/// At most `limit` bytes of a regular file, never through a symlink. `.None` when there is none.
+priv fn read_head(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        e => fail sigil.trouble(e, path)
+    }
+    let into = std.bytes.Bytes.new()
+    let read: Result<bool, std.sys.IoError> = try {
+        let plain = std.sys.Fs.stat_fd(fd)?.kind == .File
+        while plain && into.len() < limit { if std.sys.Fs.read_at(fd, into.len(), limit - into.len(), mut into)? == 0 { break } }
+        plain
+    }
+    std.sys.Fs.close_quiet(move fd)
+    match read {
+        .Ok(true) => .Some(std.text.from_utf8_lossy(into))
+        .Ok(false) => fail sigil.Trouble.Io { path: path.clone(), why: "expected a regular file" }
+        .Err(e) => fail sigil.trouble(e, path)
+    }
+}
+
+/// How a capture that closes a thread starts. The Summary writes one when the user closes a
+/// thread, so the notes stay the source of truth, and the next run closes the live thread of that
+/// title.
+priv const DONE: str = "Done: "
+priv const DROPPED: str = "Dropped: "
+
+pub fn close_note(kind: CloseKind, title: str) -> str { "${if kind == .Done { DONE } else { DROPPED }}${title}" }
+
+priv fn closes(text: str) -> Option<(CloseKind, str)> {
+    for (kind, mark) in [(CloseKind.Done, DONE.clone()), (CloseKind.Dropped, DROPPED.clone())] {
+        if !text.starts_with(mark) { continue }
+        let title = text[mark.len()..].trim()
+        return if title.is_empty() { .None } else { .Some((kind, title)) }
+    }
+    .None
+}

@@ -1,0 +1,331 @@
+/// `sigil hooks`: list hooks, run one, read the log, change hook files, and keep schedules in launchd.
+namespace sigil.hooks
+
+priv struct Cmd { name: str, args: str, about: str }
+
+priv const COMMANDS: [Cmd; 11] = [
+    Cmd { name: "list", args: "", about: "List every hook in hooks/, with its trigger and whether it is enabled" }
+    Cmd { name: "run", args: "<ID>", about: "Run a hook now. A disabled hook runs too, because you asked for it" }
+    Cmd { name: "sync", args: "[--app <APP>] [--agents-dir <DIR>] [--no-load]", about: "Make launchd run each scheduled hook: write, load and remove one job per hook. --no-load leaves launchd alone" }
+    Cmd { name: "tick", args: "<ID>", about: "Run the slot that is due, if its record is missing. launchd calls this at each slot and at load" }
+    Cmd { name: "fire", args: "<ID> --slot <SLOT> [--agent <AGENT>] [--dry-run]", about: "Run one slot by its time, such as 2026-11-10T08:30. A slot that has run stays run. --dry-run only prints the prompts" }
+    Cmd { name: "enable", args: "<ID> [--agent <AGENT>] [--yes]", about: "Turn a hook on. --yes confirms that its agent step sends your note text to the agent's provider" }
+    Cmd { name: "disable", args: "<ID>", about: "Turn a hook off and remove its schedule from launchd" }
+    Cmd { name: "new", args: "<TITLE> [--template <manual|scheduled|agent>]", about: "Create a disabled hook file from a template and print its path" }
+    Cmd { name: "show", args: "<ID>", about: "Print a hook's settings" }
+    Cmd { name: "set", args: "<ID> <FIELD> <VALUE> [--yes]", about: "Change one setting: enabled, title, at, weekdays, agent or missed. Comments stay. --yes is as in enable" }
+    Cmd { name: "log", args: "[ID] [--json]", about: "Print past runs, oldest first, for one hook or for all" }
+]
+
+priv fn help_text() -> str {
+    let out = "List hooks, run one by hand, read the run log, and keep their schedules in launchd\n\nUsage: sigil hooks <COMMAND>\n\nCommands:\n"
+    for c in COMMANDS { out.push("  ${pad(c.name, 7)}  ${c.about}\n") }
+    out
+}
+
+/// What follows the subcommand, split into plain words, flags, and flags with a value.
+priv struct Given { words: Vec<str> = [], on: Vec<str> = [], values: Vec<sigil.Entry> = [] }
+
+/// Which flags a subcommand's usage line names, and how many words it needs and allows.
+priv fn read_args(c: Cmd, args: Vec<str>) -> Given fails { sigil.Refused } {
+    let out = Given {}
+    let usage = c.args.replace("[", "").replace("]", "").split(" ")
+    let i = 0u64
+    let plain = false
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if plain || !a.starts_with("-") || a == "-" { out.words.push(a); continue }
+        if a == "--" { plain = true; continue }
+        let cut = a.find("=") catch { std.NotFound { .. } => a.len() }
+        let flag = a[..cut].clone()
+        if !usage.contains(flag) { fail refuse("unexpected argument '${flag}' found") }
+        let takes = c.args.contains("${flag} <")
+        if !takes {
+            if cut < a.len() { fail refuse("unexpected value '${a[cut + 1..]}' for '${flag}' found; no more were expected") }
+            out.on.push(flag)
+            continue
+        }
+        if sigil.entry(out.values, flag).is_some() { fail refuse("the argument '${flag}' cannot be used multiple times") }
+        if cut == a.len() && i == args.len() { fail refuse("a value is required for '${flag}' but none was supplied") }
+        let value = if cut < a.len() { a[cut + 1..].clone() } else { i += 1; args[i - 1].clone() }
+        sigil.put_entry(mut out.values, flag, sigil.text_val(value))
+    }
+    let most = 0u64
+    for u in c.args.split(" ") {
+        if !u.starts_with("<") && !u.starts_with("[I") { break }
+        if u.starts_with("<") && out.words.len() <= most { fail refuse("the following required arguments were not provided: ${u}") }
+        most += 1
+    }
+    if out.words.len() > most { fail refuse("unexpected argument '${out.words[most]}' found") }
+    out
+}
+
+priv fn Given.value(g: Given, flag: str) -> Option<str> { sigil.entry_text(g.values, flag) }
+
+/// Runs `sigil hooks ARGS`. The answer is the exit code: 2 for a command that makes no sense, 1 for
+/// one that failed. `AskAgent` is asked only for a hook with an agent step.
+pub fn hooks(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } {
+    if args.is_empty() { std.sys.Stdio.eprintln(help_text().trim_end()); return 2 }
+    if args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(help_text().trim_end()); return 0 }
+    let picked: Option<Cmd> = .None
+    for c in COMMANDS { if c.name == args[0] { picked = .Some(c.clone()) } }
+    let .Some(cmd) = picked else {
+        std.sys.Stdio.eprintln("error: unrecognized subcommand '${args[0]}'\n\nUsage: sigil hooks <COMMAND>\n\nFor more information, try '--help'.")
+        return 2
+    }
+    let rest = args[1..].to_vec()
+    let usage = "Usage: sigil hooks ${cmd.name} ${cmd.args}".trim_end()
+    if rest.contains("--help") || rest.contains("-h") { say("${cmd.about}\n\n${usage}"); return 0 }
+    let given = read_args(cmd, rest) catch { sigil.Refused { why } => { std.sys.Stdio.eprintln("error: ${why}\n\n${usage}\n\nFor more information, try '--help'."); return 2 } }
+    dispatch(cmd.name, given) catch {
+        Stop { code, why } => { complain(why); code }
+        sigil.Refused { why } => { complain(why); 1 }
+        LoadError { path, why, .. } => { complain("${path}: ${why}"); 1 }
+        EditError.Refused { path, why } => { complain("${path}: ${why}"); 1 }
+        EditError.Exists { path } => { complain("${path} already exists"); 1 }
+        e => { complain("${e}"); 1 }
+    }
+}
+
+/// A command that ends here, with its exit code.
+priv struct Stop { code: u8 = 1, why: str }
+
+/// Output nobody reads any more is no failure.
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("${line}\n")) ?? () }
+priv fn complain(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("sigil hooks: ${line}") }
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n = 0u64
+    for _ in s.chars() { n += 1 }
+    while n < width { out.push(" "); n += 1 }
+    out
+}
+
+priv fn dispatch(name: str, g: Given) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { Stop, sigil.Refused, sigil.Trouble, LoadError, EditError } {
+    let p = sigil.Paths.resolve()?
+    p.ensure()?
+    let yes = g.on.contains("--yes")
+    match name {
+        "list" => list(p)
+        "run" => run(p, g.words[0])?
+        "sync" => sync(p, g)?
+        "tick" => { let (h, now) = scheduled(p, g.words[0])?; report(tick(p, h, now)?) }
+        "fire" => fire_slot(p, g)?
+        "enable" => enable(p, g.words[0], g.value("--agent"), yes)?
+        "disable" => {
+            let _ = edit_hook(existing(p, g.words[0])?, { t => try set_enabled(t, false) })?
+            say("Disabled ${g.words[0]}.")
+            reconcile(p)
+            0
+        }
+        "new" => make(p, g.words[0], g.value("--template") ?? "manual")?
+        "show" => show(p, g.words[0])?
+        "set" => set(p, g.words[0], g.words[1], g.words[2], yes)?
+        _ => log(p, g)?
+    }
+}
+
+priv fn need_id(id: str) -> str fails { Stop } { sigil.need_slug(id, "hook id") catch { sigil.Refused { why } => fail Stop { code: 2, why } } }
+priv fn need_now() -> std.time.Timestamp needs { std.sys.Env, std.sys.Clock } fails { Stop } { clock() catch { sigil.Refused { why } => fail Stop { code: 2, why } } }
+
+/// Every hook, with the files that did not load on stderr.
+priv fn load_all(p: sigil.Paths) -> Hooks needs { std.sys.Fs, std.sys.Stdio } {
+    let all = Hooks.load(p.hooks())
+    for e in all.errors { complain("${e}") }
+    all
+}
+
+priv fn list(p: sigil.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let all = load_all(p)
+    for h in all.hooks {
+        let trigger = match h.plan() { .Some(plan) => "${plan}", .None => "manual" }
+        say("${pad(h.id, 20)}  ${pad(trigger, 24)}  ${pad(if h.enabled { "enabled" } else { "disabled" }, 8)}  ${h.title}")
+    }
+    if all.errors.is_empty() { 0 } else { 1 }
+}
+
+priv fn run(p: sigil.Paths, id: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { Stop, sigil.Trouble } {
+    let all = load_all(p)
+    let .Some(h) = all.get(id) else {
+        // Its error is already printed.
+        if all.error_for(id).is_some() { return 1 }
+        let known = std.text.join([h.id.clone() for h in all.hooks], ", ")
+        fail Stop { code: 2, why: if known.is_empty() { "no hook \"${id}\", and ${p.hooks()} holds none" } else { "no hook \"${id}\"; known hooks: ${known}" } }
+    }
+    let ran = run_manual(p, h, need_now()?)?
+    for note in ran.notes { say(if note.starts_with("${p.home}/") { note[p.home.len() + 1..].clone() } else { note.clone() }) }
+    if ran.record.outcome == .Ok { return 0 }
+    complain(ran.record.row())
+    1
+}
+
+/// The one hook's file, read alone so a tick costs the same with fifty hooks, and the clock.
+priv fn scheduled(p: sigil.Paths, id: str) -> (Hook, std.time.Timestamp) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, sigil.Trouble, LoadError } {
+    let path = hook_file(p.hooks(), need_id(id)?)?
+    if !sigil.there(path)? { fail Stop { code: 2, why: "no hook \"${id}\", and ${path} does not exist" } }
+    (Hook.load(path)?, need_now()?)
+}
+
+priv fn fire_slot(p: sigil.Paths, g: Given) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { Stop, sigil.Refused, sigil.Trouble, LoadError } {
+    let agent = g.value("--agent")
+    if agent is .Some(a) { let _ = sigil.need_slug(a, "agent id") catch { sigil.Refused { why } => fail Stop { code: 2, why } } }
+    let .Some(text) = g.value("--slot") else { fail Stop { code: 2, why: "fire needs --slot" } }
+    let (h, now) = scheduled(p, g.words[0])?
+    let slot = read_now(text) catch { sigil.Refused { why } => fail Stop { code: 2, why: "--slot ${why}" } }
+    if agent is .Some(a) { for s in mut h.steps { if s is .RunAgent { prompt, cwd, timeout, .. } { s = Action.RunAgent { agent: a.clone(), prompt: prompt.clone(), cwd: cwd.clone(), timeout } } } }
+    if g.on.contains("--dry-run") { for prompt in dry_run(p, h, slot)? { say(prompt) }; return 0 }
+    report(fire(p, h, slot, now)?)
+}
+
+priv fn report(t: Ticked) -> u8 needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    match t {
+        .Idle => { say("nothing due"); 0 }
+        .Ran { ran } => { say(ran.record.row()); if ran.record.outcome == .Ok { 0 } else { 1 } }
+        .Skipped { record } | .Duplicate { record } => { say(record.row()); 0 }
+        .Reported { record } => { complain(record.row()); 1 }
+    }
+}
+
+/// Makes the launchd jobs match the hooks, without printing the result.
+pub fn sync_hooks(p: sigil.Paths, app: Option<str>, agents_dir: Option<str>, load: bool) -> SyncReport needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { sigil.Refused } {
+    let bundle = match app { .Some(path) => Bundle.read(path)?, .None => Bundle.current()? }
+    let dir = match agents_dir {
+        .Some(d) => d.clone()
+        .None => std.path.join(std.sys.Env.var_non_empty("HOME") ?? fail refuse("HOME is not set; pass --agents-dir"), "Library/LaunchAgents")
+    }
+    let now = clock()?
+    let agents = Agents { dir, executable: bundle.executable(), bundle: bundle.id, home: std.sys.Env.var_non_empty("SIGIL_HOME") }
+    sync_jobs(p, load_all(p), agents, load, now)
+}
+
+priv fn sync(p: sigil.Paths, g: Given) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { sigil.Refused } {
+    let r = sync_hooks(p, g.value("--app"), g.value("--agents-dir"), !g.on.contains("--no-load"))?
+    for label in r.written { say("wrote ${label}") }
+    for label in r.removed { say("removed ${label}") }
+    say("${r.unchanged.len()} unchanged")
+    for f in r.failed { complain("${f.0}: ${f.1}") }
+    if r.failed.is_empty() { 0 } else { 1 }
+}
+
+/// Brings launchd up to date after an edit. The edit is on disk and is what was asked for, so a
+/// failure here is only a warning, and the panel syncs again when it opens.
+priv fn reconcile(p: sigil.Paths) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let bundled = try Bundle.current()
+    if bundled.is_err() { complain("run sigil hooks sync from the app bundle to load the schedule"); return }
+    match try sync_hooks(p, .None, .None, true) {
+        .Ok(r) => for f in r.failed { complain("warning: ${f.0}: ${f.1}") }
+        .Err(e) => complain("warning: schedule not synced: ${e.why}")
+    }
+}
+
+/// The hook's file, which must exist.
+priv fn existing(p: sigil.Paths, id: str) -> str needs { std.sys.Fs } fails { Stop, sigil.Trouble } {
+    let path = hook_file(p.hooks(), need_id(id)?)?
+    if !link_there(path)? { fail Stop { why: "no hook \"${id}\": ${path} does not exist" } }
+    path
+}
+
+priv fn need_agent(p: sigil.Paths, id: str) needs { std.sys.Fs } fails { sigil.Refused, sigil.Trouble } {
+    let config = sigil.Config.load(p.config())?
+    if config.agent(sigil.need_slug(id, "agent id")?).is_none() { fail refuse("no agent ${id}; known agents: ${std.text.join([a.agent.id.clone() for a in config.known_agents()], ", ")}") }
+}
+
+/// The agents that would start to get note text if `old` became `new`. The panel asks for a second
+/// Enter when this is not empty.
+pub fn new_receivers(old: Hook, new: Hook) -> Vec<str> {
+    if !new.enabled { return [] }
+    let had: Vec<str> = if old.enabled { old.agents() } else { [] }
+    [a.clone() for a in new.agents() if !had.contains(a)]
+}
+
+/// Refuses an edit that starts sending notes to a provider until a person allowed it.
+priv fn allowed(id: str, old: str, move new: str, yes: bool) -> str fails { sigil.Refused } {
+    let to = new_receivers(Hook.parse(id, old)?, Hook.parse(id, new)?)
+    if !yes && !to.is_empty() { fail refuse("this sends your note text to ${to[0]}'s provider; run again with --yes to allow it") }
+    new
+}
+
+priv fn warn_receivers(h: Hook) needs { std.sys.Stdio } { for a in h.agents() { say("Hook ${h.id} sends note text to ${a}'s provider.") } }
+
+/// Turns a hook on. The agent changes in the same write, so the file never sits enabled with the
+/// wrong one.
+priv fn enable(p: sigil.Paths, id: str, agent: Option<str>, yes: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Stop, sigil.Refused, sigil.Trouble, EditError } {
+    let path = existing(p, id)?
+    if agent is .Some(a) { need_agent(p, a)? }
+    let h = edit_hook(path, { t => try enabled_text(id, t, agent, yes) })?
+    warn_receivers(h)
+    say("Enabled ${id}.")
+    reconcile(p)
+    0
+}
+
+priv fn enabled_text(id: str, old: str, agent: Option<str>, yes: bool) -> str fails { sigil.Refused } {
+    let text = if agent is .Some(a) { set_agent(old, a)? } else { old.clone() }
+    allowed(id, old, set_enabled(text, true)?, yes)?
+}
+
+priv fn changed_text(id: str, old: str, f: Field, value: str, yes: bool) -> str fails { sigil.Refused } { allowed(id, old, set_field(old, f, value)?, yes)? }
+
+priv fn set(p: sigil.Paths, id: str, field: str, value: str, yes: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Stop, sigil.Refused, sigil.Trouble, EditError } {
+    let f = Field.read(field) catch { sigil.Refused { why } => fail Stop { code: 2, why } }
+    let path = existing(p, id)?
+    if f == .Agent { need_agent(p, value.trim())? }
+    let h = edit_hook(path, { t => try changed_text(id, t, f, value, yes) })?
+    if h.enabled && (f == .Enabled || f == .Agent) { warn_receivers(h) }
+    let shown = value.clone()
+    for x in hook_fields(h) { if x.0 == f { shown = x.1.clone() } }
+    say("${f.name()} = ${shown}")
+    if f == .Enabled || f == .At || f == .Weekdays { reconcile(p) }
+    0
+}
+
+/// Creates a disabled hook. It has no job until it is enabled.
+priv fn make(p: sigil.Paths, title: str, template: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, EditError } {
+    let kind: Starter = match template {
+        "manual" => .Manual
+        "scheduled" => .Scheduled
+        "agent" => .Agent
+        _ => fail Stop { code: 2, why: "invalid value '${template}' for '--template <TEMPLATE>'; possible values: manual, scheduled, agent" }
+    }
+    let path = create_hook(p.hooks(), title, kind)?
+    say(path)
+    std.sys.Stdio.eprintln("${stem(path)} is disabled until you run sigil hooks enable ${stem(path)}")
+    0
+}
+
+priv fn show(p: sigil.Paths, id: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, sigil.Trouble, LoadError } {
+    let h = Hook.load(existing(p, id)?)?
+    say("${h.title} (${h.id})")
+    let rows = [(f.0.name(), f.1.clone()) for f in hook_fields(h)]
+    if h.trigger == .Manual { rows.push(("trigger", "manual")) }
+    let first = true
+    for s in h.steps {
+        let text = match s {
+            .RunAgent { agent, prompt, .. } => "run_agent ${agent} (${prompt})"
+            .SaveNote { path, .. } => "save_note ${path}"
+            .Notify { title, .. } => "notify \"${title}\""
+        }
+        rows.push((if first { "steps" } else { "" }, text))
+        first = false
+    }
+    // As wide as the longest field name of a scheduled hook, or `trigger`.
+    let width = if h.trigger == .Manual { 7u64 } else { 8 }
+    for r in rows { say("${pad(r.0, width)}  ${r.1}") }
+    0
+}
+
+priv fn log(p: sigil.Paths, g: Given) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let runs = RunLog.new(p)
+    let ids: Vec<str> = if g.words.is_empty() { runs.hooks() } else { [need_id(g.words[0])?] }
+    let all: Vec<Record> = []
+    let code = 0u8
+    for id in ids {
+        let found = runs.records(id)
+        for e in found.unreadable { complain("${e}"); code = 1 }
+        for r in found.records { all.push(r.clone()) }
+    }
+    by_start(mut all)
+    for r in all { say(if g.on.contains("--json") { r.json() } else { r.row() }) }
+    code
+}

@@ -1,0 +1,136 @@
+/// From a profile in the settings to a command that is ready to start.
+namespace sigil.acp
+
+/// An agent ready to start. `env` can hold secrets, so nothing prints it.
+pub struct Launch {
+    pub agent: str
+    pub command: str
+    pub args: Vec<str> = []
+    /// What the profile adds to the process's own environment.
+    pub env: Vec<(str, str)> = []
+    pub policy: sigil.Policy = .NotesAndCwd
+}
+
+/// The named agent, or the only configured one when none is named.
+pub fn find_agent(c: sigil.Config, id: Option<str>) -> sigil.KnownAgent fails { AgentTrouble } {
+    let known = [a.agent.id.clone() for a in c.known_agents()]
+    match id {
+        .Some(name) => c.agent(name) ?? fail AgentTrouble.UnknownAgent { id: name.clone(), known }
+        .None => {
+            if c.agents.len() != 1 { fail AgentTrouble.NoAgentChosen { known } }
+            c.agent(c.agents[0].id) ?? fail AgentTrouble.NoAgentChosen { known }
+        }
+    }
+}
+
+priv fn own_path(a: sigil.Agent) -> Option<str> {
+    for v in a.env { if v.name == "PATH" && v.value is .Plain { v: path } { return .Some(path.clone()) } }
+    .None
+}
+
+priv struct Located { command: str, login: Option<str> = .None }
+
+/// Finds `command` on the profile's own `PATH` when it sets one, else on the process's, else on
+/// the login shell's. Done before anything starts, so a missing agent fails with its name.
+priv fn locate(mut shell: Shell, a: sigil.Agent, command: str) -> Located needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { AgentTrouble } {
+    let own = own_path(a)
+    let missing = match try find_program(command, own.clone() ?? shell.get("PATH") ?? "") {
+        .Ok(path) => return Located { command: path.clone() }
+        .Err(e) => e.why.clone()
+    }
+    // A PATH the profile pins is the user's word. Only a bare command on an inherited one is
+    // worth asking the login shell about.
+    if own.is_none() && !command.contains("/") {
+        if login_path(mut shell) is .Some(login) {
+            if (try find_program(command, login)) is .Ok(path) { return Located { command: path.clone(), login: .Some(login.clone()) } }
+            missing = "it is not on PATH or your login shell's PATH"
+        }
+    }
+    fail AgentTrouble.Command { agent: a.id.clone(), command: command.clone(), reason: missing }
+}
+
+/// Where the agent's command is, with everything it needs installed. Reads no secret. It may
+/// start the login shell, so call it off the UI thread.
+priv fn locate_known(mut shell: Shell, k: sigil.KnownAgent) -> Located needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { AgentTrouble } {
+    let needed: Option<str> = match k.needs_program { .Some(program) => locate(mut shell, k.agent, program)?.login.clone(), .None => .None }
+    let found = locate(mut shell, k.agent, k.agent.command)?
+    // The adapter must find its program the way Sigil found it.
+    Located { login: if found.login.is_some() { found.login.clone() } else { needed }, command: found.command.clone() }
+}
+
+/// Finds the agent and reads its secrets.
+pub fn launch(mut shell: Shell, k: sigil.KnownAgent) -> Launch needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { AgentTrouble } {
+    let found = locate_known(mut shell, k)?
+    let env: Vec<(str, str)> = []
+    for v in k.agent.env {
+        let value = match v.value {
+            .Plain { v } => v.clone()
+            .Keychain { service, account } => keychain_secret(service, account) catch {
+                sigil.Refused { why } => fail AgentTrouble.Secret { agent: k.agent.id.clone(), name: v.name.clone(), reason: why }
+            }
+        }
+        env.push((v.name.clone(), move value))
+    }
+    // A launcher such as `npx` must find `node` the way it was found itself.
+    if found.login is .Some(path) && !env.any({ v => v.0 == "PATH" }) { env.push(("PATH", path.clone())) }
+    Launch { agent: k.agent.id.clone(), command: found.command.clone(), args: k.agent.args.clone(), env: move env, policy: k.agent.policy }
+}
+
+/// Reads a secret through Apple's own `security`: the Keychain library the packages offer cannot
+/// be called from a thread. `-g` says when a value is written as hex, which `-w` does not.
+priv fn keychain_secret(service: str, account: str) -> str needs { std.sys.Process } fails { sigil.Refused } {
+    let gone = "no Keychain item for service \"${service}\" account \"${account}\""
+    let command = std.sys.Command { args: ["find-generic-password", "-s", service.clone(), "-a", account.clone(), "-g"], stdout: .Null, ..std.sys.command("/usr/bin/security") }
+    let out = std.sys.Process.run_status(command) catch { e => fail sigil.Refused { why: "${gone}: ${e.kind.message()}" } }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail sigil.Refused { why: "${gone}: ${first_line(out.stderr)}" } }
+    read_secret(out.stderr) ?? fail sigil.Refused { why: "the Keychain item is not UTF-8 text" }
+}
+
+/// `password: "text"`, or `password: 0x7465  "te\170t"` for a value `security` would escape.
+priv fn read_secret(said: str) -> Option<str> {
+    for line in said.lines() {
+        if !line.starts_with("password: ") { continue }
+        let value: str = line[10..].clone()
+        if value.is_empty() { return .Some("") }
+        if value.starts_with("0x") {
+            let hex = value[2..].clone().split(" ")[0].clone()
+            let bytes: Result<str, std.Malformed> = try { std.text.from_utf8(std.enc.hex_decode_vec(hex)?)? }
+            return bytes.ok()
+        }
+        if value.len() >= 2 { return .Some(value[1..value.len() - 1].clone()) }
+    }
+    .None
+}
+
+priv const PI_FLAGS: str = "--tools read,grep,find,ls --no-extensions --no-mcp --no-skills --no-context-files --no-session"
+
+/// `pi-acp` starts `pi`, which can write. Unless the profile picks its own `pi`, the adapter gets
+/// a small script that starts it with read-only tools and nothing of the user's loaded.
+priv fn pi_wrapper(p: sigil.Paths, mut shell: Shell, l: Launch) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { AgentTrouble } {
+    if !(l.command.contains("pi-acp") || l.args.any({ a => a.contains("pi-acp") })) { return .None }
+    let path: Option<str> = .None
+    for v in l.env {
+        if v.0 == "PI_ACP_PI_COMMAND" { return .None }
+        if v.0 == "PATH" { path = .Some(v.1.clone()) }
+    }
+    let pi = match try find_program("pi", path ?? shell.get("PATH") ?? "") {
+        .Ok(pi) => pi.clone()
+        .Err(_) => (try find_program("pi", login_path(mut shell) ?? "")).ok() ?? fail AgentTrouble.Command {
+            agent: l.agent.clone(), command: "pi", reason: "it is not on PATH or your login shell's PATH"
+        }
+    }
+    let script = std.path.join(p.state, "acp/pi-readonly.sh")
+    let written: Result<(), sigil.Trouble> = try {
+        sigil.make_dir(sigil.folder(script))?
+        sigil.write_over(script, "#!/bin/sh\nexec '${pi.replace("'", "'\\''")}' ${PI_FLAGS} \"$$@\"\n")?
+        set_mode(script, 0o700) catch { e => fail sigil.trouble(e, script) }
+    }
+    if written is .Err(trouble) { fail AgentTrouble.Store { trouble: trouble.clone() } }
+    .Some(script)
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}

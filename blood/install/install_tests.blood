@@ -1,0 +1,164 @@
+namespace sigil.install
+
+priv const APP: str = "/A/Sigil Notes.app"
+priv const JOB: str = "/L/io.github.morozred.sigil-notes.plist"
+
+/// launchd kept as files, so no test can reach the real one: `/loaded/<label>` and one line per change.
+layer FakeLaunchd: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let said = std.text.join(cmd.args, " ")
+        let label = sigil.leaf(cmd.args[cmd.args.len() - 1]).replace(".plist", "")
+        let ok = try {
+            if cmd.program != "/bin/launchctl" { fail sigil.Trouble.NoHome }
+            let loaded = "/loaded/${label}"
+            if said.starts_with("print gui/501/") { sigil.there(loaded)? } else {
+                sigil.make_dir("/loaded")?
+                sigil.append_text("/changes", "${said}\n")?
+                if said.starts_with("bootstrap gui/501 ") { sigil.write_over(loaded, "")? } else { sigil.remove_file(loaded)? }
+                true
+            }
+        } catch { _ => false }
+        std.sys.Output { status: std.sys.Exit.Code { code: if ok { 0 } else { 5 } }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "${APP}/Contents/MacOS/sigil" }
+    fn pid() -> u32 { 42 }
+    fn kill(pid: u64, _sig: i32) fails { std.os.Errno } { if pid != 42 { fail std.os.Errno { code: std.os.ESRCH } } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn bundle(app: str) -> Bundle { Bundle { path: app.clone(), id: BUNDLE_ID } }
+priv fn put_in(b: Bundle) -> Installed needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble, sigil.Refused } { install_login("/L", b, .None, .Some("gui/501"))? }
+priv fn changes() -> str needs { std.sys.Fs } fails { sigil.Trouble } { sigil.read_file("/changes")? ?? "" }
+
+test "the login job runs the bundle's own program, once, and stays quit" {
+    let text = login_plist(BUNDLE_ID, "/A & B/x", .Some("/tmp/<h>"))
+    assert text.contains("\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/A &amp; B/x</string>\n\t\t<string>panel</string>\n\t</array>\n")
+    assert text.contains("<key>SIGIL_HOME</key>\n\t\t<string>/tmp/&lt;h&gt;</string>") && !text.contains("KeepAlive")
+    assert !login_plist("x", "/a", .None).contains("EnvironmentVariables")
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-plist")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        assert install_login(dir.path(), bundle(APP), .None, .None)? == .Written
+        let path = "${dir.path()}/${BUNDLE_ID}.plist"
+        assert std.sys.Fs.stat(path)?.mode % 512 == 0o644
+        let lint = std.sys.command("/usr/bin/plutil")
+        lint.args = ["-lint", path]
+        assert std.sys.Process.run_status(lint)?.status == std.sys.Exit.Code { code: 0 }
+    }
+}
+
+test "installing again changes nothing, and a moved bundle replaces its job" {
+    provide { std.sys.MemFs, FakeLaunchd } {
+        assert put_in(bundle(APP))? == .Written && put_in(bundle(APP))? == .Unchanged
+        assert changes()? == "bootstrap gui/501 ${JOB}\n"
+        assert put_in(bundle("/New/Sigil Notes.app"))? == .Replaced
+        assert changes()? == "bootstrap gui/501 ${JOB}\nbootout gui/501/${BUNDLE_ID}\nbootstrap gui/501 ${JOB}\n"
+        assert sigil.got(sigil.read_file(JOB)?)?.contains("<string>/New/Sigil Notes.app/Contents/MacOS/sigil</string>")
+        // A current plist that is not loaded is loaded again.
+        unload_job("gui/501", BUNDLE_ID)?
+        assert put_in(bundle("/New/Sigil Notes.app"))? == .Unchanged && job_loaded("gui/501", BUNDLE_ID)
+    }
+}
+
+test "temporary files of dead writers are swept, and without launchd only the file is written" {
+    provide { std.sys.MemFs, FakeLaunchd } {
+        sigil.make_dir("/L")?
+        for name in ["999-0", "998", "42-1"] { sigil.write_over("/L/.${BUNDLE_ID}.plist.${name}.tmp", "part")? }
+        assert install_login("/L", bundle(APP), .None, .None)? == .Written && changes()? == ""
+        assert sigil.list_dir("/L")?.len() == 2 && sigil.there("/L/.${BUNDLE_ID}.plist.42-1.tmp")?
+    }
+}
+
+test "uninstall takes the app and its hook jobs, and leaves test builds and others" {
+    provide { std.sys.MemFs, FakeLaunchd } {
+        assert uninstall_jobs("/L", BUNDLE_ID, .Some("gui/501"))?.is_empty()
+        sigil.make_dir("/L")?
+        let mine = [BUNDLE_ID, "${BUNDLE_ID}.hook.0f1e.standup", "${BUNDLE_ID}.hook.standup"]
+        let others = ["${BUNDLE_ID}.swarm1", "com.example.other"]
+        for label in [mine[2].clone(), mine[0].clone(), mine[1].clone(), others[0].clone(), others[1].clone()] {
+            sigil.write_over("/L/${label}.plist", "x")?
+            load_job("gui/501", "/L/${label}.plist")?
+        }
+        // Loaded without a file is still the app's.
+        sigil.remove_file("/L/${BUNDLE_ID}.plist")?
+        assert uninstall_jobs("/L", BUNDLE_ID, .Some("gui/501"))? == [mine[0].clone(), mine[1].clone(), mine[2].clone()]
+        for label in mine { assert !job_loaded("gui/501", label) }
+        for label in others { assert job_loaded("gui/501", label) && sigil.there("/L/${label}.plist")? }
+        assert uninstall_jobs("/L", BUNDLE_ID, .Some("gui/501"))?.is_empty()
+    }
+    assert owns("a.b", "a.b.hook.x") && !owns("a.b", "a.bc") && !owns("a.b", "a.b.hook")
+}
+
+test "a program knows the bundle it runs from" {
+    assert containing("${APP}/Contents/MacOS/sigil") == .Some(APP)
+    for bad in ["/usr/bin/sigil", "/A/Contents/MacOS/sigil", "${APP}/Contents/sigil", "/sigil"] { assert containing(bad).is_none() }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-app")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app = "${dir.path()}/x.app"
+        assert (try Bundle.read(app)).is_err()
+        sigil.make_dir("${app}/Contents")?
+        sigil.write_over("${app}/Contents/Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>")?
+        assert Bundle.read("${app}/../x.app")? == Bundle { path: std.sys.Fs.resolve(app)?, id: "a.b" }
+        sigil.write_over("${app}/Contents/Info.plist", "<plist version=\"1.0\"><dict/></plist>")?
+        assert (try Bundle.read(app)) is .Err(e) && "${e}".ends_with("has no CFBundleIdentifier")
+    }
+}
+
+test "a link is read strictly" {
+    let id = "01J8ZQ3K5V7M2N4P6R8T0W1XYZ"
+    for s in ["sigil://summon", "sigil://summon/", "SIGIL://Summon", "sigil://summon#top"] { assert Link.read(s)? == .Summon }
+    let open = Link.read("sigil://open?note=${id}")?
+    assert open == Link.Open { note: sigil.NoteId.read(id)? } && Link.read("${open}")? == open && Link.read("${Link.Quit}")? == .Quit
+    for (bad, why) in [
+        ("https://summon", "not a sigil:// link"), ("summon", "not a sigil:// link"), ("sigil://", "unknown action \"\""), ("sigil://summon.evil", "unknown action \"summon.evil\"")
+        ("sigil://open/x?note=1", "unknown action \"open/x\""), ("sigil://quit?now=1", "sigil://quit does not take \"now=1\""), ("sigil://open?id=x", "sigil://open does not take \"id=x\"")
+        ("sigil://open?note=../../etc/passwd", "note id \"../../etc/passwd\" is not a ULID"), ("sigil://open?note=${id}&note=${id}", "note id \"${id}&note=${id}\" is not a ULID")
+        ("sigil://${"x".repeat(2048)}", "2056 bytes is over the 2048 byte limit")
+    ] { assert (try Link.read(bad)) is .Err(e) && e.why == why }
+    assert (try Link.read("sigil://${"é".repeat(100)}")) is .Err(e) && e.why == "unknown action \"${"é".repeat(60)}\""
+}
+
+/// Sends a link to the door from another task, as another process would.
+priv fn knock(p: sigil.Paths, d: Door, raw: str) -> (Option<Link>, str)
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let conn = std.sys.Unix.connect(door_path(p))?
+    defer std.sys.Fs.close_quiet(move conn)
+    std.sys.Net.send(conn, std.bytes.of_str(raw))?
+    let got = d.take()
+    (got, read_line(conn, HEAR_NS)?)
+}
+
+test "one panel holds the door, hears links, and leaves it to the next" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-door")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // The second home is too deep for a socket path.
+        for home in [dir.path().clone(), "${dir.path()}/${"d".repeat(100)}"] {
+            let p = sigil.Paths { home: home.clone(), notes: "${home}/notes", state: "${home}/state" }
+            assert !send(p, .Quit)?
+            let d = sigil.got(open_door(p)?)?
+            assert open_door(p)?.is_none() && d.take().is_none()
+            assert knock(p, d, "sigil://quit\n")? == (.Some(.Quit), "ok") && knock(p, d, "sigil://summon\n")? == (.Some(.Summon), "ok")
+            assert knock(p, d, "sigil://nope\n")? == (.None, "unknown action \"nope\"") && knock(p, d, "\n")? == (.None, "not a sigil:// link")
+            // A door left open by a dead panel: nothing answers, and the next panel takes over.
+            std.sys.Fs.close(std.os.from_raw(d.listener))?
+            std.sys.Fs.close(std.os.from_raw(d.lock))?
+            assert !send(p, .Quit)?
+            let next = sigil.got(open_door(p)?)?
+            next.close()
+            assert !send(p, .Quit)?
+            std.sys.Fs.close(std.os.from_raw(next.listener))?
+            std.sys.Fs.close(std.os.from_raw(next.lock))?
+        }
+    }
+}
+
+test "the version is the one in the package file" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let package = std.sys.Fs.read_text("package.blood")?
+        assert package.contains("version: \"${VERSION}\"") && package.contains("toolchain: \"${BLOOD}\"")
+        assert version([]) == 0 && std.sys.Stdio.Capture.stdout_text()? == "sigil ${VERSION} (blood ${BLOOD})\n"
+    }
+}

@@ -1,0 +1,150 @@
+namespace sigil.agents
+
+priv const BIN: str = "/opt/sigil/bin/sigil"
+priv const BOTH: [sigil.Tool; 2] = [.ClaudeCode, .Codex]
+
+priv const MINE: str = "{\n  \"model\": \"opus\",\n  \"permissions\": { \"allow\": [\"Bash(ls:*)\"], \"deny\": [] },\n  \"hooks\": {\n    \"Stop\": [\n      { \"hooks\": [{ \"type\": \"command\", \"command\": \"~/bin/notify-done\", \"timeout\": 1e1 }] }\n    ],\n    \"PreToolUse\": [\n      { \"matcher\": \"Bash\", \"hooks\": [{ \"type\": \"command\", \"command\": \"~/bin/guard\" }] }\n    ],\n    \"PostToolUse\": [\n      { \"matcher\": \"Edit|Write\", \"hooks\": [{ \"type\": \"command\", \"command\": \"prettier --write\" }] }\n    ]\n  },\n  \"env\": { \"FOO\": \"b\\u0061r\" }\n}\n"
+
+priv fn fresh_hooks(tool: sigil.Tool) -> str fails { sigil.Refused } { with_hooks(tool, "", BIN)? }
+
+/// The snippet for a tool in the doc, as compact JSON.
+priv fn snippet(tool: sigil.Tool) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, sigil.Refused } {
+    let doc = std.sys.Fs.read_text("../docs/agent-hooks.md")?
+    for part in doc.split("```json\n") {
+        let block = part[..part.find("```") ?? 0].clone()
+        if block.contains("ingest ${tool.name()}\"") { return std.json.encode(std.json.Value.parse(block.replace("/ABSOLUTE/PATH/sigil", BIN))?) }
+    }
+    fail sigil.Refused { why: "no snippet" }
+}
+
+test "a fresh install writes exactly the hooks in the doc" {
+    for tool in BOTH {
+        let text = fresh_hooks(tool)?
+        assert text == "${std.json.format_pretty(provide { std.sys.SystemFs } { snippet(tool)? })?}\n"
+        assert with_hooks(tool, "  \n", BIN)? == text && with_hooks(tool, text, BIN)? == text
+        assert without_hooks(tool, text)? == "{}\n"
+    }
+}
+
+test "installing keeps every byte of the user's and uninstalling gives the file back" {
+    for tool in BOTH {
+        let text = with_hooks(tool, MINE, BIN)?
+        assert tracked(tool, text, BIN) == .Installed && with_hooks(tool, text, BIN)? == text
+        // All that is new was put between the user's own lines.
+        let at = 0u64
+        for line in MINE.lines() { at = text.find_from(if line.ends_with(",") { line[..line.len() - 1] } else { line }, at)? + 1 }
+        assert text.starts_with("{\n  \"model\": \"opus\",\n") && text.ends_with("  },\n  \"env\": { \"FOO\": \"b\\u0061r\" }\n}\n")
+        assert without_hooks(tool, text)? == MINE
+        let crlf = MINE.replace("\n", "\r\n")
+        assert with_hooks(tool, crlf, BIN)? == text.replace("\n", "\r\n") && without_hooks(tool, text.replace("\n", "\r\n"))? == crlf
+        let tabs = MINE.replace("  ", "\t")
+        assert with_hooks(tool, tabs, BIN)?.contains("\n\t\t\"UserPromptSubmit\": [\n\t\t\t{\n\t\t\t\t\"hooks\"") || tool == .Codex
+    }
+    for one in ["{\"a\":1}", "{ \"hooks\": {} }", "{\"hooks\":{\"Stop\":[]}}", "{ \"hooks\": { \"Weird\": 7, \"Stop\": [{ \"matcher\": \"}]\\\"\" }] } }"] {
+        let text = with_hooks(.Codex, one, BIN)?
+        assert !text.contains("\n") && tracked(.Codex, text, BIN) == .Installed
+        assert (try std.json.Value.parse(without_hooks(.Codex, text)?)).is_ok()
+    }
+}
+
+test "the two tools leave each other's hooks alone" {
+    let claude = fresh_hooks(.ClaudeCode)?
+    let both = with_hooks(.Codex, claude, BIN)?
+    assert tracked(.ClaudeCode, both, BIN) == .Installed && without_hooks(.Codex, both)? == claude
+}
+
+test "status tells the states apart" {
+    let t = sigil.Tool.Codex
+    for none in ["", " ", "{}", MINE] { assert tracked(t, none, BIN) == .NotInstalled }
+    for bad in ["{ nope", "[]", "{\"hooks\": 3}", "{\"hooks\": {\"Stop\": {}}}"] { assert tracked(t, bad, BIN) is .Unreadable { .. } }
+    let old = with_hooks(t, "", "/old/sigil")?
+    assert tracked(t, old, BIN) == Tracked.OtherBinary { command: "/old/sigil ingest codex" }
+    assert with_hooks(t, old, BIN)? == fresh_hooks(t)?
+    let part = fresh_hooks(t)?.replace("\"Interrupt\"", "\"X\"").replace("\"Stop\"", "\"Y\"")
+    assert tracked(t, part, BIN) == Tracked.Partial { missing: ["Interrupt", "Stop"] }
+}
+
+test "a repair changes the command and timeout in place" {
+    let text = "{ \"hooks\": { \"Stop\": [\n  { \"hooks\": [{ \"command\": \"mine\" }] },\n  { \"hooks\": [{ \"type\": \"command\", \"command\": \"/x/sigil ingest codex\", \"timeout\": 60, \"note\": 1 }, { \"command\": \"/y/sigil ingest codex\" }] }\n] } }"
+    let out = with_hooks(.Codex, text, BIN)?
+    assert out.contains("  { \"hooks\": [{ \"type\": \"command\", \"command\": \"${BIN} ingest codex\", \"timeout\": 5, \"note\": 1 }, { \"command\": \"${BIN} ingest codex\", \"timeout\": 5 }] }\n")
+    assert without_hooks(.Codex, "{ \"hooks\": { \"Stop\": [ { \"matcher\": \"x\", \"hooks\": [ { \"command\": \"mine\" }, { \"command\": \"  \\\"/old/sigil\\\" ingest codex \" } ] } ], \"Idle\": [] } }")?
+        == "{ \"hooks\": { \"Stop\": [ { \"matcher\": \"x\", \"hooks\": [ { \"command\": \"mine\" } ] } ], \"Idle\": [] } }"
+}
+
+test "a path with spaces and quotes runs as one word" {
+    provide { std.sys.SystemProcess } {
+        for path in ["/Users/me/My Apps/sigil", "/Users/o'brien/sigil", "/tmp/a$$b`c\"d;e/sigil", "/tmp/é/sigil", BIN] {
+            assert shell_unquote(shell_quote(path)) == path && tracked(.Codex, with_hooks(.Codex, "", path)?, path) == .Installed
+            let sh = std.sys.command("/bin/sh")
+            sh.args = ["-c", "set -- ${shell_quote(path)}; printf %s \"$1\""]
+            assert std.sys.Process.run(sh)?.stdout == path
+        }
+    }
+    assert shell_quote(BIN) == BIN && shell_unquote("\"a\\\\b\\c\"\\ d") == "a\\b\\c d"
+}
+
+test "a file Sigil does not understand is refused" {
+    for bad in ["{ nope", "[]", "3", "{} x", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": \"x\"}}", "{\"hooks\": {\"Stop\": [3]}}", "{\"hooks\": {\"Stop\": [{\"hooks\": {}}]}}", "{\"hooks\": {}, \"hooks\": {}}", "{\"hooks\": {\"Stop\": [], \"Stop\": []}}"] {
+        assert (try with_hooks(.Codex, bad, BIN)).is_err()
+    }
+    for bad in ["{ nope", "[]", "{\"hooks\": 1}"] { assert (try without_hooks(.Codex, bad)).is_err() }
+    for same in [MINE, "{}", "", "{\"hooks\": {\"Stop\": 3}}"] { assert without_hooks(.Codex, same)? == same }
+}
+
+test "Codex has hooks on only under its features" {
+    for on in ["[features]\nhooks = true\n", "[features]\nhooks=true", "  [ features ]  # on\n  hooks   =   true   # yes\n", "[a]\nx = 1\n[features]\nb = 1\nhooks = true\n[c]\n", "features.hooks = true\n[x]\n", "[features]\n\"hooks\" = true\n"] { assert codex_hooks_on(on) }
+    for off in ["", "[features]\nhooks = false\n", "[features]\n# hooks = true\n", "hooks = true\n", "[other]\nhooks = true\n", "[features]\n[other]\nhooks = true\n", "[[features]]\nhooks = true\n", "[features.sub]\nhooks = true\n", "[features]\nnote = \"# hooks = true\"\n", "[features]\nhooks = true\nhooks = false\n"] { assert !codex_hooks_on(off) }
+}
+
+test "the settings file is edited through a link, with one backup and its own mode" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sigil-track")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (real, link) = ("${dir.path()}/dot.json", "${dir.path()}/settings.json")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(real), .CreateNew, 0o640)?
+        std.sys.Fs.close(move fd)?
+        sigil.write_over(real, MINE)?
+        std.sys.Fs.symlink(real, link)?
+        edit_settings(link, .Codex, .None)?
+        assert settings_backup(link)?.is_none()
+        edit_settings(link, .Codex, .Some(BIN))?
+        assert sigil.read_file(real)? == .Some(with_hooks(.Codex, MINE, BIN)?) && std.sys.Fs.read_link(link)? == real
+        edit_settings(link, .Codex, .None)?
+        assert sigil.read_file(real)? == .Some(MINE) && std.sys.Fs.stat(real)?.mode % 512 == 0o640
+        let backup = sigil.got(settings_backup(link)?)?
+        assert backup.ends_with("/dot.json.sigil-backup") && sigil.read_file(backup)? == .Some(MINE)
+        sigil.write_over(real, "{ nope")?
+        assert (try edit_settings(link, .Codex, .Some(BIN))) is .Err(e) && "${e}".starts_with("${link}: the file is not valid JSON: ")
+        assert sigil.read_file(real)? == .Some("{ nope") && sigil.read_file(backup)? == .Some(MINE)
+        // A missing file starts empty, needs no backup and leaves nothing else behind.
+        edit_settings("${dir.path()}/new/hooks.json", .Codex, .Some(BIN))?
+        assert [e.name.clone() for e in sigil.list_dir("${dir.path()}/new")?] == ["hooks.json"]
+    }
+}
+
+test "agents track installs, reports, repairs and removes in the user's home" {
+    let env = std.sys.EnvMap.from([("HOME", "/u")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env), std.sys.Process.Test, std.sys.Stdio.Capture } {
+        sigil.make_dir("/opt")?
+        for bin in ["/opt/new", "/opt/old"] { sigil.write_over(bin, "x")? }
+        assert track(["status", "--sigil", "/opt/new"]) == 0 && !sigil.there("/u/.claude")? && !sigil.there("/u/.codex")?
+        assert track(["install", "codex", "--sigil", "/opt/old"]) == 0 && track(["status", "codex", "--sigil", "/opt/new"]) == 0
+        assert track(["install", "codex", "--sigil", "/opt/new"]) == 0
+        sigil.write_over("/u/.codex/config.toml", "[features]\nhooks = true\n")?
+        assert track(["status", "codex", "--sigil", "/opt/new"]) == 0 && track(["uninstall", "codex"]) == 0 && track(["uninstall", "claude-code"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        for part in [
+            "claude-code  /u/.claude/settings.json: Not installed\ncodex  /u/.codex/hooks.json: Not installed\ncodex  hooks = true is not set under [features] in /u/.codex/config.toml; Codex ignores hooks until it is\n"
+            "Installed codex hooks in /u/.codex/hooks.json running /opt/old\ncodex  hooks"
+            "codex  /u/.codex/hooks.json: Points at another binary: /opt/old ingest codex\n"
+            "running /opt/new\nYour previous file is kept at /u/.codex/hooks.json.sigil-backup\n"
+            "codex  /u/.codex/hooks.json: Installed\ncodex  hooks = true is set in /u/.codex/config.toml\n"
+            "Removed Sigil's codex hooks from /u/.codex/hooks.json\n"
+            "/u/.claude/settings.json does not exist; nothing to remove\n"
+        ] { assert out.contains(part) }
+        assert track(["install"]) == 2 && track(["install", "gemini"]) == 2 && track(["status", "--settings", "/x"]) == 1
+        assert track(["install", "codex", "--sigil", "/opt/none"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("sigil agents: /opt/none: no such file\n")
+    }
+}

@@ -1,0 +1,408 @@
+/// The three things Sigil does with an agent: check that it starts, ask it one question, and read
+/// what it offers.
+namespace sigil.acp
+
+/// How long `sigil agents check` waits for `initialize` by default.
+pub const CHECK_SECONDS: u64 = 30
+/// A start, a session, and at most eight model switches.
+priv const DISCOVER_NS: u64 = 60_000_000_000
+
+@derive(Copy, Eq)
+pub enum Transcript {
+    /// An `agent_session` note under `notes/agents/YYYY/MM/`.
+    Notes,
+    /// The same Markdown under `state/transcripts/YYYY/MM/`, out of the notes.
+    State,
+    /// Nowhere. The answer still holds the whole turn.
+    Skip,
+}
+
+/// One prompt turn, checked before any agent starts or secret is read.
+pub struct Ask {
+    pub prompt: str
+    /// The session's working folder, resolved.
+    priv cwd: str
+    priv attached: Option<Attached> = .None
+    priv note_text: str = ""
+    pub transcript: Transcript = .Notes
+    /// Unset, the agent picks.
+    pub tuning: sigil.Tuning = sigil.Tuning {}
+    pub timeout_ns: Option<u64> = .None
+}
+
+/// Fails when `cwd` is not a folder that resolves.
+pub fn Ask.new(prompt: str, cwd: str) -> Ask needs { std.sys.Fs } fails { AgentTrouble } {
+    let found: Result<(str, bool), std.sys.IoError> = try {
+        let real = std.sys.Fs.resolve(cwd)?
+        let kind = std.sys.Fs.lstat(real)?.kind
+        (move real, kind is .Dir)
+    }
+    match found {
+        .Err(e) => fail AgentTrouble.Cwd { path: cwd.clone(), reason: e.kind.message() }
+        .Ok((real, is_dir)) => {
+            if !is_dir { fail AgentTrouble.Cwd { path: cwd.clone(), reason: "it is not a folder" } }
+            Ask { prompt: prompt.clone(), cwd: real.clone() }
+        }
+    }
+}
+
+/// Reads the note now, so one that cannot be read fails before the agent starts.
+pub fn Ask.attach(mut a: Ask, note: Attached) needs { std.sys.Fs } fails { AgentTrouble } {
+    let text = sigil.read_file(note.path) catch { trouble => fail AgentTrouble.Store { trouble } }
+    let .Some(text) = text else { fail AgentTrouble.Store { trouble: .Io { path: note.path.clone(), why: "No such file or directory" } } }
+    a.note_text = text.clone()
+    a.attached = .Some(note.clone())
+}
+
+pub fn Ask.folder(a: Ask) -> str { a.cwd.clone() }
+
+pub struct Finished {
+    pub session: AgentSession
+    /// The saved transcript, unless the ask skipped it.
+    pub path: Option<str> = .None
+    pub timed_out: bool = false
+}
+
+pub struct Checked {
+    pub name: Option<str>
+    pub version: Option<str>
+    pub protocol: std.json.Value
+    pub capabilities: std.json.Value
+    pub auth_methods: Vec<str>
+    pub ready_ms: u64
+}
+
+priv fn initialize(mut w: Wire) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    call(mut w, "initialize", obj([
+        ("protocolVersion", std.json.Value.from_u64(1))
+        ("clientCapabilities", obj([
+            ("fs", obj([("readTextFile", yes(true)), ("writeTextFile", yes(false))]))
+            ("terminal", yes(false))
+        ]))
+        ("clientInfo", obj([("name", js("sigil")), ("version", js(VERSION))]))
+    ]))?
+}
+
+/// What Sigil tells an agent about itself.
+priv const VERSION: str = "0.2.0"
+
+/// Claude's adapter runs under any id, as a program of its own or through `npx`.
+priv fn is_claude(l: Launch) -> bool {
+    l.agent == "claude" || is_claude_adapter(l.command) || l.args.any({ a => is_claude_adapter(a) })
+}
+
+priv fn is_claude_adapter(s: str) -> bool { s.contains("claude-agent-acp") || s.contains("claude-code-acp") }
+
+/// Claude Code's own read-only switch: no Write and no Bash, and none of the user's hooks, MCP
+/// servers or CLAUDE.md. Other agents must not be sent it.
+priv const CLAUDE_READ_ONLY: str = r#"{"claudeCode":{"options":{"tools":["Read","Glob","Grep"],"settingSources":[]}}}"#
+
+priv fn new_session(mut w: Wire, l: Launch, cwd: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let params: Vec<(str, std.json.Value)> = [("cwd", js(cwd)), ("mcpServers", list_of([]))]
+    if is_claude(l) { params.push(("_meta", std.json.Value.parse(CLAUDE_READ_ONLY) ?? .Null)) }
+    call(mut w, "session/new", obj(params))?
+}
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+priv fn session_id(created: std.json.Value) -> str fails { Broke } {
+    let id = str_at(created, "sessionId") ?? fail broke("session/new answered with no sessionId")
+    // The id names a file, so it may hold no slash.
+    if !sigil.is_session(id) { fail broke("session/new: \"${id}\" is not a session id Sigil can keep") }
+    id
+}
+
+/// Changes one option, and returns the session's options after it.
+priv fn set_option(mut w: Wire, session: str, id: str, value: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    field(call(mut w, "session/set_config_option", obj([("sessionId", js(session)), ("configId", js(id)), ("value", js(value))]))?, "configOptions")
+}
+
+/// Switches a session to the read-only mode the agent offers, before any prompt is sent. An agent
+/// that offers one and refuses it fails the run.
+priv fn enter_read_only(mut w: Wire, session: str, created: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let options = field(created, "configOptions")
+    if read_only_mode(options) is .Some((id, mode)) {
+        let changed = set_option(mut w, session, id, mode) catch { e => fail not_read_only(mode, e) }
+        if read_only_mode(changed).is_some() { fail not_read_only(mode, broke("it stayed in another mode")) }
+        return changed
+    }
+    if legacy_read_only_mode(field(created, "modes")) is .Some(mode) {
+        let _ = call(mut w, "session/set_mode", obj([("sessionId", js(session)), ("modeId", js(mode))])) catch { e => fail not_read_only(mode, e) }
+    }
+    options
+}
+
+priv fn not_read_only(mode: str, e: Broke) -> Broke {
+    match e {
+        .Refused { why, .. } => broke("the agent would not switch to its read-only \"${mode}\" mode: ${why}")
+        .Closed => .Closed
+        .Stopped => .Stopped
+    }
+}
+
+/// Picks the model and then the effort. A value the agent does not offer fails the run, so a
+/// stale setting says so instead of being ignored.
+priv fn tune(mut w: Wire, session: str, move options: std.json.Value, t: sigil.Tuning) needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    if t.model is .Some(value) { options = pick(mut w, session, select_in(options, "model", "model"), "model", value)? }
+    if t.effort is .Some(value) { let _ = pick(mut w, session, select_in(options, "thought_level", "effort"), "effort", value)? }
+}
+
+priv fn pick(mut w: Wire, session: str, select: Option<Select>, what: str, value: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let .Some(s) = select else { fail not_offered("${what} choice, so no ${what}", value) }
+    if !s.choices.any({ c => c.value == value }) { fail not_offered(what, value) }
+    set_option(mut w, session, s.id, value) catch {
+        Broke.Refused { code: -32602, .. } => fail not_offered(what, value)
+        _ => ?
+    }
+}
+
+priv fn not_offered(what: str, value: str) -> Broke { broke("the agent offers no ${what} \"${value}\"; pick another in Settings") }
+
+/// Turns how a run ended early into the error its caller sees. An agent that died says more than
+/// the request it broke.
+priv fn ended_early(l: Launch, e: Broke, exit: Exit, stopped: str) -> AgentTrouble {
+    if e is .Stopped { return AgentTrouble.Stopped { agent: l.agent.clone(), reason: stopped.clone() } }
+    AgentTrouble.Agent { agent: l.agent.clone(), reason: why_broke(e, exit, "before a session started") }
+}
+
+priv fn why_broke(e: Broke, exit: Exit, when: str) -> str {
+    if exit is .Failed { why } { return why.clone() }
+    match e { .Refused { why, .. } => why.clone(), .Closed | .Stopped => "the agent closed the connection ${when}" }
+}
+
+/// Starts the agent, sends only `initialize`, and stops it. The outcome is kept for [[status]].
+pub fn check(p: sigil.Paths, mut shell: Shell, l: Launch, timeout_s: u64 = CHECK_SECONDS) -> Checked needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Caller } fails { AgentTrouble } {
+    let checked = try check_agent(p, mut shell, l, timeout_s)
+    match checked {
+        .Ok(_) => record(p, l, .None)
+        .Err(.Stopped { .. }) => {}
+        .Err(e) => record(p, l, .Some("${e}"))
+    }
+    checked?
+}
+
+priv fn check_agent(p: sigil.Paths, mut shell: Shell, l: Launch, timeout_s: u64) -> Checked needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Caller } fails { AgentTrouble } {
+    let began = std.sys.Clock.now()
+    if Caller.stopped() { fail AgentTrouble.Stopped { agent: l.agent.clone(), reason: "interrupted before the agent started" } }
+    let w = start(p, mut shell, l)?
+    w.deadline = .Some(began.saturating_add(timeout_s.saturating_mul(1_000_000_000)))
+    let answer = try initialize(mut w)
+    let ready_ms = (std.sys.Clock.now() - began) / 1_000_000
+    let late = w.timed_out
+    let (exit, _) = finish(move w)
+    if exit is .Failed { why } { fail AgentTrouble.Agent { agent: l.agent.clone(), reason: why.clone() } }
+    match answer {
+        .Err(e) => {
+            if late { fail AgentTrouble.Agent { agent: l.agent.clone(), reason: "no answer to initialize within ${timeout_s} s, so Sigil stopped it" } }
+            fail ended_early(l, e, exit, "interrupted, so Sigil stopped it")
+        }
+        .Ok(init) => {
+            let info = field(init, "agentInfo")
+            let methods: Vec<str> = []
+            let offered = field(init, "authMethods")
+            for i in 0..list_len(offered) { if offered.at_view(i) is .Some(m) && str_at(m, "id") is .Some(id) { methods.push(id.clone()) } }
+            let title = str_at(info, "title")
+            Checked {
+                name: if title.is_some() { title } else { str_at(info, "name") }
+                version: str_at(info, "version")
+                protocol: field(init, "protocolVersion")
+                capabilities: field(init, "agentCapabilities")
+                auth_methods: move methods
+                ready_ms
+            }
+        }
+    }
+}
+
+/// Runs one prompt turn and saves its transcript however the turn ends. An error means no session
+/// started, so there is nothing to save.
+///
+/// The outcome is kept for [[status]]: a turn that ends, or fails, counts. One that was stopped or
+/// cut short by the model does not say whether the agent works.
+pub fn ask(p: sigil.Paths, mut shell: Shell, l: Launch, a: Ask) -> Finished needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Caller } fails { AgentTrouble } {
+    let finished = try ask_agent(p, mut shell, l, a)
+    match finished {
+        .Err(.Stopped { .. }) => {}
+        .Err(e) => record(p, l, .Some("${e}"))
+        .Ok(f) => match f.session.outcome {
+            .Some(.Stopped { reason: .EndTurn }) => record(p, l, .None)
+            .Some(.Failed { why }) => record(p, l, .Some(why.clone()))
+            _ => {}
+        }
+    }
+    finished?
+}
+
+priv fn ask_agent(p: sigil.Paths, mut shell: Shell, l: Launch, a: Ask) -> Finished needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Caller } fails { AgentTrouble } {
+    if Caller.stopped() { fail AgentTrouble.Stopped { agent: l.agent.clone(), reason: "cancelled before the agent started" } }
+    let started = std.sys.Clock.wall()
+    let transcript = sigil.NoteId.generate() catch { trouble => fail AgentTrouble.Store { trouble } }
+    let fence = Fence.new(l.policy, p.notes, a.cwd)
+    let now = std.sys.Clock.now()
+    let w = start(p, mut shell, l)?
+    w.fence = .Some(move fence)
+    if a.timeout_ns is .Some(ns) { w.deadline = .Some(now.saturating_add(ns)) }
+
+    let id: Option<str> = .None
+    let outcome: Result<StopReason, Broke> = try {
+        let init = initialize(mut w)?
+        let created = new_session(mut w, l, a.cwd)?
+        let session = session_id(created)?
+        // `_meta` already cut Claude's tools, and its plan mode would answer with a plan.
+        let options = if is_claude(l) { field(created, "configOptions") } else { enter_read_only(mut w, session, created)? }
+        tune(mut w, session, move options, a.tuning)?
+        id = .Some(session.clone())
+        w.begun = true
+        let embeds = field(field(field(init, "agentCapabilities"), "promptCapabilities"), "embeddedContext").as_bool() ?? false
+        prompt(mut w, session, a, embeds)?
+    }
+    let timed_out = w.timed_out
+    let (exit, said) = finish(move w)
+    if exit is .Killed { said.activity.push(.Killed); Caller.heard(.Did { activity: .Killed }) }
+    let .Some(session) = id else {
+        fail ended_early(l, outcome.err() ?? Broke.Closed, exit, "cancelled before the session started")
+    }
+    let done = AgentSession {
+        session, agent: l.agent.clone(), cwd: a.cwd.clone(), started, ended: .Some(std.sys.Clock.wall()), transcript
+        prompt: a.prompt.clone(), attached: a.attached.clone(), said: move said
+        outcome: .Some(match outcome {
+            .Ok(reason) => .Stopped { reason: reason.clone() }
+            .Err(e) => .Failed { why: why_broke(e, exit, "mid-turn") }
+        })
+    }
+    let path: Option<str> = try {
+        match a.transcript {
+            .Notes => Option.Some(done.write(p.notes, std.path.join(p.notes, "agents"))?)
+            .State => Option.Some(done.write(p.state, std.path.join(p.state, "transcripts"))?)
+            .Skip => .None
+        }
+    } catch { trouble => fail AgentTrouble.Store { trouble } }
+    Finished { session: move done, path: move path, timed_out }
+}
+
+/// Sends the prompt and waits for the turn to end. A stop asks the agent to cancel and gives it a
+/// moment to say so.
+priv fn prompt(mut w: Wire, session: str, a: Ask, embeds: bool) -> StopReason needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let answer: Result<std.json.Value, Broke> = try {
+        let id = post(mut w, "session/prompt", obj([("sessionId", js(session)), ("prompt", blocks(a, embeds))]))?
+        match try answer_to(mut w, id, .None) {
+            .Err(.Stopped) => {
+                send(mut w, obj([("jsonrpc", js("2.0")), ("method", js("session/cancel")), ("params", obj([("sessionId", js(session))]))]))?
+                did(mut w, .CancelSent)
+                answer_to(mut w, id, .Some(std.sys.Clock.now() + CANCEL_GRACE_NS))?
+            }
+            .Err(e) => fail e.clone()
+            .Ok(v) => v.clone()
+        }
+    }
+    match answer {
+        .Err(.Stopped) => .Cancelled
+        .Err(e) => fail e.clone()
+        .Ok(v) => StopReason.read(str_at(v, "stopReason") ?? fail broke("session/prompt answered with no stopReason: ${v.encode()}"))
+    }
+}
+
+priv fn blocks(a: Ask, embeds: bool) -> std.json.Value {
+    let out: Vec<std.json.Value> = [text_block(a.prompt)]
+    if a.attached is .Some(note) {
+        if embeds {
+            let file = obj([("uri", js(file_uri(note.path))), ("mimeType", js("text/markdown")), ("text", js(a.note_text))])
+            out.push(obj([("type", js("resource")), ("resource", file)]))
+        } else { out.push(text_block("The note at ${note.path}:\n\n${a.note_text}")) }
+    }
+    list_of(out)
+}
+
+priv fn text_block(s: str) -> std.json.Value { obj([("type", js("text")), ("text", js(s))]) }
+
+priv fn list_of(items: Vec<std.json.Value>) -> std.json.Value {
+    let texts = [i.encode() for i in items]
+    std.json.Value.parse("[${std.text.join(texts, ",")}]") ?? .Null
+}
+
+priv fn file_uri(path: str) -> str {
+    let out = "file://"
+    for b in std.bytes.of_str(path) {
+        let one = std.text.from_utf8_lossy([b])
+        if std.text.is_ascii_alnum(b) || "/-_.~".contains(one) { out.push(one) } else {
+            out.push("%")
+            out.push(std.text.ascii_upper_str(std.enc.hex_str([b])))
+        }
+    }
+    out
+}
+
+/// Starts the agent, opens a read-only session in the notes folder, and reads what it offers.
+/// Sends no prompt. The answer is kept for [[cached_options]].
+pub fn discover(p: sigil.Paths, mut shell: Shell, l: Launch) -> AgentOptions needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Caller } fails { AgentTrouble } {
+    if Caller.stopped() { fail AgentTrouble.Stopped { agent: l.agent.clone(), reason: "interrupted before the agent started" } }
+    let w = start(p, mut shell, l)?
+    w.deadline = .Some(std.sys.Clock.now() + DISCOVER_NS)
+    let read = try offered(mut w, l, p.notes)
+    let late = w.timed_out
+    let (exit, _) = finish(move w)
+    let options = match read {
+        .Ok(o) => o.clone()
+        .Err(e) => {
+            if late { fail AgentTrouble.Agent { agent: l.agent.clone(), reason: "no models within ${DISCOVER_NS / 1_000_000_000} s, so Sigil stopped it" } }
+            fail ended_early(l, e, exit, "interrupted, so Sigil stopped it")
+        }
+    }
+    options.read = .Some(std.time.format_rfc3339(std.sys.Clock.wall()))
+    save_options(p, l.agent, options)?
+    options
+}
+
+priv fn offered(mut w: Wire, l: Launch, cwd: str) -> AgentOptions needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let _ = initialize(mut w)?
+    let created = new_session(mut w, l, cwd)?
+    let options = field(created, "configOptions")
+    let .Some(model) = select_in(options, "model", "model") else { return AgentOptions { models: [], efforts: effort_levels(options) } }
+    if model.choices.len() > PROBE_LIMIT { return AgentOptions { models: model.choices.clone(), efforts: effort_levels(options) } }
+    let session = session_id(created)?
+    let models: Vec<ModelOption> = []
+    for m in model.choices {
+        let after = set_option(mut w, session, model.id, m.value)?
+        models.push(ModelOption { efforts: effort_levels(after), ..m.clone() })
+    }
+    AgentOptions { models: move models }
+}
+
+@derive(Eq)
+pub enum UnattendedTrouble { TimedOut, Failed { why: str } }
+
+impl Show for UnattendedTrouble {
+    fn show(t: Self, mut s: str) { match t { .TimedOut => s.push("the agent timed out"), .Failed { why } => s.push(why) } }
+}
+
+/// One run with nobody there to look: a hook's agent step or the summary. `cwd` must be inside
+/// `notes/`, reads never leave it whatever the profile says, and no transcript is kept.
+pub fn ask_unattended(p: sigil.Paths, mut shell: Shell, c: sigil.Config, agent: str, prompt: str, cwd: str, timeout_ns: u64, tuning: sigil.Tuning = sigil.Tuning {}) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Caller } fails { UnattendedTrouble } {
+    let finished: Result<Finished, AgentTrouble> = try {
+        let a = Ask.new(prompt, cwd)?
+        let notes = std.sys.Fs.resolve(p.notes) catch { e => fail AgentTrouble.Cwd { path: p.notes.clone(), reason: e.kind.message() } }
+        if !is_inside(a.cwd, notes) { fail AgentTrouble.Cwd { path: cwd.clone(), reason: "an unattended agent's working folder must be inside notes/" } }
+        a.transcript = .Skip
+        a.tuning = tuning.clone()
+        a.timeout_ns = .Some(timeout_ns)
+        let l = launch(mut shell, find_agent(c, .Some(agent.clone()))?)?
+        l.policy = .NotesOnly
+        ask(p, mut shell, l, a)?
+    }
+    let f = match move finished {
+        .Ok(f) => move f
+        // Only the caller and the deadline stop a run before its session.
+        .Err(.Stopped { reason, .. }) => fail if Caller.stopped() { UnattendedTrouble.Failed { why: "agent ${agent}: ${reason}" } } else { UnattendedTrouble.TimedOut }
+        .Err(e) => fail UnattendedTrouble.Failed { why: "${e}" }
+    }
+    if f.timed_out { fail UnattendedTrouble.TimedOut }
+    match f.session.outcome {
+        .Some(.Stopped { reason: .EndTurn }) => {
+            if f.session.said.final_message.trim().is_empty() { fail UnattendedTrouble.Failed { why: "the agent returned no final message" } }
+            f.session.said.final_message.clone()
+        }
+        .Some(.Stopped { reason }) => fail UnattendedTrouble.Failed { why: "the agent stopped with ${reason.name()}" }
+        .Some(.Failed { why }) => fail UnattendedTrouble.Failed { why: why.clone() }
+        .None => fail UnattendedTrouble.Failed { why: "the agent did not finish" }
+    }
+}

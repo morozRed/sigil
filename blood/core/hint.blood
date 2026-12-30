@@ -1,0 +1,31 @@
+/// What a line will be saved as, read from its words.
+namespace sigil
+
+priv const DONE: [str; 5] = ["fixed", "done", "shipped", "merged", "landed"]
+priv const TODO: [str; 4] = ["tomorrow", "todo", "want to", "need to"]
+
+priv fn word_at(text: str, at: u64) -> bool {
+    if at >= text.len() { return false }
+    let c = std.text.decode_char(text, at).c
+    std.text.is_alphanumeric(c) || c == 95
+}
+
+priv fn word_before(text: str, at: u64) -> bool { at > 0 && word_at(text, text.floor_char_boundary(at - 1)) }
+
+priv fn has_word(text: str, phrase: str) -> bool {
+    let from = 0u64
+    while from < text.len() {
+        let at = text.find_from(phrase, from) catch { std.NotFound { .. } => return false }
+        if !word_before(text, at) && !word_at(text, at + phrase.len()) { return true }
+        from = at + phrase.len()
+    }
+    false
+}
+
+/// `fixed the build` is done, `need to call back` is a todo, `why is it slow?` is a question.
+pub fn infer(line: str) -> Option<Intent> {
+    let text = std.text.lower(line.trim())
+    for w in DONE { if text.starts_with(w) && !word_at(text, w.len()) { return .Some(.Done) } }
+    for w in TODO { if has_word(text, w) { return .Some(.Todo) } }
+    if text.ends_with("?") { .Some(.Question) } else { .None }
+}

@@ -1,0 +1,260 @@
+/// The Notes tab's list, a day at a time, and the search that takes its place.
+namespace sigil
+
+/// A day's list as the index answered it.
+pub struct DayList {
+    pub rows: Vec<NoteRow> = []
+    /// The day the rows start on, or none for today.
+    pub day: Option<std.time.Date> = .None
+    /// "Today", "Yesterday" or the date.
+    pub header: str = ""
+    /// The newest note on any day, which Command-E edits after a restart.
+    pub newest: Option<str> = .None
+}
+
+pub struct Notes {
+    pub list: DayList = DayList {}
+    /// A list has come in, so no rows means no notes.
+    pub loaded: bool = false
+    pub picked: Option<str> = .None
+    /// Day steps not answered yet, later days positive.
+    pub steps: i64 = 0
+    /// Counts the requests, so only the answer to the last one lands.
+    pub asked: u64 = 0
+    /// The day was opened for one note, which scrolls into view once it is read.
+    pub jumped: bool = false
+}
+
+pub struct Search {
+    /// Best match first, or newest first while nothing is typed.
+    pub rows: Vec<NoteRow> = []
+    pub picked: Option<str> = .None
+    pub loaded: bool = false
+    pub asked: u64 = 0
+    pub answered: u64 = 0
+}
+
+priv fn row_of(rows: Vec<NoteRow>, path: Option<str>) -> Option<u64> {
+    let .Some(want) = path else { return .None }
+    for i in 0..rows.len() { if rows[i].path == want { return .Some(i) } }
+    .None
+}
+
+/// The row after `at`, or before it, wrapping at both ends. From nothing it is the first or the last.
+pub fn step_row(at: Option<u64>, count: u64, back: bool) -> u64 {
+    match at { .Some(i) => (i + (if back { count - 1 } else { 1 })) % count, .None => if back { count - 1 } else { 0 } }
+}
+
+/// Reads the day again, `steps` days with notes away from the one that shows.
+pub fn Panel.read_notes(mut p: Panel) {
+    p.notes.asked += 1
+    p.work(.ReadDay { ask: p.notes.asked, from: p.notes.list.day, steps: p.notes.steps })
+}
+
+/// One step toward the nearest earlier or later day with notes. There is nothing after today.
+pub fn Panel.step_day(mut p: Panel, back: bool) {
+    if !back && p.notes.list.day.is_none() && p.notes.steps >= 0 { return }
+    p.notes.steps += if back { -1 } else { 1 }
+    p.notes.picked = .None
+    p.read_notes()
+}
+
+pub fn Panel.land_day(mut p: Panel, ask: u64, move list: DayList) {
+    if ask != p.notes.asked { return }
+    p.notes.list = move list
+    p.notes.steps = 0
+    p.notes.loaded = true
+    if row_of(p.notes.list.rows, p.notes.picked).is_none() { p.notes.picked = .None }
+    if p.notes.jumped { p.notes.jumped = false; p.reveal_pick() }
+}
+
+pub fn Panel.start_search(mut p: Panel) {
+    p.leave()
+    p.mode = .Searching
+    p.search = Search { asked: p.search.asked, answered: p.search.asked }
+    p.find()
+}
+
+pub fn Panel.find(mut p: Panel) {
+    p.search.asked += 1
+    let words = p.value.text.trim().clone()
+    p.work(.Find { ask: p.search.asked, also: p.also_named(words), words })
+}
+
+/// Lands an answer with its first row picked, so Enter acts on the best match.
+pub fn Panel.land_found(mut p: Panel, ask: u64, move rows: Vec<NoteRow>) {
+    if ask != p.search.asked { return }
+    p.search.picked = if rows.is_empty() { .None } else { .Some(rows[0].path.clone()) }
+    p.search.rows = move rows
+    p.search.loaded = true
+    p.search.answered = ask
+}
+
+/// A note that is gone leaves both lists.
+pub fn Panel.forget_note(mut p: Panel, path: str) {
+    p.search.rows = [r.clone() for r in p.search.rows if r.path != path]
+    if p.search.picked is .Some(q) { if q == path { p.search.picked = .None } }
+    if p.notes.picked is .Some(q) { if q == path { p.notes.picked = .None } }
+}
+
+/// A note was saved, edited, removed or put back.
+pub fn Panel.changed_notes(mut p: Panel) {
+    p.read_notes()
+    p.work(.ReadThoughts)
+    if p.summary_on() { p.brief.due = .Some(p.now + SETTLED_NS) }
+    if p.mode == .Searching { p.find() }
+}
+
+/// The picked note in whichever of the two lists shows.
+pub fn Panel.picked_note(p: Panel) -> Option<NoteRow> {
+    if p.mode == .Searching {
+        return match row_of(p.search.rows, p.search.picked) { .Some(i) => .Some(p.search.rows[i].clone()), .None => .None }
+    }
+    if p.tab != .Notes || p.side_shown() != .List { return .None }
+    match row_of(p.notes.list.rows, p.notes.picked) { .Some(i) => .Some(p.notes.list.rows[i].clone()), .None => .None }
+}
+
+/// Moves the pick of the list that shows, and scrolls to it.
+pub fn Panel.pick_note(mut p: Panel, back: bool) {
+    let (rows, picked) = if p.mode == .Searching { (p.search.rows.clone(), p.search.picked.clone()) } else { (p.notes.list.rows.clone(), p.notes.picked.clone()) }
+    if rows.is_empty() { return }
+    let at = step_row(row_of(rows, picked), rows.len(), back)
+    let path = rows[at].path.clone()
+    if p.mode == .Searching { p.search.picked = .Some(path) } else { p.notes.picked = .Some(path) }
+    p.out.push(.Reveal { row: "row-${at}" })
+}
+
+/// A click on a note, or on one of the words that show when the pointer is over it.
+pub fn Panel.press_note(mut p: Panel, path: str, act: RowDo) {
+    if p.holds() { return }
+    let searching = p.mode == .Searching
+    if !searching { p.leave() }
+    let was = if searching { p.search.picked.clone() } else { p.notes.picked.clone() }
+    let same = was == Option.Some(path.clone())
+    let now: Option<str> = if act == .Pick && same { .None } else { .Some(path.clone()) }
+    if searching { p.search.picked = now } else { p.notes.picked = now }
+    match act {
+        .Pick => {}
+        .Edit => p.work(.ReadNote { path: path.clone() })
+        .Open => p.out.push(.Open { path: path.clone() })
+        .Trash => p.work(.TrashNote { path: path.clone() })
+        .Link => if p.picked_note() is .Some(r) { if first_url(r.text) is .Some(url) { p.out.push(.OpenUrl { url: url.clone() }) } }
+    }
+}
+
+priv fn how_many(s: str, c: u8) -> u64 {
+    let n = 0u64
+    for b in std.bytes.of_str(s) { if b == c { n += 1 } }
+    n
+}
+
+/// The first web address in `text`, without the punctuation that closes the sentence around it.
+pub fn first_url(text: str) -> Option<str> {
+    for line in text.split("\n") { for word in line.replace("\t", " ").split(" ") {
+        let at: Option<u64> = .None
+        let plain = 0u64
+        for scheme in ["http://", "https://"] {
+            let found = word.find(scheme) catch { std.NotFound { .. } => continue }
+            if at.is_none() || found < (at ?? 0) { at = .Some(found); plain = scheme.len() }
+        }
+        let .Some(start) = at else { continue }
+        let url = word[start..].clone()
+        while url.len() > 0 {
+            let last = url.byte(url.len() - 1)
+            // A bracket that closes one inside the address, as Wikipedia's do, is part of it.
+            if last == ')' && how_many(url, '(') >= how_many(url, ')') { break }
+            if !".,:;!?)]}>'\"`".contains(std.text.from_utf8_lossy([last])) { break }
+            url = url[..url.len() - 1].clone()
+        }
+        if url.len() > plain { return .Some(url) }
+    } }
+    .None
+}
+
+// The view.
+
+pub fn draw_notes(p: Panel, mut v: ui.View<Msg>) {
+    let n = p.notes
+    let today = n.list.day.is_none()
+    v.row("days", ui.Box { h: .Fixed { pt: 28.0 }, gap: 4.0, pad: ui.Insets { left: PICK_PAD } }) { mut v =>
+        label(mut v, "label", n.list.header)
+        gap(mut v, "g", 2.0)
+        day_button(mut v, "‹", true, true)
+        day_button(mut v, "›", false, !today)
+    }
+    if n.list.rows.is_empty() {
+        if n.loaded { empty_note(mut v, if today { "Nothing captured today yet." } else { "Nothing captured that day." }) }
+        return
+    }
+    draw_note_rows(p, mut v, n.list.rows, n.picked)
+}
+
+pub fn draw_search(p: Panel, mut v: ui.View<Msg>) {
+    let bare = p.value.blank()
+    v.row("days", ui.Box { h: .Fixed { pt: 28.0 }, pad: ui.Insets { left: PICK_PAD } }) { mut v => label(mut v, "label", if bare { "Recent notes" } else { "Results" }) }
+    if p.search.rows.is_empty() {
+        if p.search.loaded { empty_note(mut v, if bare { "No notes yet." } else { "No note has those words." }) }
+        return
+    }
+    draw_note_rows(p, mut v, p.search.rows, p.search.picked)
+}
+
+pub fn empty_note(mut v: ui.View<Msg>, words: str) { v.row("empty", ui.Box { pad: ui.Insets { left: PICK_PAD } }) { mut v => quiet(mut v, words) } }
+
+/// Without a later day, `›` is faint and takes no click.
+priv fn day_button(mut v: ui.View<Msg>, glyph: str, back: bool, live: bool) {
+    let shade = v.style(if live { ui.Style { radius: 5.0, hover_bg: .Some(white(0.06)) } } else { ui.Style { opacity: 0.35 } })
+    let words = v.style(type_style(15.0, 0.0, if live { INK_2 } else { INK_3 }))
+    v.row(glyph, ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: shade }) { mut v => v.text_box("t", glyph, .Hug, .Hug, words) }
+    if live { v.on_click(.Day { back }) }
+}
+
+priv fn draw_note_rows(p: Panel, mut v: ui.View<Msg>, rows: Vec<NoteRow>, picked: Option<str>) {
+    let editing: Option<str> = match p.mode { .Editing { target: .Note { path } } => .Some(path.clone()), _ => .None }
+    v.scroll("list", ui.Box { max_h: LIST_MAX }) { mut v =>
+        for i in 0..rows.len() {
+            let r = rows[i]
+            if r.heading is .Some(day) { v.row("day-${i}", ui.Box { h: .Fixed { pt: 24.0 }, pad: ui.Insets { left: PICK_PAD, top: 3.0 } }) { mut v => label(mut v, "label", day) } }
+            let edited = editing == Option.Some(r.path.clone())
+            draw_note_row(mut v, i, r, edited || picked == Option.Some(r.path.clone()), edited, p.stream_of(r))
+        }
+    }
+}
+
+/// One line, the note's first, and all of the picked one. Under the pointer, the words at the
+/// right fade into what can be done with it.
+priv fn draw_note_row(mut v: ui.View<Msg>, i: u64, r: NoteRow, open: bool, edited: bool, stream: str) {
+    let fill = if edited { ink(SEG_ON) } else if open { ink(SEG) } else { ui.Color.clear() }
+    let row = v.style(ui.Style { radius: 7.0, bg: .Some(fill), hover_bg: .Some(if open { ink(SEG_ON) } else { white(0.025) }) })
+    let time = v.style(type_style(14.5, 20.0, INK_3, FACE_DIGITS))
+    let text = v.style(type_style(14.5, 20.0, INK))
+    let tag = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true, text_align: .Some(.Right), ..type_style(12.5, 20.0, if edited { ORANGE } else { INK_3 }) })
+    let acts = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    let clip = v.style(ui.Style { clip_children: true })
+    let path = r.path.clone()
+    v.row("row-${i}", ui.Box { gap: 12.0, pad: ui.Insets.xy(PICK_PAD, 7.0), style: row }) { mut v =>
+        v.text_box("time", r.time, .Fixed { pt: 56.0 }, .Fixed { pt: 20.0 }, time)
+        if open { v.col("whole", ui.Box { max_h: 220.0, style: clip }) { mut v => v.text_box("title", r.text, .Fill, .Hug, text) } }
+        else { let line = clipped(mut v, r.line(), type_style(14.5, 20.0, INK).font, 404.0); v.text_box("title", line, .Fill, .Fixed { pt: 20.0 }, text) }
+        v.stack("right", ui.Box { w: .Fixed { pt: 196.0 }, h: .Fixed { pt: 20.0 } }) { mut v =>
+            v.text_box("tag", if edited { "editing" } else { stream }, .Fill, .Fixed { pt: 20.0 }, tag)
+            v.row("acts", ui.Box { gap: 4.0, justify: .End, style: acts }) { mut v =>
+                if first_url(r.text).is_some() { word_button(mut v, "link", .Note { path: path.clone(), act: .Link }) }
+                word_button(mut v, "edit", .Note { path: path.clone(), act: .Edit })
+                word_button(mut v, "open", .Note { path: path.clone(), act: .Open })
+                word_button(mut v, "del", .Note { path: path.clone(), act: .Trash })
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Note { path: path.clone(), act: if clicks == 2 { .Edit } else { .Pick } })
+        _ => .Pass
+    } }
+}
+
+pub fn word_button(mut v: ui.View<Msg>, word: str, move msg: Msg) {
+    let shade = v.style(ui.Style { radius: 5.0, hover_bg: .Some(white(0.05)) })
+    let words = v.style(type_style(13.0, 0.0, INK_2))
+    v.row("do-${word}", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: shade }) { mut v => v.text_box("t", word, .Hug, .Hug, words) }
+    v.on_click(move msg)
+}

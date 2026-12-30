@@ -1,0 +1,71 @@
+/// Cuts the power before and after every write, sync and rename of a save, then starts again and
+/// checks the promises in `store.blood`.
+namespace sigil
+
+priv fn at_home() -> Paths { Paths { home: "/h", notes: "/h/notes", state: "/h/state" } }
+priv fn draft_no(n: u8, text: str, revision: u64) -> Draft { Draft { id: NoteId.from_parts(1_762_681_272_000, Vec.filled(16, n)), revision, text: text.clone() } }
+
+/// How often each text is on disk after a restart, as a note and as the draft.
+priv fn count(text: str) -> (u64, u64) needs { std.sys.Fs } fails { Trouble } {
+    let p = at_home()
+    let live = load_draft(p)?
+    // A second start must find the same as the first.
+    if load_draft(p)? != live { fail Trouble.Io { path: "", why: "a second start differs" } }
+    let notes = 0u64
+    for path in markdown_below(p.notes)? { if read_note(path)?.parsed.body() == text { notes += 1 } }
+    (notes, if live is .Some(d) && d.text == text { 1 } else { 0 })
+}
+
+priv fn io(e: Trouble) -> std.sys.IoError { std.sys.IoError { kind: .Other { code: 91 }, path: "${e}" } }
+
+/// One saved line, then Enter.
+layer EnterLine: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn setup() fails { std.sys.IoError } {
+        try { make_dir("/h/notes")?; save_draft(at_home(), draft_no(1, "a1", 1))? } catch { e => fail io(e) }
+    }
+    fn run() fails { std.sys.IoError } { try { let _ = commit_draft(at_home(), draft_no(1, "a1", 1))? } catch { e => fail io(e) } }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let n = count("a1") catch { e => fail io(e) }
+        n.0 + n.1 == 1
+    }
+}
+
+/// Enter, a late autosave of the same line, then the next line and its autosave.
+layer NextLine: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn setup() fails { std.sys.IoError } {
+        try { make_dir("/h/notes")?; save_draft(at_home(), draft_no(1, "a1", 1))? } catch { e => fail io(e) }
+    }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let p = at_home()
+            let _ = commit_draft(p, draft_no(1, "a1", 1))?
+            save_draft(p, draft_no(1, "a1", 1))?
+            save_draft(p, draft_no(2, "b1", 1))?
+            let _ = commit_draft(p, draft_no(2, "b1", 1))?
+        } catch { e => fail io(e) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let a = count("a1") catch { e => fail io(e) }
+        let b = count("b1") catch { e => fail io(e) }
+        a.0 + a.1 == 1 && b.0 + b.1 <= 1
+    }
+}
+
+priv fn swept(s: std.sim.CutSweep) needs { std.test.Asserts } {
+    if !s.passed() { std.test.fail_msg("first bad cut ${s.first_bad().0} before=${s.first_bad().1} of ${s.edges()}, baseline ${s.baseline()}") }
+    assert s.edges() > 8
+}
+
+test "power lost anywhere in a save keeps the line exactly once" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Random.Fixed, EnterLine } {
+        std.sys.Clock.Test.set_step(std.time.millis(1500))
+        swept(std.sim.sim_fs_cut_sweep()?)
+    }
+}
+
+test "power lost while the next line is typed brings nothing back" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Random.Fixed, NextLine } {
+        std.sys.Clock.Test.set_step(std.time.millis(1500))
+        swept(std.sim.sim_fs_cut_sweep()?)
+    }
+}

@@ -1,0 +1,192 @@
+/// The Agents tab: the Claude Code and Codex sessions of the last day, the ones that need you first.
+namespace sigil
+
+/// In the order the list shows them.
+@derive(Copy, Eq) pub enum Stage { Waiting, Running, Done }
+
+/// One session, in the words its row draws.
+pub struct Session {
+    pub key: str
+    /// Its note, which Enter opens, once there is one.
+    pub note: Option<str>
+    pub tool: str
+    /// The tool and the project, as the Summary names an agent that waits.
+    pub who: str
+    pub stage: Stage
+    /// The session's title, or `project/branch`.
+    pub title: str
+    /// Where it stands, such as `needs you` or `running 12m`.
+    pub tail: str
+    /// What it asks, is doing or last said, and where.
+    pub detail: str
+    /// The line it adds to the Summary.
+    pub said: Vec<(str, Tone)>
+}
+
+pub struct Sessions {
+    pub rows: Vec<Session> = []
+    pub title: str = "Agents"
+    pub loaded: bool = false
+    pub picked: Option<str> = .None
+    /// When the list is read again, while the tab shows.
+    pub due: Option<u64> = .None
+}
+
+/// Each second, so the minutes advance.
+pub const SESSIONS_NS: u64 = 1_000_000_000
+priv const QUESTION: str = "AskUserQuestion: "
+
+/// The first `most` characters of `s`, back to the last whole word unless that leaves too little.
+priv fn cut_words(s: str, most: u64) -> str {
+    let at = 0u64
+    let n = 0u64
+    while at < s.len() && n < most { at = s.next_grapheme(at); n += 1 }
+    if at >= s.len() { return s.clone() }
+    let cut = s[..at].clone()
+    let space = cut.rfind(" ") catch { std.NotFound { .. } => 0 }
+    "${cut[..if space * 2 > cut.len() { space } else { cut.len() }].trim_end()}…"
+}
+
+/// A question is quoted without its tool's name. Any other ask, such as `Bash: cargo test`, stays.
+priv fn asked(ask: str, most: u64) -> str {
+    if !ask.starts_with(QUESTION) { return cut_words(ask, most) }
+    let question = ask[QUESTION.len()..].clone()
+    "“${cut_words(question, most)}”"
+}
+
+priv fn ago(ns: i64) -> str { if ns < 60_000_000_000 { "just now" } else { "${sigil.agents.elapsed(ns)} ago" } }
+
+pub fn session_of(l: sigil.agents.Live, now: std.time.Timestamp, note: Option<str>) -> Session {
+    let place = if l.branch is .Some(b) { "${l.project()}/${b}" } else { l.project() }
+    let d = l.detail
+    let title = d.title.clone() ?? place.clone()
+    // A title that is the place already does not say it again.
+    let there: Option<str> = if d.title.is_some() { .Some(place) } else { .None }
+    let since = now.ns - l.since.ns
+    let more: Vec<str> = []
+    let said: Vec<(str, Tone)> = [(title.clone(), Tone.Bright)]
+    let stage = Stage.Running
+    let tail = ""
+    match l.state {
+        .WaitingOnYou => {
+            stage = .Waiting
+            tail = "needs you"
+            if d.ask is .Some(a) { more.push(asked(a, 100_000)) }
+            if there is .Some(x) { more.push(x.clone()) }
+            said.push((" needs you", .Waiting))
+            said.push((" · ${sigil.agents.elapsed(since)}", .Plain))
+            if d.ask is .Some(a) { said.push((" · ${asked(a, 48)}", .Waiting)) }
+        }
+        .Running => {
+            let ran = sigil.agents.elapsed(now.ns - (if d.turn_started is .Some(t) { t.ns } else { l.since.ns }))
+            tail = "running ${ran}"
+            if d.prompt is .Some(q) { more.push("“${q}”") }
+            if there is .Some(x) { more.push(x.clone()) }
+            said.push((if d.prompt is .Some(q) { " has run ${ran} on “${cut_words(q, 28)}”" } else { " has run ${ran}" }, .Plain))
+        }
+        .Done { why } => {
+            stage = .Done
+            let (row, line) = match why {
+                .Stopped => ("finished turn", "finished")
+                .Interrupted => ("interrupted", "was interrupted")
+                .Stale => ("no recent events", "has had no events")
+                .Ended { .. } => ("ended", "ended")
+            }
+            tail = "${row} ${ago(since)}"
+            if d.reply is .Some(r) { more.push("last reply: “${r}”") } else if there is .Some(x) { more.push(x.clone()) }
+            said.push((" ${line} ${ago(since)}", .Plain))
+        }
+    }
+    Session {
+        key: "${l.tool.name()}-${l.session}", note: note.clone(), tool: match l.tool { .ClaudeCode => "claude", .Codex => "codex" }
+        who: "${l.tool.name()} in ${l.project()}", stage, title, tail, detail: std.text.join(more, " · "), said
+    }
+}
+
+/// `1 waiting on you · 2 agents running`, or how many finished.
+pub fn sessions_title(rows: Vec<Session>) -> str {
+    if rows.is_empty() { return "Agents" }
+    let waiting = rows.count({ r => r.stage == .Waiting })
+    let running = rows.count({ r => r.stage == .Running })
+    let parts: Vec<str> = []
+    if waiting > 0 { parts.push("${waiting} waiting on you") }
+    if running > 0 { parts.push("${running} ${if running == 1 { "agent" } else { "agents" }} running") }
+    if parts.is_empty() { "${rows.len()} finished recently" } else { std.text.join(parts, " · ") }
+}
+
+/// Where each session's note was last found. One without a note is looked for again after 30 s, so
+/// it costs a walk of the notes once in that long and not on every read.
+pub struct NotesFound { pub at: Vec<(str, Option<str>, u64)> = [] }
+
+pub fn read_sessions(p: Paths, mut found: NotesFound) -> Vec<Session> needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let now = std.sys.Clock.wall()
+    let tick = std.sys.Clock.now()
+    let out: Vec<Session> = []
+    let kept: Vec<(str, Option<str>, u64)> = []
+    for l in sigil.agents.recent_live(p, now)?.sessions {
+        let known: Option<(str, Option<str>, u64)> = .None
+        for f in found.at { if f.0 == l.note.text { known = .Some(f.clone()) } }
+        let entry = (l.note.text.clone(), Option<str>.None, tick)
+        let search = true
+        if known is .Some(k) {
+            if k.1 is .Some(path) { if sigil.agents.session_note_matches(path, l) { entry = k.clone(); search = false } }
+            else if tick < k.2 + 30_000_000_000 { entry = k.clone(); search = false }
+        }
+        if search { entry.1 = sigil.agents.find_session_note(p, l, true) ?? .None }
+        kept.push(entry.clone())
+        out.push(session_of(l, now, entry.1))
+    }
+    found.at = kept
+    let sorted: Vec<Session> = []
+    for s in [Stage.Waiting, .Running, .Done] { for r in out { if r.stage == s { sorted.push(r.clone()) } } }
+    sorted
+}
+
+priv fn Sessions.at(s: Sessions) -> Option<u64> {
+    let .Some(q) = s.picked else { return .None }
+    for i in 0..s.rows.len() { if s.rows[i].key == q { return .Some(i) } }
+    .None
+}
+
+pub fn Panel.picked_session(p: Panel) -> Option<Session> { if p.agents.at() is .Some(i) { .Some(p.agents.rows[i].clone()) } else { .None } }
+
+pub fn Panel.pick_session(mut p: Panel, back: bool) -> bool {
+    if p.agents.rows.is_empty() { return false }
+    let next = step_row(p.agents.at(), p.agents.rows.len(), back)
+    p.agents.picked = .Some(p.agents.rows[next].key.clone())
+    p.out.push(.Reveal { row: "session-${next}" })
+    true
+}
+
+pub fn Panel.press_session(mut p: Panel, key: str, open: bool) {
+    if p.holds() { return }
+    p.leave()
+    let same = p.agents.picked == Option.Some(key.clone())
+    p.agents.picked = if same && !open { .None } else { .Some(key.clone()) }
+    if open { p.open_picked() }
+}
+
+pub fn Panel.open_picked(mut p: Panel) { if p.picked_session() is .Some(s) { if s.note is .Some(path) { p.out.push(.Open { path: path.clone() }) } } }
+
+pub fn draw_sessions(p: Panel, mut v: ui.View<Msg>) {
+    let s = p.agents
+    v.row("days", ui.Box { h: .Fixed { pt: 28.0 }, pad: ui.Insets { left: PICK_PAD } }) { mut v => label(mut v, "label", s.title) }
+    if s.rows.is_empty() { if s.loaded { empty_note(mut v, p.no_sessions()) }; return }
+    v.scroll("list", ui.Box { max_h: LIST_MAX }) { mut v =>
+        for i in 0..s.rows.len() {
+            let r = s.rows[i]
+            let (rgb, tail_rgb) = match r.stage { .Waiting => (INK, ORANGE), .Running => (INK, INK_2), .Done => (INK_2, INK_3) }
+            draw_line(mut v, "session-${i}", Line { lead: r.tool.clone(), title: r.title.clone(), rgb, tail: r.tail.clone(), tail_rgb, detail: r.detail.clone(), picked: s.picked == Option.Some(r.key.clone()) })
+            let key = r.key.clone()
+            v.on_input_masked(ui.InputMask.of(.Down)) { move e => match e.kind {
+                .Down { button: .Left, clicks } => .Send(.Session { key: key.clone(), open: clicks == 2 })
+                _ => .Pass
+            } }
+        }
+    }
+}
+
+priv fn Panel.no_sessions(p: Panel) -> str {
+    let .Some(t) = p.set.tracking else { return "No agents tracked yet." }
+    if t.claude == .Installed || t.codex == .Installed { "Tracking is on. A Claude Code or Codex session shows here once it starts." } else { "Nothing is tracked. Turn on tracking in Settings." }
+}

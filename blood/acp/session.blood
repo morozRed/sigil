@@ -1,0 +1,156 @@
+/// One prompt turn, and the Markdown it is saved as.
+namespace sigil.acp
+
+@derive(Eq)
+pub enum StopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    /// A stop reason ACP v1 does not define, kept as the agent sent it.
+    Unknown { raw: str },
+}
+
+pub fn StopReason.read(wire: str) -> StopReason {
+    if wire == "end_turn" { .EndTurn }
+    else if wire == "max_tokens" { .MaxTokens }
+    else if wire == "max_turn_requests" { .MaxTurnRequests }
+    else if wire == "refusal" { .Refusal }
+    else if wire == "cancelled" { .Cancelled }
+    else { .Unknown { raw: wire.clone() } }
+}
+
+pub fn StopReason.name(r: StopReason) -> str {
+    match r {
+        .EndTurn => "end_turn"
+        .MaxTokens => "max_tokens"
+        .MaxTurnRequests => "max_turn_requests"
+        .Refusal => "refusal"
+        .Cancelled => "cancelled"
+        .Unknown { .. } => "unknown"
+    }
+}
+
+@derive(Eq)
+pub enum Outcome {
+    Stopped { reason: StopReason },
+    /// The turn ended without a stop reason: the agent died or broke the protocol.
+    Failed { why: str },
+}
+
+@derive(Eq)
+pub enum Activity {
+    Tool { id: str, title: str, status: Option<str> },
+    Read { path: str, verdict: Verdict },
+    Write { path: str },
+    Permission { tool: str, verdict: Verdict },
+    CancelSent,
+    /// The agent outlived its closed input, so Sigil killed its process group.
+    Killed,
+}
+
+@derive(Eq)
+pub struct Attached { pub id: Option<sigil.NoteId>, pub path: str }
+
+@derive(Eq)
+pub struct AgentSession {
+    pub session: str,
+    pub agent: str,
+    pub cwd: str,
+    pub started: std.time.Timestamp,
+    pub ended: Option<std.time.Timestamp> = .None,
+    pub outcome: Option<Outcome> = .None,
+    pub transcript: sigil.NoteId,
+    pub prompt: str,
+    pub attached: Option<Attached> = .None,
+    pub said: Said = Said {},
+}
+
+/// What the agent said and did, as it grows.
+@derive(Eq)
+pub struct Said {
+    /// Every text chunk of the turn, the narration between tool calls included.
+    pub reply: str = "",
+    /// The text after the last tool call: the answer without the narration.
+    pub final_message: str = "",
+    pub activity: Vec<Activity> = [],
+}
+
+priv fn add_text(mut s: Said, text: str) {
+    s.reply.push(text)
+    s.final_message.push(text)
+}
+
+/// Records a tool call or its update. True for a call not seen before, which also starts a new
+/// final message.
+priv fn add_tool(mut s: Said, id: str, title: Option<str>, status: Option<str>) -> bool {
+    for a in mut s.activity {
+        if a is .Tool { id: known, title: old, status: was } && known == id {
+            a = Activity.Tool { id: id.clone(), title: title.clone() ?? old.clone(), status: if status.is_some() { status.clone() } else { was.clone() } }
+            return false
+        }
+    }
+    s.activity.push(.Tool { id: id.clone(), title: title.clone() ?? id.clone(), status: status.clone() })
+    s.final_message = ""
+    true
+}
+
+pub fn AgentSession.note(s: AgentSession) -> sigil.Note {
+    let note = sigil.Note.with_id(s.transcript, .Agent { agent: s.agent.clone(), session: s.session.clone() }, s.body())
+    note.kind = .AgentSession
+    note.created = s.started
+    if s.ended is .Some(at) { sigil.put_entry(mut note.extra, "ended", sigil.text_val(std.time.format_rfc3339(at))) }
+    match s.outcome {
+        .Some(.Stopped { reason }) => {
+            sigil.put_entry(mut note.extra, "stop_reason", sigil.text_val(reason.name()))
+            if reason is .Unknown { raw } { sigil.put_entry(mut note.extra, "stop_reason_raw", sigil.text_val(raw)) }
+        }
+        .Some(.Failed { why }) => sigil.put_entry(mut note.extra, "error", sigil.text_val(why))
+        .None => {}
+    }
+    if s.attached is .Some(Attached { id: .Some(id), .. }) { sigil.put_entry(mut note.extra, "attached", sigil.text_val(id.text)) }
+    sigil.put_entry(mut note.extra, "cwd", sigil.text_val(s.cwd))
+    note
+}
+
+priv fn AgentSession.body(s: AgentSession) -> str {
+    let out = "## Prompt\n\n${s.prompt.trim_end()}\n"
+    if s.attached is .Some(a) { out.push("\nAttached `${a.path}`.\n") }
+    out.push("\n## Reply\n\n${s.said.reply.trim_end()}\n")
+    if !s.said.activity.is_empty() {
+        out.push("\n## Activity\n\n")
+        for a in s.said.activity { out.push("- ${describe(a)}\n") }
+    }
+    out
+}
+
+/// Writes `<folder>/YYYY/MM/<session>.md`, by the UTC month the turn started as the inbox is, and
+/// syncs each new folder up to `root`.
+pub fn AgentSession.write(s: AgentSession, root: str, folder: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    let dir = std.path.join(folder, std.time.format_civil(std.time.utc(s.started), "%Y/%m"))
+    sigil.make_dirs_below(root, dir)?
+    let text = sigil.render_note(s.note())
+    let tag = s.transcript.text
+    let path = std.path.join(dir, "${s.session}.md")
+    if sigil.write_new(path, tag, text)? { return path }
+    // An agent that resumed a session has a file already. Neither may replace the other.
+    path = std.path.join(dir, "${s.session}-${tag}.md")
+    if !sigil.write_new(path, tag, text)? { fail sigil.Trouble.Io { path, why: "File exists" } }
+    path
+}
+
+priv fn Verdict.say(v: Verdict) -> str { match v { .Allow => "allowed", .Deny { why } => "denied, ${why}" } }
+
+/// One activity as a line for a person.
+pub fn describe(a: Activity) -> str {
+    match a {
+        .Tool { title, status: .Some(status), .. } => "Tool `${title}`, ${status}"
+        .Tool { title, .. } => "Tool `${title}`"
+        .Read { path, verdict } => "Read `${path}`: ${verdict.say()}"
+        .Write { path } => "Write `${path}`: denied, Sigil offers agents no file writes"
+        .Permission { tool, verdict } => "Permission for `${tool}`: ${verdict.say()}"
+        .CancelSent => "Cancel sent"
+        .Killed => "Killed: the agent did not exit when Sigil closed its input, so Sigil killed it"
+    }
+}
