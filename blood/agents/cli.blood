@@ -1,0 +1,194 @@
+/// `sigil ingest`, `sigil sessions` and `sigil agents track`.
+namespace sigil.agents
+
+/// Claude Code and Codex wait on their hooks, and Codex cuts `Interrupt` and `SessionEnd` hooks
+/// off at 3 s, so Sigil gives up well before.
+priv const BUDGET_NS: u64 = 2_000_000_000
+
+/// The argument that marks the process doing the work.
+priv const WORKER: str = "--record"
+
+/// Records the hook event on stdin. It prints nothing on stdout and always returns 0, since Claude
+/// Code reads the output of a permission hook as an answer and exit code 2 as a denial. The work
+/// runs in a process of its own, because a crash or a stuck disk could not be caught in this one.
+pub fn ingest(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    if args.len() > 0 && args[0] == WORKER {
+        record_stdin(args.slice(1, args.len()))
+        return 0
+    }
+    let failure: Option<str> = try {
+        let cmd = std.sys.command(std.sys.Process.self_path()?)
+        cmd.args = ["ingest", WORKER]
+        for a in args { cmd.args.push(a.clone()) }
+        cmd.timeout_ns = BUDGET_NS
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }) catch {
+            // Nothing has read stdin yet, so the event can still be saved here.
+            std.sys.IoError { .. } => { record_stdin(args); return 0 }
+        }
+        match std.sys.IoChild.wait(move child)? {
+            .Code { code: 0 } => .None
+            _ => .Some("crashed")
+        }
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => .Some("gave up after 2 s")
+        std.sys.IoError { kind, .. } => .Some(kind.message())
+    }
+    if failure is .Some(why) { log_failure(args, why) }
+    0
+}
+
+priv fn record_stdin(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    let failure: Option<str> = try {
+        if args.len() != 1 { fail sigil.Refused { why: "takes one tool, claude-code or codex, not ${std.json.encode(args)}" } }
+        let tool = sigil.Tool.read(args[0])?
+        let bytes = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut bytes) catch { std.sys.IoError { kind, .. } => fail sigil.Refused { why: "stdin: ${kind.message()}" } }) > 0 {}
+        let input = bytes.to_str() catch { std.Malformed { .. } => fail malformed("it is not UTF-8 text") }
+        match record(sigil.Paths.resolve()?, tool, input, std.sys.Clock.wall())? {
+            .Written { note_failed: .Some(why), .. } => .Some("note: ${why}")
+            _ => .None
+        }
+    } catch {
+        sigil.Refused { why } => .Some(why)
+        e => .Some("${e}")
+    }
+    if failure is .Some(why) { log_failure(args, why) }
+}
+
+priv fn log_failure(args: Vec<str>, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let tool = if args.is_empty() { "" } else { args[0].clone() }
+    try { log_ingest(sigil.sigil_home()?, tool, why)? } catch { e => std.sys.Stdio.eprintln("sigil ingest: ${why} (and the log failed: ${e})") }
+}
+
+/// List agent sessions with their state and elapsed time: those not done, and those done in the last day.
+@derive(cli.Command)
+@cli.Command(name: "sigil sessions")
+priv struct SessionsArgs {
+    @cli.Command(help: "Print JSON instead of a table")
+    json: bool
+}
+
+pub fn sessions(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let a = cli.parse<SessionsArgs>(args) catch { u => return cli.report(move u) }
+    let now = std.sys.Clock.wall()
+    try {
+        let found = recent_live(sigil.Paths.resolve()?, now)?
+        for d in found.damaged { std.sys.Stdio.eprintln("sigil sessions: skipped a damaged live file, ${d}") }
+        std.sys.Stdio.write_out(if a.json { live_json(found.sessions) } else { live_table(found.sessions, now) }) catch { std.sys.IoError { .. } => return 1 }
+        0
+    } catch { e => { std.sys.Stdio.eprintln("sigil sessions: ${e}"); 1 } }
+}
+
+/// Install, remove or report the hooks that let Sigil track Claude Code and Codex sessions.
+@derive(cli.Command)
+@cli.Command(name: "sigil agents track")
+priv enum TrackArgs {
+    /// Say whether each tool's settings file has Sigil's hooks.
+    Status {
+        @cli.Command(positional: true, help: "Both are checked by default")
+        tool: Option<sigil.Tool>
+        @cli.Command(value_name: "PATH", help: "Read this file instead of the tool's own settings file. Needs a tool")
+        settings: Option<str>
+        @cli.Command(value_name: "PATH", help: "The sigil binary the hooks should run. Defaults to this one")
+        sigil: Option<str>
+    },
+    /// Merge Sigil's hooks into a tool's settings file, keeping everything else in it.
+    Install {
+        @cli.Command(positional: true)
+        tool: sigil.Tool
+        @cli.Command(value_name: "PATH", help: "Edit this file instead of the tool's own settings file")
+        settings: Option<str>
+        @cli.Command(value_name: "PATH", help: "The sigil binary the hooks should run. Defaults to this one")
+        sigil: Option<str>
+    },
+    /// Remove only Sigil's hooks from a tool's settings file.
+    Uninstall {
+        @cli.Command(positional: true)
+        tool: sigil.Tool
+        @cli.Command(value_name: "PATH", help: "Edit this file instead of the tool's own settings file")
+        settings: Option<str>
+    },
+}
+
+/// `sigil agents track …`, given what follows `track`.
+pub fn track(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let a = cli.parse<TrackArgs>(args) catch { u => return cli.report(move u) }
+    try {
+        let text = match a {
+            .Status { tool, settings, sigil: binary } => track_status(tool, settings, binary)?
+            .Install { tool, settings, sigil: binary } => track_install(tool, settings, binary)?
+            .Uninstall { tool, settings } => track_uninstall(tool, settings)?
+        }
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+        0
+    } catch {
+        sigil.Refused { why } => { std.sys.Stdio.eprintln("sigil agents: ${why}"); 1 }
+        e => { std.sys.Stdio.eprintln("sigil agents: ${e}"); 1 }
+    }
+}
+
+priv fn settings_of(tool: sigil.Tool, given: Option<str>) -> str needs { std.sys.Env } fails { sigil.Refused } {
+    if given is .Some(path) { return path.clone() }
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail sigil.Refused { why: "HOME is not set; pass --settings" }
+    settings_path(tool, home, std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR"))
+}
+
+/// The absolute path of the binary the hooks run, which must exist.
+priv fn binary_of(given: Option<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble } {
+    let path = given ?? (std.sys.Process.self_path() catch { e => fail sigil.trouble(e, "this executable") })
+    let full = std.sys.Fs.resolve(path) catch { e => fail sigil.trouble(e, path) }
+    if !sigil.there(full)? { fail sigil.Trouble.Io { path: path.clone(), why: "no such file" } }
+    full
+}
+
+priv fn track_status(tool: Option<sigil.Tool>, settings: Option<str>, given: Option<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { sigil.Trouble, sigil.Refused } {
+    if tool.is_none() && settings.is_some() { fail sigil.Refused { why: "--settings needs a tool: claude-code or codex" } }
+    let binary = binary_of(given)?
+    let tools: Vec<sigil.Tool> = match tool { .Some(t) => [t], .None => [.ClaudeCode, .Codex] }
+    let out = ""
+    for t in tools {
+        let path = settings_of(t, settings)?
+        let state = try { tracked(t, sigil.read_file(path)? ?? "", binary) } catch {
+            sigil.Trouble.Io { why, .. } => Tracked.Unreadable { why }
+            e => fail e
+        }
+        out.push("${t.name()}  ${path}: ${state}\n")
+        if t == .Codex { out.push(codex_notes()) }
+    }
+    out
+}
+
+/// What else Codex needs before it runs any hook.
+priv fn codex_notes() -> str needs { std.sys.Env, std.sys.Fs } {
+    let place = match std.sys.Env.var_non_empty("HOME") { .Some(home) => codex_config_path(home), .None => "~/.codex/config.toml" }
+    let on = try { codex_hooks_on(sigil.read_file(place)? ?? "") } catch { _ => false }
+    let flag = if on { "codex  hooks = true is set in ${place}" }
+        else { "codex  hooks = true is not set under [features] in ${place}; Codex ignores hooks until it is" }
+    "${flag}\ncodex  Codex runs hooks only after you trust them in its /hooks screen (see docs/agent-hooks.md)\n"
+}
+
+priv fn backup_line(path: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    match settings_backup(path)? { .Some(b) => "Your previous file is kept at ${b}\n", .None => "" }
+}
+
+priv fn track_install(tool: sigil.Tool, settings: Option<str>, given: Option<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { sigil.Trouble, sigil.Refused } {
+    let path = settings_of(tool, settings)?
+    let binary = binary_of(given)?
+    let existed = sigil.there(path)?
+    edit_settings(path, tool, .Some(binary.clone()))?
+    let out = "Installed ${tool.name()} hooks in ${path} running ${binary}\n"
+    if existed { out.push(backup_line(path)?) }
+    if tool == .Codex { out.push(codex_notes()) }
+    out
+}
+
+priv fn track_uninstall(tool: sigil.Tool, settings: Option<str>) -> str
+    needs { std.sys.Env, std.sys.Fs } fails { sigil.Trouble, sigil.Refused } {
+    let path = settings_of(tool, settings)?
+    if !sigil.there(path)? { return "${path} does not exist; nothing to remove\n" }
+    edit_settings(path, tool, .None)?
+    "Removed Sigil's ${tool.name()} hooks from ${path}\n${backup_line(path)?}"
+}

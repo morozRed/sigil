@@ -1,0 +1,81 @@
+/// `sigil install`, `uninstall`, `quit` and `version`.
+namespace sigil.install
+
+/// Kept the same as `package.blood`, which a test checks.
+priv const VERSION: str = "0.2.0"
+priv const BLOOD: str = "0.0.28"
+
+/// Start the app at login, with no Dock icon. Run it from the bundled executable.
+@derive(cli.Command)
+@cli.Command(name: "sigil install")
+priv struct InstallArgs {
+    @cli.Command(value_name: "APP", help: "The app bundle to use. Defaults to the one this executable runs from")
+    app: Option<str>
+    @cli.Command(value_name: "DIR", help: "Where LaunchAgents live. Defaults to ~/Library/LaunchAgents")
+    agents_dir: Option<str>
+    @cli.Command(help: "Write the plist and leave launchd alone")
+    no_load: bool
+}
+
+/// Stop the app, and remove its login item and every scheduled hook job.
+@derive(cli.Command)
+@cli.Command(name: "sigil uninstall")
+priv struct UninstallArgs {
+    @cli.Command(value_name: "APP", help: "The app bundle to use. Defaults to the one this executable runs from")
+    app: Option<str>
+    @cli.Command(value_name: "DIR", help: "Where LaunchAgents live. Defaults to ~/Library/LaunchAgents")
+    agents_dir: Option<str>
+    @cli.Command(help: "Remove the plists and leave launchd alone")
+    no_load: bool
+}
+
+/// Quit the running panel, saving a draft in progress first.
+@derive(cli.Command)
+@cli.Command(name: "sigil quit")
+priv struct QuitArgs {}
+
+priv fn agents_dir(given: Option<str>) -> str needs { std.sys.Env } fails { sigil.Refused } {
+    if given is .Some(dir) { return dir.clone() }
+    std.path.join(std.sys.Env.var_non_empty("HOME") ?? fail sigil.Refused { why: "HOME is not set; pass --agents-dir" }, "Library/LaunchAgents")
+}
+
+priv fn domain_of(no_load: bool) -> Option<str> needs { std.sys.Fs, std.sys.Unix } fails { sigil.Trouble } { if no_load { .None } else { .Some(login_domain()?) } }
+
+priv fn finish(command: str, done: Result<str, str>) -> u8 needs { std.sys.Stdio } {
+    match done {
+        .Ok(said) => { std.sys.Stdio.write_out("sigil ${command}: ${said}\n") catch { std.sys.IoError { .. } => return 1 }; 0 }
+        .Err(why) => { std.sys.Stdio.eprintln("sigil ${command}: ${why}"); 1 }
+    }
+}
+
+pub fn install(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Stdio } {
+    let a = cli.parse<InstallArgs>(args) catch { u => return cli.report(move u) }
+    finish("install", try {
+        let b = match a.app { .Some(app) => Bundle.read(app)?, .None => Bundle.current()? }
+        let home: Option<str> = if std.sys.Env.var_non_empty("SIGIL_HOME").is_some() { .Some(sigil.sigil_home()?) } else { .None }
+        let done = install_login(agents_dir(a.agents_dir)?, b, home, domain_of(a.no_load)?)?
+        Result<str, str>.Ok("${done} ${b.id}")
+    } catch { sigil.Refused { why } => .Err(why), e => .Err("${e}") })
+}
+
+pub fn uninstall(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Stdio } {
+    let a = cli.parse<UninstallArgs>(args) catch { u => return cli.report(move u) }
+    finish("uninstall", try {
+        let id = match a.app { .Some(app) => Bundle.read(app)?.id, .None => current_id() }
+        let gone = uninstall_jobs(agents_dir(a.agents_dir)?, id, domain_of(a.no_load)?)?
+        Result<str, str>.Ok(if gone.is_empty() { "nothing to remove for ${id}" } else { "removed ${std.text.join(gone, ", ")}" })
+    } catch { sigil.Refused { why } => .Err(why), e => .Err("${e}") })
+}
+
+/// Asks the panel on this home to quit. It never starts one to do so.
+pub fn quit(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let _ = cli.parse<QuitArgs>(args) catch { u => return cli.report(move u) }
+    let heard = try { send(sigil.Paths.resolve()?, .Quit)? } catch { e => return finish("quit", .Err("could not send quit link: ${e}")) }
+    if heard { 0 } else { finish("quit", .Ok("${current_id()} is not running")) }
+}
+
+pub fn version(_args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("sigil ${VERSION} (blood ${BLOOD})\n") catch { std.sys.IoError { .. } => return 1 }
+    0
+}

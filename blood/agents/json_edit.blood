@@ -1,0 +1,114 @@
+/// In-place edits of a JSON file: a value is changed, added or cut by its position in the text, so
+/// every other byte stays as the user wrote it. The text must already be known to parse.
+namespace sigil.agents
+
+/// A member of an object or an element of an array. An element's `key_at` is its own start.
+priv struct Item { key: str, key_at: u64, at: u64, end: u64 }
+
+priv fn skip_string(b: [u8], from: u64) -> u64 {
+    let at = from + 1
+    while b[at] != 34 { at += if b[at] == 92 { 2 } else { 1 } }
+    at + 1
+}
+
+priv fn skip_value(b: [u8], from: u64) -> u64 {
+    let at = from
+    let depth = 0u64
+    while at < b.len {
+        match b[at] {
+            34 => { at = skip_string(b, at); if depth == 0 { return at }; continue }
+            91 | 123 => depth += 1
+            93 | 125 => { if depth == 0 { return at }; depth -= 1; if depth == 0 { return at + 1 } }
+            44 | 32 | 9 | 10 | 13 => if depth == 0 { return at }
+            _ => ()
+        }
+        at += 1
+    }
+    at
+}
+
+/// What the object or array that starts at `from` holds.
+priv fn items(text: str, from: u64) -> Vec<Item> {
+    let b = std.bytes.of_str(text)
+    let out: Vec<Item> = []
+    let named = b[from] == 123
+    let at = std.json.skip_ws(b, from + 1)
+    while b[at] != 93 && b[at] != 125 {
+        let key_at = at
+        let key = ""
+        if named {
+            at = skip_string(b, at)
+            key = std.json.decode<str>(text[key_at..at]) ?? ""
+            at = std.json.skip_ws(b, std.json.skip_ws(b, at) + 1)
+        }
+        let end = skip_value(b, at)
+        out.push(Item { key, key_at, at, end })
+        at = std.json.skip_ws(b, end)
+        if b[at] == 44 { at = std.json.skip_ws(b, at + 1) }
+    }
+    out
+}
+
+/// The member under `key`. JSON readers disagree about a key given twice, so that is refused.
+priv fn member(text: str, from: u64, key: str) -> Option<Item> fails { sigil.Refused } {
+    let out: Option<Item> = .None
+    for i in items(text, from) {
+        if i.key != key { continue }
+        if out.is_some() { fail sigil.Refused { why: "`${key}` appears twice in one object of the file" } }
+        out = .Some(i.clone())
+    }
+    out
+}
+
+priv fn splice(text: str, at: u64, end: u64, new: str) -> str { "${text[..at]}${new}${text[end..]}" }
+
+/// The spaces or tabs that start the line `at` is on.
+priv fn indent_at(text: str, at: u64) -> str {
+    let from = match std.bytes.rfind_byte(std.bytes.of_str(text)[..at], 10) { .Some(n) => n + 1, .None => 0 }
+    let end = from
+    while end < text.len() && (text.byte(end) == 32 || text.byte(end) == 9) { end += 1 }
+    text[from..end].clone()
+}
+
+/// One level of the file's own indentation.
+priv fn indent_unit(text: str) -> str {
+    for line in text.lines() {
+        let deep = line.len() - line.trim_start().len()
+        if deep > 0 && deep < line.len() { return line[..deep].clone() }
+    }
+    "  "
+}
+
+/// Adds a value at the end of the object or array that starts at `from`, in the layout its last
+/// item has. A container without items takes the layout of the file.
+priv fn append(text: str, from: u64, key: Option<str>, raw: str) -> str {
+    let has = items(text, from)
+    let name = match key { .Some(k) => "${std.json.encode(k)}: ", .None => "" }
+    let close = skip_value(std.bytes.of_str(text), from) - 1
+    let start = if has.is_empty() { from + 1 } else { has[has.len() - 1].end }
+    let tall = if has.is_empty() { text.trim() == "{}" || text.trim().contains("\n") } else { text[from..has[0].key_at].contains("\n") }
+    if !tall {
+        let flat = std.json.format_pretty_with(raw, std.json.PrettyOptions { indent: 0 }) ?? raw
+        let one = flat.replace(",\n", ", ").replace("\n", "")
+        return splice(text, start, if has.is_empty() { close } else { start }, "${if has.is_empty() { "" } else { ", " }}${name}${one}")
+    }
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let unit = indent_unit(text)
+    let outer = indent_at(text, from)
+    let inner = if has.is_empty() { "${outer}${unit}" } else { indent_at(text, has[0].key_at) }
+    let lines: Vec<str> = []
+    for line in (std.json.format_pretty_with(raw, std.json.PrettyOptions { indent: 1 }) ?? raw).lines() {
+        let deep = line.len() - line.trim_start().len()
+        lines.push("${inner}${unit.repeat(deep)}${line.trim_start()}")
+    }
+    let value = std.text.join(lines, nl)
+    let new = "${nl}${inner}${name}${value[inner.len()..]}"
+    if has.is_empty() { splice(text, start, close, "${new}${nl}${outer}") } else { splice(text, start, start, ",${new}") }
+}
+
+/// Cuts item `n` with the comma that belongs to it.
+priv fn cut(text: str, from: u64, n: u64) -> str {
+    let has = items(text, from)
+    if has.len() == 1 { return splice(text, from + 1, skip_value(std.bytes.of_str(text), from) - 1, "") }
+    if n + 1 < has.len() { splice(text, has[n].key_at, has[n + 1].key_at, "") } else { splice(text, has[n - 1].end, has[n].end, "") }
+}

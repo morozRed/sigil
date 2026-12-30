@@ -90,7 +90,7 @@ pub fn Intent.read(s: str) -> Intent fails { Refused } {
 }
 
 /// The agent programs Sigil tracks.
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, cli.Value)
 pub enum Tool { ClaudeCode, Codex }
 
 pub fn Tool.name(t: Tool) -> str { match t { .ClaudeCode => "claude-code", .Codex => "codex" } }

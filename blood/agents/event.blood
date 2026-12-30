@@ -1,0 +1,79 @@
+/// The hook events of Claude Code and Codex, read from the JSON their hooks pipe in. The table is
+/// in docs/agent-hooks.md.
+namespace sigil.agents
+
+/// Claude Code fires `SessionStart` at launch while the session sits idle, so it maps to no kind.
+@derive(Eq)
+pub enum Kind {
+    Prompted { prompt: Option<str> },
+    /// `ask` is the tool and what it wants to do, such as `Bash: cargo test`.
+    NeedsYou { ask: Option<str> },
+    /// The only event after you approve a permission, so it also ends a wait.
+    Resumed,
+    /// `reply` is the agent's last message, when the hook carries it.
+    TurnDone { interrupted: bool, reply: Option<str> },
+    Ended { reason: str },
+}
+
+@derive(Eq)
+pub struct Event {
+    pub tool: sigil.Tool
+    pub session: str
+    pub cwd: str
+    pub transcript: Option<str>
+    pub kind: Kind
+    pub at: std.time.Timestamp
+}
+
+/// The text under `key`. A field of another type reads as absent, so it costs that detail and not
+/// the event.
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+
+/// The input fields that say what a tool call is about, most telling first.
+priv const ASK_KEYS: [str; 6] = ["command", "file_path", "path", "url", "pattern", "query"]
+
+priv fn about(input: std.json.Value) -> Option<str> {
+    for key in ASK_KEYS { if text_at(input, key) is .Some(t) { return .Some(t.clone()) } }
+    let .Some(questions) = input.get_view("questions") else { return .None }
+    let .Some(first) = questions.at_view(0) else { return .None }
+    text_at(first, "question")
+}
+
+priv fn ask_of(v: std.json.Value) -> Option<str> {
+    let .Some(name) = text_at(v, "tool_name") else { return .None }
+    if name.trim().is_empty() { return .None }
+    let what: Option<str> = if v.get_view("tool_input") is .Some(input) { about(input) } else { .None }
+    match what { .Some(w) => .Some("${name}: ${w}"), .None => .Some(name) }
+}
+
+priv fn malformed(why: str) -> sigil.Refused { sigil.Refused { why: "dropped a payload that does not parse: ${why}" } }
+
+priv fn need(v: std.json.Value, key: str) -> str fails { sigil.Refused } {
+    text_at(v, key) ?? fail malformed("`${key}` is missing or not a string")
+}
+
+/// The refusal says why the payload was dropped.
+pub fn Event.read(tool: sigil.Tool, input: str, at: std.time.Timestamp) -> Event fails { sigil.Refused } {
+    let v = std.json.Value.parse(input) catch { e => fail malformed("${e.format()}") }
+    let name = need(v, "hook_event_name")?
+    let session = need(v, "session_id")?
+    if !sigil.is_session(session) { fail malformed("\"${session}\" is not a valid session id") }
+    let cwd = need(v, "cwd")?
+    let transcript = text_at(v, "transcript_path")
+    if transcript is .Some(t) { if t.is_empty() { transcript = .None } }
+    let kind = match (tool, name) {
+        (_, "UserPromptSubmit") => Kind.Prompted { prompt: text_at(v, "prompt") }
+        (_, "PermissionRequest") => Kind.NeedsYou { ask: ask_of(v) }
+        (_, "PostToolUse") | (.ClaudeCode, "PostToolUseFailure") => Kind.Resumed
+        (_, "Stop") => Kind.TurnDone { interrupted: false, reply: text_at(v, "last_assistant_message") }
+        (.Codex, "Interrupt") => Kind.TurnDone { interrupted: true, reply: .None }
+        (_, "SessionEnd") => {
+            let reason = text_at(v, "reason") ?? ""
+            Kind.Ended { reason: if reason.is_empty() { "other" } else { move reason } }
+        }
+        _ => fail sigil.Refused { why: "dropped ${name}, which Sigil does not track" }
+    }
+    Event { tool, session, cwd, transcript, kind, at }
+}

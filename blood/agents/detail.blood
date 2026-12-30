@@ -1,0 +1,61 @@
+/// What Sigil knows about a session beyond its state: the agent's name for it, what you last
+/// asked, what it waits for and how its last turn ended. Only ingest writes it.
+namespace sigil.agents
+
+pub const LINE_MAX: u64 = 160
+pub const TITLE_MAX: u64 = 120
+
+/// `text` as one trimmed line of at most `most` characters, ending in `…` when cut. `.None` when
+/// nothing printable remains. Control characters count as spaces, and spaces collapse.
+pub fn excerpt(text: str, most: u64) -> Option<str> {
+    let flat = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 32 || (u >= 127 && u < 160) { flat.push(" ") } else { std.text.push_scalar(mut flat, u) }
+    }
+    let line = std.text.join(std.text.split_whitespace(flat), " ")
+    if line.is_empty() { return .None }
+    let count = 0u64
+    let cut = ""
+    for c in line.chars() {
+        count += 1
+        if count < most { std.text.push_scalar(mut cut, c) }
+    }
+    if count <= most { return .Some(line) }
+    .Some("${cut.trim_end()}…")
+}
+
+/// Every text is an [[excerpt]], so no reader meets one that is empty, long or has line breaks.
+@derive(Eq)
+pub struct Detail {
+    /// The agent's own name for the session. Kept when a later read fails.
+    pub title: Option<str> = .None
+    /// What you last asked.
+    pub prompt: Option<str> = .None
+    /// What the open permission request wants, such as `Bash: cargo test -p sigil`.
+    pub ask: Option<str> = .None
+    /// How the last turn ended, from the agent's last message.
+    pub reply: Option<str> = .None
+    /// When the running turn began.
+    pub turn_started: Option<std.time.Timestamp> = .None
+}
+
+priv fn line_of(text: Option<str>) -> Option<str> { if text is .Some(t) { excerpt(t, LINE_MAX) } else { .None } }
+
+/// What an event changes. A field the event lacks keeps its value. `was_done` is true when the
+/// session was between turns, or is new, so that a prompt starts a turn.
+pub fn Detail.take(mut d: Detail, was_done: bool, kind: Kind, at: std.time.Timestamp) {
+    match kind {
+        .Prompted { prompt } => {
+            if line_of(prompt) is .Some(p) { d.prompt = .Some(p.clone()) }
+            d.ask = .None
+            if was_done { d.turn_started = .Some(at) }
+        }
+        .NeedsYou { ask } => if line_of(ask) is .Some(a) { d.ask = .Some(a.clone()) }
+        .TurnDone { reply, .. } => {
+            if line_of(reply) is .Some(r) { d.reply = .Some(r.clone()) }
+            d.ask = .None
+        }
+        .Resumed | .Ended { .. } => d.ask = .None
+    }
+}

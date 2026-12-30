@@ -1,0 +1,138 @@
+/// How another `sigil` process reaches the running panel: a Unix socket in the state folder that
+/// takes one `sigil://` link and answers `ok` or why not. The panel holds a lock next to it for as
+/// long as it runs, so two panels never share a home and a dead one leaves nothing to clean up.
+///
+/// The panel opens the door at start, watches [[Door.fd]] and calls [[Door.take]] when it is
+/// readable. Others call [[send]].
+namespace sigil.install
+
+/// Both sides wait this long for the other, then give up. The panel waits on its UI thread, and
+/// only for a program that connected and then sent nothing.
+priv const HEAR_NS: u64 = 200_000_000
+priv const ANSWER_NS: u64 = 3_000_000_000
+
+/// macOS takes no longer socket path.
+priv const PATH_MOST: u64 = 103
+
+/// Plain numbers, so the panel can keep the door in its state. Both descriptors stay open until
+/// the process ends, and with them the lock.
+pub struct Door { priv lock: i32, priv listener: i32, priv path: str }
+
+pub fn door_path(p: sigil.Paths) -> str {
+    let path = std.path.join(p.state, "panel.sock")
+    if path.len() <= PATH_MOST { path } else { "/tmp/sigil-${std.hash.crc32(std.bytes.of_str(p.state))}.sock" }
+}
+
+/// Opens the door, or `.None` when another panel already runs on this home.
+pub fn open_door(p: sigil.Paths) -> Option<Door> needs { std.sys.Fs, std.sys.Unix } fails { sigil.Trouble } {
+    sigil.make_dir(p.state)?
+    let at = std.path.join(p.state, "panel.lock")
+    let lock = std.sys.Fs.open(at, .ReadWriteCreate) catch { e => fail sigil.trouble(e, at) }
+    let held: Result<(), std.sys.IoError> = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)? }
+    if held is .Err(e) {
+        std.sys.Fs.close_quiet(move lock)
+        if e.kind == .WouldBlock { return .None }
+        fail sigil.trouble(e, at)
+    }
+    let path = door_path(p)
+    let opened: Result<i32, sigil.Trouble> = try {
+        // Only the holder of the lock gets here, so this socket belongs to a panel that is gone.
+        sigil.remove_file(path)?
+        let listener = std.sys.Unix.listen_with_mode(path, 8, 0o600) catch { e => fail sigil.trouble(e, path) }
+        let raw = std.os.into_raw(move listener)
+        raw
+    }
+    match opened {
+        .Ok(listener) => .Some(Door { lock: std.os.into_raw(move lock), listener, path })
+        .Err(e) => { std.sys.Fs.close_quiet(move lock); fail e.clone() }
+    }
+}
+
+/// The descriptor to watch, for `ui.app.Shell.fd`.
+pub fn Door.fd(d: Door) -> i32 { d.listener }
+
+/// The next link someone sent, or `.None` when there is none left. A bad one is answered and
+/// skipped. The answer goes out before the link is acted on, so `quit` hears it.
+pub fn Door.take(d: Door) -> Option<Link> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let listener = std.os.from_raw(d.listener)
+    // The door keeps the descriptor, so it is given back and not closed.
+    defer { let _ = std.os.into_raw(move listener) }
+    std.sys.Net.set_nonblocking(listener, true) catch { std.sys.IoError { .. } => return .None }
+    while true {
+        let conn = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return .None }
+        let got: Option<Link> = try { hear(conn)? } catch { std.sys.IoError { .. } => .None }
+        std.sys.Fs.close_quiet(move conn)
+        if got.is_some() { return got }
+    }
+    .None
+}
+
+priv fn hear(conn: std.os.Fd) -> Option<Link> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    if !same_user(conn)? { return .None }
+    let line = read_line(conn, HEAR_NS)?
+    let link: Result<Link, sigil.Refused> = try { Link.read(line)? }
+    std.sys.Net.send(conn, std.bytes.of_str(match link { .Ok(_) => "ok\n", .Err(e) => "${e.why}\n" }))?
+    match move link { .Ok(l) => .Some(l), .Err(_) => .None }
+}
+
+/// Closes the door when the panel ends. A panel that is killed skips this, and the next one
+/// clears the socket.
+pub fn Door.close(d: Door) needs { std.sys.Fs } {
+    sigil.remove_quiet(d.path)
+}
+
+/// Hands a link to the running panel. False when no panel runs on this home.
+pub fn send(p: sigil.Paths, link: Link) -> bool
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sigil.Trouble } {
+    let path = door_path(p)
+    let conn = std.sys.Unix.connect(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        std.sys.IoError { kind, .. } => {
+            if kind == (.Other { code: std.os.ECONNREFUSED }) { return false }
+            fail sigil.Trouble.Io { path: path.clone(), why: kind.message() }
+        }
+    }
+    defer std.sys.Fs.close_quiet(move conn)
+    let answer = try {
+        if !same_user(conn)? { fail sigil.Trouble.Io { path: path.clone(), why: "belongs to another user" } }
+        std.sys.Net.send(conn, std.bytes.of_str("${link}\n"))?
+        read_line(conn, ANSWER_NS)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail sigil.Trouble.Io { path: path.clone(), why: kind.message() }
+        e => fail e
+    }
+    if answer != "ok" { fail sigil.Trouble.Io { path, why: if answer.is_empty() { "the panel did not answer" } else { answer } } }
+    true
+}
+
+/// The id of the user this process runs as, which the kernel states for any socket it made.
+priv fn own_uid() -> u32 needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    let (a, b) = std.sys.Unix.pair()?
+    defer std.sys.Fs.close_quiet(move a)
+    defer std.sys.Fs.close_quiet(move b)
+    std.sys.Unix.peer(a)?.uid()
+}
+
+priv fn same_user(conn: std.os.Fd) -> bool needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    std.sys.Unix.peer(conn)?.uid() == own_uid()?
+}
+
+/// One line without its end, or what came before the other side closed or the time ran out.
+priv fn read_line(conn: std.os.Fd, within_ns: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(conn, true)?
+    let poll = std.sys.Poll.open()?
+    let bytes = std.bytes.Bytes.new()
+    let done: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(mut poll, conn.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(1)
+        let end = std.sys.Clock.now() + within_ns
+        while bytes.len() <= LINK_MOST && std.bytes.rfind_byte(bytes.view_of(), 10).is_none() {
+            let now = std.sys.Clock.now()
+            if now >= end || std.sys.Poll.wait(mut poll, mut ready, .Some(end - now))? == 0 { break }
+            if std.sys.Net.recv_upto(conn, mut bytes, LINK_MOST + 1 - bytes.len())? == 0 { break }
+        }
+    }
+    let _: Result<(), std.sys.IoError> = try { std.sys.Poll.close(mut poll)? }
+    if done is .Err(e) { fail e.clone() }
+    std.text.from_utf8_lossy(bytes.view_of()).trim_end()
+}

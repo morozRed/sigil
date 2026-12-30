@@ -1,0 +1,224 @@
+/// The note of a session. An existing one is edited by text and never written anew, so the user's
+/// comments, layout and lines stay as they are. Sigil owns its marked block, two frontmatter lines,
+/// and the first line for as long as it is still Sigil's own.
+namespace sigil.agents
+
+priv const OPEN: str = "<!-- sigil:last-message -->"
+priv const CLOSE: str = "<!-- /sigil:last-message -->"
+
+/// What a finished turn puts in the marked block.
+@derive(Eq)
+pub enum Tail { Message { text: str }, Missing, NoText }
+
+priv fn month_dir(p: sigil.Paths, l: Live) -> str {
+    std.path.join(std.path.join(p.notes, "agents"), std.time.format_civil(std.time.utc(l.started), "%Y/%m"))
+}
+
+/// Where a new session's note goes, unless something has that name.
+pub fn first_note_path(p: sigil.Paths, l: Live) -> str { std.path.join(month_dir(p, l), "${l.session}.md") }
+
+/// The second choice, in a folder of the tool. Two tools may use the same session id.
+pub fn session_note_path(p: sigil.Paths, l: Live) -> str {
+    std.path.join(std.path.join(month_dir(p, l), l.tool.name()), "${l.session}.md")
+}
+
+priv struct Owned { path: str, text: str, id: sigil.NoteId }
+priv enum Lookup { Found { note: Owned }, Missing, ReusedId }
+
+/// The note at `path` when it belongs to this session, and has `id` if one is given.
+priv fn read_owned(path: str, l: Live, id: Option<sigil.NoteId>) -> Option<Owned> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail sigil.Trouble.Io { path: path.clone(), why: kind.message() }
+    }
+    if st.kind != .File { return .None }
+    let f = sigil.read_note(path)?
+    let .Note { note } = f.parsed else {
+        let why = if f.parsed is .Bare { .. } { "has no frontmatter, so Sigil leaves it alone" } else { "was written by a newer Sigil, so this one leaves it alone" }
+        fail sigil.Trouble.Note { path: path.clone(), why }
+    }
+    if note.source != (sigil.Source.Ingest { tool: l.tool, session: l.session.clone() }) { return .None }
+    if id is .Some(want) { if want != note.id { return .None } }
+    .Some(Owned { path: path.clone(), text: f.text.clone(), id: note.id.clone() })
+}
+
+/// Looks under both names, then with `walk` through all notes for one the user moved.
+priv fn locate(p: sigil.Paths, l: Live, id: Option<sigil.NoteId>, walk: bool) -> Lookup needs { std.sys.Fs } fails { sigil.Trouble } {
+    let broken: Option<sigil.Trouble> = .None
+    for path in [first_note_path(p, l), session_note_path(p, l)] {
+        let one: Result<Option<Owned>, sigil.Trouble> = try { read_owned(path, l, id)? }
+        match move one {
+            .Ok(.Some(n)) => return Lookup.Found { note: n }
+            .Ok(.None) => ()
+            .Err(e) => if broken.is_none() { broken = .Some(e) }
+        }
+    }
+    if walk && id is .Some(want) {
+        let moved: Option<str> = try { Option<str>.Some(sigil.find_note(p, want)?) } catch { sigil.Trouble.NoNote { .. } => .None, e => fail e }
+        if moved is .Some(path) {
+            return match read_owned(path, l, id)? { .Some(n) => Lookup.Found { note: n.clone() }, .None => .ReusedId }
+        }
+    }
+    match broken { .Some(e) => fail e.clone(), .None => .Missing }
+}
+
+/// Whether the file at `path` is still this session's note. Another note can take an old path.
+pub fn session_note_matches(path: str, l: Live) -> bool needs { std.sys.Fs } {
+    let one: Result<Option<Owned>, sigil.Trouble> = try { read_owned(path, l, .Some(l.note.clone()))? }
+    one is .Ok(.Some(_))
+}
+
+/// The path of the session's note. With `walk` it also looks through all notes for a moved one.
+pub fn find_session_note(p: sigil.Paths, l: Live, walk: bool) -> Option<str> needs { std.sys.Fs } fails { sigil.Trouble } {
+    match locate(p, l, .Some(l.note.clone()), walk)? { .Found { note } => .Some(note.path.clone()), _ => .None }
+}
+
+/// The first line of the note, which the index and search show as its title.
+priv fn header(l: Live, title: Option<str>) -> str {
+    let branch = match l.branch { .Some(b) => " (${b})", .None => "" }
+    match title {
+        .Some(t) => "${t} · ${l.tool.name()} in ${l.project()}${branch}"
+        .None => "${l.tool.name()} session in ${l.project()}${branch}"
+    }
+}
+
+priv fn fresh(l: Live, id: sigil.NoteId, transcript: Option<str>) -> str {
+    let n = sigil.Note { kind: .AgentSession, ..sigil.Note.with_id(id, sigil.Source.Ingest { tool: l.tool, session: l.session.clone() }, "${header(l, l.detail.title)}\n") }
+    sigil.put_entry(mut n.extra, "started", .Null)
+    if l.detail.title is .Some(t) { sigil.put_entry(mut n.extra, "session_title", sigil.text_val(t)) }
+    if transcript is .Some(t) { sigil.put_entry(mut n.extra, "transcript", sigil.text_val(t)) }
+    sigil.put_entry(mut n.extra, "cwd", sigil.text_val(l.cwd))
+    if l.branch is .Some(b) { sigil.put_entry(mut n.extra, "branch", sigil.text_val(b)) }
+    // A time is written bare, where the quoting rules would put quotes around it. The first match
+    // is the real line, since a quoted value never spans lines.
+    let text = sigil.render_note(n)
+    let mark = "\nstarted: null\n"
+    let at = text.find(mark) catch { std.NotFound { .. } => return text }
+    "${text[..at]}\nstarted: ${std.time.format_rfc3339(l.started)}\n${text[at + mark.len()..]}"
+}
+
+/// The frontmatter lines Sigil edits in place. A closed set, so no call can name a key of the user.
+@derive(Copy, Eq)
+priv enum Managed {
+    Ended,
+    /// The title Sigil last wrote into the first line, so it can tell its own line from the user's.
+    Title,
+}
+
+priv fn Managed.key(m: Managed) -> str { match m { .Ended => "ended", .Title => "session_title" } }
+
+/// Changes one managed line, or removes it. The result is read again: unless exactly that value
+/// changed, the edit is refused.
+priv fn set_managed(text: str, m: Managed, value: Option<str>) -> str fails { sigil.Refused } {
+    let .Some(cut) = sigil.split_note(text)? else { fail sigil.Refused { why: "has no frontmatter" } }
+    let key = m.key()
+    let want = sigil.read_entries(cut.head)?
+    if sigil.entry_text(want, key) == value && (value.is_some() || sigil.entry(want, key).is_none()) { return text.clone() }
+    let crlf = text.starts_with("---\r\n")
+    let head = if crlf { cut.head.replace("\r\n", "\n") } else { cut.head.clone() }
+    if crlf && head.replace("\n", "\r\n") != cut.head { fail sigil.Refused { why: "its frontmatter mixes line endings" } }
+    let new = match value {
+        .Some(v) => sigil.set_scalar(head, [key.clone()], if m == .Ended { v } else { sigil.quote_scalar(v) })?
+        .None => sigil.remove_key(head, [key.clone()])?
+    }
+    if crlf { new = new.replace("\n", "\r\n") }
+    if value is .Some(v) { sigil.put_entry(mut want, key.clone(), sigil.text_val(v)) } else { want.retain({ e => e.key != key }) }
+    if sigil.read_entries(new)? != want { fail sigil.Refused { why: "its frontmatter cannot be edited safely" } }
+    "${text[..cut.head_at]}${new}${text[cut.head_at + cut.head.len()..]}"
+}
+
+/// Moves the first line to the session's title, but only while that line is still the one Sigil
+/// wrote for the title the note records. A line the user edited stays theirs, and the recorded
+/// title moves on so this check settles.
+priv fn retitle(text: str, l: Live) -> str fails { sigil.Refused } {
+    let .Some(title) = l.detail.title else { return text.clone() }
+    let .Some(cut) = sigil.split_note(text)? else { return text.clone() }
+    let recorded = sigil.entry_text(sigil.read_entries(cut.head)?, "session_title")
+    if recorded == Option.Some(title.clone()) { return text.clone() }
+    let new = set_managed(text, .Title, .Some(title.clone()))?
+    let at = new.len() - cut.body.len()
+    while at < new.len() {
+        let end = new.find_from("\n", at) catch { std.NotFound { .. } => new.len() }
+        let stop = if end > at && new.byte(end - 1) == 13 { end - 1 } else { end }
+        if !new[at..stop].trim().is_empty() {
+            if new[at..stop] == header(l, recorded) { return "${new[..at]}${header(l, .Some(title.clone()))}${new[stop..]}" }
+            return new
+        }
+        at = end + 1
+    }
+    new
+}
+
+priv fn block(tool: sigil.Tool, transcript: Option<str>, tail: Tail) -> Option<str> {
+    let inner = match tail {
+        .Message { text } => {
+            let name = match tool { .ClaudeCode => "Claude Code", .Codex => "Codex" }
+            let out = "Last message from ${name}:\n\n"
+            for line in text.lines() { out.push(if line.is_empty() { ">\n" } else { "> ${line}\n" }) }
+            out
+        }
+        .Missing => match transcript {
+            .Some(path) => "The transcript was missing at `${path}`.\n"
+            .None => "The agent named no transcript, so it was missing.\n"
+        }
+        .NoText => return .None
+    }
+    .Some("${OPEN}\n${inner}${CLOSE}\n")
+}
+
+/// The last opening marker before the first closing one that has any. An opening marker without
+/// its closing one is the user's text, so it never starts the block.
+priv fn block_span(text: str) -> Option<(u64, u64)> {
+    let open: Option<u64> = .None
+    let at = 0u64
+    while at < text.len() {
+        let end = text.find_from("\n", at) catch { std.NotFound { .. } => text.len() }
+        let stop = if end > at && text.byte(end - 1) == 13 { end - 1 } else { end }
+        let next = std.num.min(end + 1, text.len())
+        if text[at..stop] == OPEN { open = .Some(at) }
+        else if text[at..stop] == CLOSE { if open is .Some(from) { return .Some((from, next)) } }
+        at = end + 1
+    }
+    .None
+}
+
+priv fn set_block(text: str, new: str) -> str {
+    let nl = if text.starts_with("---\r\n") { "\r\n" } else { "\n" }
+    let b = new.replace("\n", nl)
+    if block_span(text) is .Some(span) { return "${text[..span.0]}${b}${text[span.1..]}" }
+    if text.ends_with("---${nl}") { "${text}${b}" } else if text.ends_with("\n") { "${text}${nl}${b}" } else { "${text}${nl}${nl}${b}" }
+}
+
+priv fn updated(text: str, l: Live, transcript: Option<str>, tail: Option<Tail>) -> str fails { sigil.Refused } {
+    let ended: Option<str> = if l.state.is_done() { .Some(std.time.format_rfc3339(l.since)) } else { .None }
+    let new = set_managed(text, .Ended, ended)?
+    // A title never breaks the update: when it cannot be applied safely the note keeps its first
+    // line, and the state and the last message still land.
+    new = try { retitle(new, l)? } catch { sigil.Refused { .. } => new.clone() }
+    if tail is .Some(t) { if block(l.tool, transcript, t) is .Some(b) { new = set_block(new, b) } }
+    new
+}
+
+/// Brings the session's note up to date, or creates it, and returns its id. `known` means the
+/// session was recorded before, so its note may have been moved.
+pub fn update_note(p: sigil.Paths, l: Live, known: bool, transcript: Option<str>, tail: Option<Tail>) -> sigil.NoteId
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sigil.Trouble } {
+    let id = l.note.clone()
+    let look = locate(p, l, if known { Option<sigil.NoteId>.Some(id.clone()) } else { .None }, known)?
+    if look is .ReusedId {
+        look = locate(p, l, .None, false)?
+        id = sigil.NoteId.generate()?
+    }
+    if look is .Found { note } {
+        let new = updated(note.text, l, transcript, tail) catch { sigil.Refused { why } => fail sigil.Trouble.Note { path: note.path.clone(), why } }
+        if new != note.text { sigil.write_over(note.path, new)? }
+        return note.id.clone()
+    }
+    let paths = [first_note_path(p, l), session_note_path(p, l)]
+    let text = updated(fresh(l, id, transcript), l, transcript, tail) catch { sigil.Refused { why } => fail sigil.Trouble.Note { path: paths[0].clone(), why } }
+    for path in paths {
+        sigil.make_dirs_below(p.notes, sigil.folder(path))?
+        if sigil.write_new(path, id.text, text)? { return id }
+    }
+    fail sigil.Trouble.Note { path: paths[1].clone(), why: "both names for this session's note are taken" }
+}
