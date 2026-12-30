@@ -1,0 +1,174 @@
+namespace sigil
+
+priv const AT: u64 = 1_762_681_272_345
+
+priv fn id_of(ms: u64, r: u8) -> NoteId { NoteId.from_parts(ms, Vec.filled(16, r)) }
+priv fn home() -> Paths { Paths { home: "/h", notes: "/h/notes", state: "/h/state" } }
+priv fn stamp(s: str) -> std.time.Timestamp { std.time.parse_rfc3339(s) ?? std.time.Timestamp { ns: 0 } }
+
+priv const EDITED: str = "---\nid: 01KA0000000000000000ABCDEF\ncreated: 2026-11-09T09:41:12Z\nkind: scrap\nmood: tired\nsource: cli\ntags: [old, kept]\nlinks:\n  - https://example.com/a\n  - nested: { deep: [1, 2] }\n---\nfixed auth token refresh race\n"
+
+priv fn note_in(text: str) -> Note fails { Refused } {
+    match parse_note(text)? { .Note { note } => note.clone(), _ => fail Refused { why: "not a note" } }
+}
+
+test "an id encodes its time and keeps the ULID alphabet" {
+    // The example in the ULID spec.
+    let id = NoteId.from_parts(1469922850259, Vec.filled(16, 31u8))
+    assert id.text == "01ARZ3NDEKZZZZZZZZZZZZZZZZ" && std.time.format_rfc3339(id.created()) == "2016-07-30T23:54:10Z"
+    assert NoteId.read("01arz3ndekzzzzzzzzzzzzzzzz")? == id
+    for bad in ["", "01ARZ3NDEKZZZZZZZZZZZZZZZ", "81ARZ3NDEKZZZZZZZZZZZZZZZZ", "01ARZ3NDEKZZZZZZZZZZZZZZZU", "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"] { assert (try NoteId.read(bad)).is_err() }
+}
+
+test "a source reads back as written" {
+    for s in ["panel", "cli", "hook:daily", "agent:claude:a:b", "ingest:codex:0199"] { assert "${Source.read(s)?}" == s }
+    for s in ["", "hook:", "hook:.x", "agent:claude", "ingest:gemini:1", "ingest:codex:a/b", "mail"] { assert (try Source.read(s)).is_err() }
+}
+
+test "a note file keeps the format, the unknown keys and the body" {
+    let n = Note { intent: .Some(.Todo), ..Note.with_id(id_of(AT, 0), .Panel, "buy milk") }
+    assert render_note(n) == "---\nschema: 1\nid: ${n.id}\ncreated: 2025-11-09T09:41:12Z\nkind: scrap\nintent: todo\nsource: panel\n---\nbuy milk"
+    let note = note_in(EDITED)?
+    assert [e.key.clone() for e in note.extra] == ["mood", "tags", "links"]
+    assert note_in(render_note(note))? == note
+    let odd = Note.with_id(id_of(AT, 1), .Cli, "---\ntitle: not frontmatter\n---\r\n\r\n---\nend with no newline")
+    put_entry(mut odd.extra, "quote", text_val("a line\n---\nanother"))
+    odd.context = .Some(Context { app: "Safari", bundle_id: "com.apple.Safari", url: .Some("https://a.b/#c") })
+    assert note_in(render_note(odd))? == odd
+    assert note_in(EDITED.replace("kind: scrap", "kind: brief"))?.kind == .HookOutput
+}
+
+test "files Sigil must not rewrite are read, and broken ones say why" {
+    let newer = parse_note("---\nschema: 2\nid: something-new\nshape: unknown\n---\nbody\n")?
+    assert newer is .Newer { schema: 2, .. } && newer.body() == "body\n" && got(newer.warning("/n.md"))?.contains("never rewrites")
+    assert parse_note("# Groceries\n\n---\n")? is .Bare { .. }
+    let cases = [("---\nid: x\nbody", "never closes"), (EDITED.replace("id: 01KA0000000000000000ABCDEF\n", ""), "`id`"), ("---\nid: [never\n---\nbody", "YAML")]
+    for c in cases { match try parse_note(c.0) { .Ok(_) => std.test.fail_msg(c.1), .Err(e) => assert e.why.contains(c.1) } }
+}
+
+test "a draft reads back, and so does one from before revisions" {
+    let d = Draft { id: id_of(AT, 2), revision: 7, text: "half a thought\n---\nstill typing", intent: .Some(.Todo), continues: .Some(id_of(AT, 3)) }
+    assert parse_draft(render_draft(d, .None))? == SavedDraft { draft: d.clone(), note: .None }
+    assert parse_draft(render_draft(d, .Some(id_of(AT, 4))))?.note == Option.Some(id_of(AT, 4))
+    assert parse_draft("---\nid: 01KA0000000000000000ABCDEF\nstarted: 2026-11-09T09:41:12Z\n---\nkept")?.draft.text == "kept"
+}
+
+test "words decide the intent" {
+    for s in ["fixed the build", "Done.", "shipped!"] { assert infer(s) == Option.Some(.Done) }
+    for s in ["call back tomorrow", "I need to sleep", "todo"] { assert infer(s) == Option.Some(.Todo) }
+    assert infer("why is it slow? ") == Option.Some(.Question)
+    for s in ["fixedé it", "unfixed", "pseudotodos", "plain", "", "we need tools"] { assert infer(s).is_none() }
+}
+
+test "a commit is found by id, repeats safely and never replaces another" {
+    provide { std.sys.MemFs } {
+        let p = home()
+        let a = Note.with_id(id_of(1_762_681_272_001, 9), .Cli, "first")
+        let b = Note.with_id(id_of(1_762_681_272_500, 9), .Cli, "second")
+        let pa = commit(p, a)?
+        let pb = commit(p, b)?
+        assert pa == "/h/notes/inbox/2025/11/20251109T094112Z-${a.id.short()}.md" && pb.ends_with("-${b.id}.md")
+        assert commit(p, a)? == pa && commit(p, b)? == pb && find_note(p, b.id)? == pb
+        assert read_note(pa)?.parsed.body() == "first" && markdown_below(p.notes)?.len() == 2
+        make_dir("/h/notes/projects")?
+        move_new(pa, "/h/notes/projects/race.md", "t")?
+        assert find_note(p, a.id)? == "/h/notes/projects/race.md"
+        remove_file("/h/notes/projects/race.md")?
+        assert (try find_note(p, a.id)) == Result.Err(Trouble.NoNote { query: a.id.text.clone(), notes: p.notes.clone() })
+        write_over(pb, "the frontmatter was deleted")?
+        assert (try find_note(p, b.id)) is .Err(.Note { .. })
+    }
+}
+
+test "an edit keeps the frontmatter as written" {
+    provide { std.sys.MemFs } {
+        make_dir("/h/notes")?
+        let head = "schema: 1\nid: 01JC8K0000000000000000TEST\ncreated: 2026-11-17T09:30:00+01:00\nkind: scrap\nsource: cli\n# the user's own comment\nmood: calm\n"
+        write_over("/h/notes/k.md", "---\n${head}---\nfirst\n")?
+        edit_body("/h/notes/k.md", "second\nline", stamp("2026-11-18T10:00:00Z"))?
+        edit_body("/h/notes/k.md", "third\n", stamp("2026-11-19T11:00:00Z"))?
+        assert read_file("/h/notes/k.md")? == Option.Some("---\n${head}edited: 2026-11-19T11:00:00Z\n---\nthird\n")
+        for text in ["just markdown\n", "---\n${head.replace("kind: scrap", "kind: agent_session")}---\nturns\n", "---\nschema: 99\nid: x\n---\nfuture\n"] {
+            write_over("/h/notes/o.md", text)?
+            assert (try edit_body("/h/notes/o.md", "replaced", stamp("2026-11-18T10:00:00Z"))).is_err() && read_file("/h/notes/o.md")? == Option.Some(text.clone())
+        }
+    }
+}
+
+test "a follow-up is cut from its parent and tied back" {
+    provide { std.sys.MemFs } {
+        let p = home()
+        let parent = id_of(AT, 5)
+        let d = Draft { id: id_of(AT, 6), text: "next", continues: .Some(parent.clone()) }
+        let path = commit(p, d.note(id_of(AT, 7)))?
+        let at = stamp("2026-11-18T10:00:00Z")
+        change_link(p, path, id_of(AT, 7), .Some(parent.clone()), false, at)?
+        assert got(read_file(path)?)?.contains("continues: separate\n")
+        assert (try change_link(p, path, id_of(AT, 7), .Some(parent.clone()), false, at)).is_err()
+        change_link(p, path, id_of(AT, 7), .Some(parent.clone()), true, at)?
+        assert got(read_file(path)?)?.contains("continues: ${parent}\n")
+        assert (try change_link(p, path, id_of(AT, 8), .Some(parent), false, at)).is_err()
+    }
+}
+
+test "drafts: the newest text wins and an ended one stays gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(1500))
+        let p = home()
+        let d = Draft { id: id_of(AT, 1), revision: 2, text: "newer" }
+        save_draft(p, d)?
+        save_draft(p, Draft { revision: 1, text: "older", ..d.clone() })?
+        assert got(load_draft(p)?)?.text == "newer"
+        clear_draft(p, d)?
+        save_draft(p, d)?
+        assert load_draft(p)?.is_none()
+        // A commit keeps the time of the commit, and doing it twice makes one note.
+        let e = Draft { id: id_of(AT, 2), text: "typed days ago", intent: .Some(.Todo) }
+        save_draft(p, e)?
+        let one = commit_draft(p, e)?
+        assert commit_draft(p, e)? == one && one.id != e.id && load_draft(p)?.is_none()
+        assert note_in(read_note(one.path)?.text)?.intent == Option.Some(.Todo)
+        save_draft(p, e)?
+        assert load_draft(p)?.is_none() && markdown_below(p.notes)?.len() == 1
+        // Another draft's text is left alone.
+        let f = Draft { id: id_of(AT, 3), text: "still here" }
+        save_draft(p, f)?
+        let _ = commit_draft(p, Draft { id: id_of(AT, 4), text: "sent" })?
+        assert load_draft(p)? == Option.Some(f)
+    }
+}
+
+test "a failed commit keeps the text and lands once at the next launch" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(1500))
+        let p = home()
+        make_dir(p.notes)?
+        write_over(p.inbox(), "a file where the folder goes")?
+        let d = Draft { id: id_of(AT, 1), text: "do not lose me" }
+        save_draft(p, d)?
+        assert (try commit_draft(p, d)).is_err() && load_draft(p)? == Option.Some(d.clone())
+        // The next line is typed and saved before the failure shows. Both survive.
+        let e = Draft { id: id_of(AT, 2), text: "next line" }
+        save_draft(p, e)?
+        remove_file(p.inbox())?
+        assert load_draft(p)? == Option.Some(e)
+        let files = markdown_below(p.notes)?
+        assert files.len() == 1 && read_note(files[0])?.parsed.body() == "do not lose me"
+        assert commit_draft(p, d)?.path == files[0] && markdown_below(p.notes)?.len() == 1
+    }
+}
+
+test "follow-ups have their own drafts" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(1500))
+        let p = home()
+        let plain = Draft { id: id_of(AT, 1), text: "other subject" }
+        save_draft(p, plain)?
+        let next = Draft { id: id_of(AT, 2), text: "this works", continues: .Some(id_of(AT, 3)) }
+        save_draft(p, next)?
+        assert follow_ups(p)? == [next.clone()] && load_draft(p)? == Option.Some(plain)
+        let saved = commit_draft(p, next)?
+        assert commit_draft(p, next)? == saved && follow_ups(p)?.is_empty()
+        assert entry_text(note_in(read_note(saved.path)?.text)?.extra, "continues") == Option.Some(id_of(AT, 3).text)
+    }
+}

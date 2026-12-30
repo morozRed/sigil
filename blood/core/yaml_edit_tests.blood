@@ -1,0 +1,83 @@
+namespace sigil
+
+priv const FILE: str = "# top comment\nhotkey: cmd+space   # the chord\n\n# Section note\nsummary:\n  agent: null\n  # about refresh\n  refresh_minutes: 10  # minutes\n  timeout_seconds: 60\n\n# Trailing comment for nothing\n"
+
+test "a value keeps its indentation and trailing comment, and nothing else moves" {
+    assert set_scalar(FILE, ["summary", "refresh_minutes"], "15")? == FILE.replace("refresh_minutes: 10 ", "refresh_minutes: 15 ")
+    assert set_scalar(FILE, ["hotkey"], "ctrl+space")?.contains("hotkey: ctrl+space   # the chord\n")
+    let text = FILE.clone()
+    for value in ["1", "\"08:30\"", "x", "30"] { text = set_scalar(text, ["summary", "refresh_minutes"], value)? }
+    assert text == FILE.replace("minutes: 10 ", "minutes: 30 ")
+}
+
+test "a hash inside quotes is not a comment" {
+    assert set_scalar("notes_dir: \"~/a #1\"  # mine\n", ["notes_dir"], "x")? == "notes_dir: x  # mine\n"
+    assert set_scalar("name: it's # real comment\n", ["name"], "y")? == "name: y # real comment\n"
+}
+
+test "missing keys and parents go where they belong" {
+    let cases = [
+        ("summary:\n  agent: null\n\n# next section\nupdates:\n  check: true\n", "summary.timeout_seconds", "30"
+         "summary:\n  agent: null\n  timeout_seconds: 30\n\n# next section\nupdates:\n  check: true\n")
+        ("hotkey: a\n", "trigger.schedule.at", "\"08:30\"", "hotkey: a\n\ntrigger:\n  schedule:\n    at: \"08:30\"\n")
+        ("# only a comment\n", "hotkey", "a", "# only a comment\nhotkey: a\n")
+        ("", "a.b", "1", "a:\n  b: 1\n")
+        ("\n", "a", "1", "\na: 1\n")
+        ("a: 1\nb: 2", "a", "9", "a: 9\nb: 2")
+        ("a: 1\nb: 2", "c", "3", "a: 1\nb: 2\nc: 3\n")
+        ("# notes_dir: ~/Old\nhotkey: a\n", "notes_dir", "~/New", "# notes_dir: ~/Old\nhotkey: a\nnotes_dir: ~/New\n")
+        ("a:\n  x: 1\n# about b\nb: 2\n", "a.y", "2", "a:\n  x: 1\n  y: 2\n# about b\nb: 2\n")
+        ("a: {}  # c\nb: 1\n", "a.x", "1", "a:  # c\n  x: 1\nb: 1\n")
+        ("a: null\n", "a.x", "1", "a:\n  x: 1\n")
+        ("---\na: 1\n", "a", "2", "---\na: 2\n")
+        ("---\na: 1\n...\n", "b", "2", "---\na: 1\nb: 2\n...\n")
+        ("---\na: 1\n...\n", "sub.k", "2", "---\na: 1\n\nsub:\n  k: 2\n...\n")
+    ]
+    for c in cases { std.test.assert_eq(c.0, set_scalar(c.0, c.1.split("."), c.2)?, c.3) }
+}
+
+test "a key is removed with its block and nothing else" {
+    let text = "# keep\na:\n  x: 1\n  y:\n    z: 2\n# about b\nb: 2\n"
+    assert remove_key(text, ["a"])? == "# keep\n# about b\nb: 2\n"
+    assert remove_key(text, ["a", "y"])? == "# keep\na:\n  x: 1\n# about b\nb: 2\n"
+    assert remove_key(text, ["nope"])? == text
+    let last = remove_key("a:  # about a\n  x: 1\nb: 2\n", ["a", "x"])?
+    assert last == "a: {}  # about a\nb: 2\n"
+}
+
+test "blocks are replaced and appended in the style of the list" {
+    let text = "agents: []\n# agents:\n#   - id: x\nhint:\n  tags: []\n"
+    let new = replace_value(text, ["agents"], "- id: a\n  command: b")?
+    assert new == "agents:\n  - id: a\n    command: b\n# agents:\n#   - id: x\nhint:\n  tags: []\n"
+    assert replace_value(new, ["agents"], "[]")? == text
+    assert replace_value("days: [mon, tue]  # when\n", ["days"], "[wed]")? == "days: [wed]  # when\n"
+    assert replace_value("list:  # items\n- a\n- b\nnext: 1\n", ["list"], "- c")? == "list:  # items\n- c\nnext: 1\n"
+    let list = "agents:\n  - id: a\n    command: x\n# note\nhint: {}\n"
+    assert append_items(list, ["agents"], "- id: b\n  command: y")? == "agents:\n  - id: a\n    command: x\n  - id: b\n    command: y\n# note\nhint: {}\n"
+    assert has_block(list, ["agents"])? && !has_block("agents: []\n", ["agents"])? && !has_block("a: 1\n", ["agents"])?
+    assert (try append_items("agents: []\n", ["agents"], "- a")).is_err()
+}
+
+test "what cannot be edited safely is refused" {
+    let cases = [
+        ("a: { x: 1 }\n", "a.x"), ("a:\n\tx: 1\n", "a.x"), ("a: &anchor\n  x: 1\n", "a.x"), ("a: *alias\n", "a")
+        ("a: |\n  text\n", "a"), ("a:\n  - 1\n", "a.x"), ("a: 1\n", "a.x"), ("a: 1\r\n", "a"), ("<<: *base\na: 1\n", "z")
+        ("a:\n  x: 1\n  y: 2\n", "a"), ("a: 1\n---\nb: 2\n", "a"), ("a: 1\n...\nb: 2\n", "a"), ("...\n---\n", "a")
+        ("---\na: 1\n---\nb: 2\n", "a"), ("a: 1\n...\n...\n", "a")
+    ]
+    for c in cases { if (try set_scalar(c.0, c.1.split("."), "9")).is_ok() { std.test.fail_msg(c.0) } }
+}
+
+test "text is quoted exactly when YAML would misread it, and reads back the same" {
+    for s in ["cmd+shift+space", "~/Documents/Sigil", "/opt/homebrew/bin", "--yes", "router", "a-b_c.d", "http://x.y/z", "naïve", "a,b"] {
+        std.test.assert_eq(s, quote_scalar(s), s)
+    }
+    for s in ["", " lead", "trail ", "a #b", "#a", "a: b", "a:", "- x", "[x]", "{x}", "*x", "&x", "!x", "@x", "%x", "|", ">", "'x", "\"x",
+              "true", "False", "null", "~", "yes", "Off", "42", "-1", "3.14", "1e3", "0x1F", "1_000", "08:30", "1:02:03", "2026-11-16",
+              "a\nb", "tab\there", "a \"quoted\" word", "back\\slash", "~/My Notes #1", "\x01"] {
+        let q = quote_scalar(s)
+        if !(q.starts_with("\"") || s == "a \"quoted\" word" || s == "back\\slash") { std.test.fail_msg(s) }
+        std.test.assert_eq(q, entry_text(read_entries("v: ${q}\n")?, "v") ?? "?", s)
+    }
+    assert quote_flow("a,b") == "\"a,b\"" && quote_flow("a]") == "\"a]\"" && quote_flow("word") == "word"
+}

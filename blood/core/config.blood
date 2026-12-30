@@ -1,0 +1,244 @@
+/// The settings in `config.yaml`, and the agents Sigil can run.
+namespace sigil
+
+pub const DEFAULT_CONFIG: str = r#"# Sigil settings. When you change a setting in the panel or with `sigil config set`, Sigil
+# edits that one value in place and keeps your comments.
+# Delete a section to get its defaults back.
+
+# The chord that summons the panel.
+hotkey: cmd+shift+space
+
+# Keep notes in another folder, such as one Finder and Spotlight can see.
+# state/ always stays next to this file.
+# notes_dir: ~/Documents/Sigil
+
+# Agents Sigil talks to over ACP. `claude` is built in, runs the adapter below and uses your
+# Claude Code login, so it needs no entry. An entry with the same id replaces the built-in.
+# Keep keys in the Keychain, never in this file.
+agents: []
+# agents:
+#   - id: claude
+#     command: npx
+#     args: [--yes, "@agentclientprotocol/claude-agent-acp@0.106.0"]
+#     policy: notes_and_cwd   # or notes_only; edits and commands are always refused
+
+# The summary sends your notes to this agent's provider, so it stays off until named.
+# model and effort are values the agent lists (`sigil agents models <agent>`), such as sonnet
+# and high for Claude. Unset, the agent picks.
+summary:
+  agent: null
+  refresh_minutes: 10
+  timeout_seconds: 60
+  model: null
+  effort: null
+"#
+
+/// What an agent may read. Edits and commands are always refused.
+@derive(Copy, Eq)
+pub enum Policy { NotesAndCwd, NotesOnly }
+
+pub fn Policy.name(p: Policy) -> str { match p { .NotesAndCwd => "notes_and_cwd", .NotesOnly => "notes_only" } }
+
+pub fn Policy.read(s: str) -> Policy fails { Refused } {
+    match s {
+        "notes_and_cwd" => .NotesAndCwd
+        "notes_only" => .NotesOnly
+        _ => fail Refused { why: "policy \"${s}\" is not notes_and_cwd or notes_only" }
+    }
+}
+
+@derive(Eq)
+pub enum EnvValue { Plain { v: str }, Keychain { service: str, account: str } }
+
+@derive(Eq)
+pub struct EnvVar { pub name: str, pub value: EnvValue }
+
+@derive(Eq)
+pub struct Agent {
+    pub id: str
+    pub command: str
+    pub args: Vec<str> = []
+    pub env: Vec<EnvVar> = []
+    pub policy: Policy = .NotesAndCwd
+}
+
+/// The model and effort a feature asks its agent for. Unset, the agent picks.
+@derive(Eq)
+pub struct Tuning { pub model: Option<str> = .None, pub effort: Option<str> = .None }
+
+@derive(Eq)
+pub struct SummaryConfig {
+    pub agent: Option<str> = .None
+    pub refresh_minutes: u64 = 10
+    pub timeout_seconds: u64 = 60
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+}
+
+pub fn SummaryConfig.tuning(s: SummaryConfig) -> Tuning { Tuning { model: s.model.clone(), effort: s.effort.clone() } }
+
+@derive(Eq)
+pub struct Config {
+    pub hotkey: str = "cmd+shift+space"
+    pub notes_dir: Option<str> = .None
+    pub agents: Vec<Agent> = []
+    pub summary: SummaryConfig = SummaryConfig {}
+}
+
+priv const KEYS: [str; 4] = ["notes_dir", "hotkey", "agents", "summary"]
+/// Sections of features Sigil no longer has. A file that still holds one loads, and it is ignored.
+priv const RETIRED: [str; 3] = ["brief", "updates", "hint"]
+
+priv fn known(entries: Vec<Entry>, keys: [str], where: str) fails { Refused } {
+    for e in entries { if !one_of(keys, e.key) { fail Refused { why: "unknown field `${e.key}` in ${where}" } } }
+}
+
+priv fn as_text(v: Val, key: str) -> str fails { Refused } {
+    match v { .Str { v } => v.clone(), other => fail Refused { why: "${key} is ${other.kind()}, not a string" } }
+}
+
+priv fn optional(entries: Vec<Entry>, key: str) -> Option<str> fails { Refused } {
+    match entry(entries, key) { .None | .Some(.Null) => .None, .Some(v) => .Some(as_text(v, key)?) }
+}
+
+priv fn number(entries: Vec<Entry>, key: str, fallback: u64) -> u64 fails { Refused } {
+    match entry(entries, key) {
+        .None => fallback
+        .Some(.Int { v }) if v >= 0 && v <= 4_294_967_295 => v.to_u64()
+        .Some(_) => fail Refused { why: "${key} is not a whole number" }
+    }
+}
+
+priv fn read_env(v: Val) -> EnvValue fails { Refused } {
+    match v {
+        .Str { v } => EnvValue.Plain { v: v.clone() }
+        .Map { v: outer } => {
+            known(outer, ["keychain"], "an env value")?
+            let .Some(.Map { v: inner }) = entry(outer, "keychain") else { fail Refused { why: "an env value is neither text nor a keychain entry" } }
+            known(inner, ["service", "account"], "keychain")?
+            EnvValue.Keychain {
+                service: entry_text(inner, "service") ?? fail Refused { why: "keychain has no service" }
+                account: entry_text(inner, "account") ?? fail Refused { why: "keychain has no account" }
+            }
+        }
+        _ => fail Refused { why: "an env value is neither text nor a keychain entry" }
+    }
+}
+
+priv fn read_agent(v: Val) -> Agent fails { Refused } {
+    let .Map { v: e } = v else { fail Refused { why: "an agent is not a mapping" } }
+    known(e, ["id", "command", "args", "env", "policy"], "an agent")?
+    let args: Vec<str> = match entry(e, "args") {
+        .None => []
+        .Some(.List { v }) => { let out: Vec<str> = []; for a in v { out.push(as_text(a, "args")?) }; out }
+        .Some(_) => fail Refused { why: "args is not a list" }
+    }
+    let env: Vec<EnvVar> = []
+    match entry(e, "env") {
+        .None => ()
+        .Some(.Map { v }) => for x in v { env.push(EnvVar { name: x.key.clone(), value: read_env(x.val)? }) }
+        .Some(_) => fail Refused { why: "env is not a mapping" }
+    }
+    Agent {
+        id: need_slug(entry_text(e, "id") ?? fail Refused { why: "an agent has no id" }, "agent id")?
+        command: entry_text(e, "command") ?? fail Refused { why: "an agent has no command" }
+        args, env
+        policy: match entry(e, "policy") { .None => .NotesAndCwd, .Some(p) => Policy.read(as_text(p, "policy")?)? }
+    }
+}
+
+/// Reads the settings. Anything missing is its default. Anything unknown is refused, since a
+/// misspelled key would silently do nothing.
+pub fn Config.parse(text: str) -> Config fails { Refused } {
+    let all = read_entries(text)?
+    let top = [e.clone() for e in all if !one_of(RETIRED, e.key)]
+    known(top, KEYS, "the settings")?
+    let agents: Vec<Agent> = []
+    match entry(top, "agents") {
+        .None => ()
+        .Some(.List { v }) => for a in v { agents.push(read_agent(a)?) }
+        .Some(_) => fail Refused { why: "agents is not a list" }
+    }
+    let summary = match entry(top, "summary") {
+        .None => SummaryConfig {}
+        .Some(.Map { v: s }) => {
+            known(s, ["agent", "refresh_minutes", "timeout_seconds", "model", "effort"], "summary")?
+            let agent = optional(s, "agent")?
+            if agent is .Some(a) { let _ = need_slug(a, "agent id")? }
+            SummaryConfig {
+                agent
+                refresh_minutes: number(s, "refresh_minutes", 10)?
+                timeout_seconds: number(s, "timeout_seconds", 60)?
+                model: optional(s, "model")?
+                effort: optional(s, "effort")?
+            }
+        }
+        .Some(_) => fail Refused { why: "summary is not a mapping" }
+    }
+    Config {
+        hotkey: match entry(top, "hotkey") { .None => "cmd+shift+space", .Some(v) => as_text(v, "hotkey")? }
+        notes_dir: optional(top, "notes_dir")?
+        agents, summary
+    }
+}
+
+/// A missing file is the defaults. A broken one is an error: ignoring its `notes_dir` would split
+/// the notes across two folders.
+pub fn Config.load(path: str) -> Config needs { std.sys.Fs } fails { Trouble } {
+    let .Some(text) = read_file(path)? else { return Config {} }
+    Config.parse(text) catch { Refused { why } => fail Trouble.Config { path: path.clone(), why } }
+}
+
+/// Only `notes_dir`, so a mistake elsewhere in the file does not stop a capture.
+pub fn notes_dir_of(text: str) -> Option<str> fails { Refused } {
+    let top = read_entries(text)?
+    for e in top { if !one_of(KEYS, e.key) && !one_of(RETIRED, e.key) { fail Refused { why: "unknown field `${e.key}` in the settings" } } }
+    optional(top, "notes_dir")?
+}
+
+/// An agent Sigil can run, with what a person reads when picking it.
+@derive(Eq)
+pub struct KnownAgent {
+    pub agent: Agent
+    /// `Claude Code` for a built-in, the id for a configured one.
+    pub label: str
+    /// `uses your Claude Code login`. Only for a built-in, like `provider`.
+    pub about: Option<str> = .None
+    /// Who receives your notes.
+    pub provider: Option<str> = .None
+    /// Another program the adapter runs, which must be installed too.
+    pub needs_program: Option<str> = .None
+    pub built_in: bool = false
+}
+
+priv fn built_in(id: str, label: str, about: str, provider: str, command: str, args: [str]) -> KnownAgent {
+    KnownAgent {
+        agent: Agent { id: id.clone(), command: command.clone(), args: args.to_vec() }
+        label: label.clone(), about: .Some(about.clone()), provider: .Some(provider.clone()), built_in: true
+    }
+}
+
+/// Codex is not here. How read-only each one's turn is depends on its adapter.
+priv fn built_ins() -> Vec<KnownAgent> {
+    let claude = built_in("claude", "Claude Code", "uses your Claude Code login", "Anthropic", "npx", ["--yes", "@agentclientprotocol/claude-agent-acp@0.106.0"])
+    let opencode = built_in("opencode", "OpenCode", "uses your OpenCode setup", "OpenCode", "opencode", ["acp"])
+    opencode.agent.env.push(EnvVar { name: "OPENCODE_PERMISSION", value: EnvValue.Plain { v: r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow"}"# } })
+    // The installed program, not npx, so a Mac without Gemini says "not found" and downloads nothing.
+    let gemini = built_in("gemini", "Gemini CLI", "uses your Google login", "Google", "gemini", ["--acp", "--approval-mode", "plan"])
+    let pi = built_in("pi", "Pi", "uses your Pi coding agent", "Pi", "npx", ["--yes", "pi-acp@0.0.35"])
+    pi.needs_program = .Some("pi")
+    [claude, opencode, gemini, pi]
+}
+
+/// Built-ins first, without any that a configured entry replaces, then the configured ones.
+pub fn Config.known_agents(c: Config) -> Vec<KnownAgent> {
+    let out: Vec<KnownAgent> = []
+    for b in built_ins() { if !c.agents.any({ a => a.id == b.agent.id }) { out.push(b.clone()) } }
+    for a in c.agents { out.push(KnownAgent { agent: a.clone(), label: a.id.clone() }) }
+    out
+}
+
+pub fn Config.agent(c: Config, id: str) -> Option<KnownAgent> {
+    for a in c.known_agents() { if a.agent.id == id { return .Some(a.clone()) } }
+    .None
+}

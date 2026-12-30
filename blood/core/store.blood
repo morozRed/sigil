@@ -1,0 +1,325 @@
+/// Saves notes and drafts. Three promises hold across a crash at any point: text the user typed is
+/// not lost, one Enter makes at most one note, and a saved note never comes back as a draft.
+namespace sigil
+
+/// How many ended drafts are remembered. A late autosave or a repeated Enter comes within moments.
+priv const ENDED_KEPT: u64 = 32
+
+/// A draft that was committed as `note`, or cleared.
+priv struct End { draft: NoteId, revision: u64, note: Option<NoteId> }
+
+priv fn read_ends(text: str) -> Vec<End> {
+    let out: Vec<End> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f.len() < 3 { continue }
+        // A line that cannot be read is one end forgotten, which only risks a repeat of old text.
+        let end: Result<End, Refused> = try {
+            End {
+                draft: NoteId.read(f[0])?
+                revision: f[1].parse_u64() catch { std.Malformed { .. } => fail Refused { why: f[1].clone() }, std.Overflow { .. } => fail Refused { why: f[1].clone() } }
+                note: if f[2] == "-" { Option<NoteId>.None } else { .Some(NoteId.read(f[2])?) }
+            }
+        }
+        if end is .Ok(e) { out.push(e.clone()) }
+    }
+    out
+}
+
+/// The end that covers this revision of the draft, if it ended.
+priv fn covering(ends: Vec<End>, d: Draft) -> Option<End> {
+    for e in ends { if e.draft == d.id && e.revision >= d.revision { return .Some(e.clone()) } }
+    .None
+}
+
+@derive(Eq)
+pub struct Saved { pub id: NoteId, pub path: str }
+
+@derive(Eq)
+pub struct Found { pub text: str, pub parsed: Parsed }
+
+pub fn read_note(path: str) -> Found needs { std.sys.Fs } fails { Trouble } {
+    let .Some(text) = read_file(path)? else { fail Trouble.Io { path: path.clone(), why: "No such file or directory" } }
+    let parsed = parse_note(text) catch { Refused { why } => fail Trouble.Note { path: path.clone(), why } }
+    Found { text, parsed }
+}
+
+priv fn holds(path: str, id: NoteId) -> bool needs { std.sys.Fs } {
+    let got: Result<Found, Trouble> = try { read_note(path)? }
+    match got { .Ok(f) => f.parsed.id() == Option.Some(id.clone()), .Err(_) => false }
+}
+
+/// The two names a note may be saved under: with the short id, and with the whole id when another
+/// note of the same second has the short one.
+priv fn inbox_paths(p: Paths, id: NoteId) -> [str; 2] {
+    let at = std.time.utc(id.created())
+    let dir = std.path.join(p.inbox(), std.time.format_civil(at, "%Y/%m"))
+    let stamp = std.time.format_civil(at, "%Y%m%dT%H%M%SZ")
+    [std.path.join(dir, "${stamp}-${id.short()}.md"), std.path.join(dir, "${stamp}-${id.text}.md")]
+}
+
+/// Saves a note and returns its path. Safe to call again with the same note.
+pub fn commit(p: Paths, n: Note) -> str needs { std.sys.Fs } fails { Trouble } {
+    let names = inbox_paths(p, n.id)
+    let dir = folder(names[0])
+    make_dirs_below(p.notes, dir)?
+    let text = render_note(n)
+    for path in names {
+        if write_new(path, n.id.text, text)? { return path.clone() }
+        if holds(path, n.id) {
+            // An earlier commit of this note may have failed at the folder's sync.
+            sync_dir(dir)?
+            return path.clone()
+        }
+    }
+    fail Trouble.Note { path: names[1].clone(), why: "both file names for note ${n.id} hold other notes" }
+}
+
+/// Every Markdown file below `dir`, skipping anything hidden.
+pub fn markdown_below(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    let out: Vec<str> = []
+    let todo: Vec<str> = [dir.clone()]
+    while !todo.is_empty() {
+        let at = todo.pop() catch { std.NotFound { .. } => break }
+        for e in list_dir(at)? {
+            if e.name.starts_with(".") { continue }
+            let path = std.path.join(at, e.name)
+            if e.kind == .Dir { todo.push(path) } else if e.kind == .File && e.name.ends_with(".md") { out.push(path) }
+        }
+    }
+    out
+}
+
+/// Looks through all notes for one the user moved. Names that still carry the short id go first.
+priv fn search_moved(p: Paths, id: NoteId) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
+    let short = id.short()
+    let files = markdown_below(p.notes)?
+    for named in [true, false] {
+        for path in files { if leaf(path).contains(short) == named && holds(path, id) { return .Some(path.clone()) } }
+    }
+    .None
+}
+
+/// Where the note is now, even if the user moved it.
+pub fn find_note(p: Paths, id: NoteId) -> str needs { std.sys.Fs } fails { Trouble } {
+    let broken: Option<Trouble> = .None
+    for path in inbox_paths(p, id) {
+        if !there(path)? { continue }
+        let got: Result<Found, Trouble> = try { read_note(path)? }
+        match got {
+            .Ok(f) => {
+                if f.parsed.id() == Option.Some(id.clone()) { return path.clone() }
+                if f.parsed is .Bare { .. } && broken.is_none() { broken = .Some(.Note { path: path.clone(), why: "has no frontmatter, so it has no id" }) }
+            }
+            .Err(e) => if broken.is_none() { broken = .Some(e.clone()) }
+        }
+    }
+    if search_moved(p, id)? is .Some(path) { return path.clone() }
+    match broken { .Some(e) => fail e.clone(), .None => fail Trouble.NoNote { query: id.text.clone(), notes: p.notes.clone() } }
+}
+
+/// Replaces a note's body and marks it `edited`. Every other frontmatter line stays as written, so
+/// the note keeps its place in the day. An agent's session note is refused: `sigil ingest` owns it.
+pub fn edit_body(path: str, body: str, at: std.time.Timestamp) needs { std.sys.Fs } fails { Trouble } {
+    let found = read_note(path)?
+    let new = with_body(found, path, body, at) catch { Refused { why } => fail Trouble.Note { path: path.clone(), why } }
+    write_over(path, new)?
+}
+
+priv fn with_body(f: Found, path: str, body: str, at: std.time.Timestamp) -> str fails { Refused } {
+    if f.parsed.warning(path) is .Some(why) { fail Refused { why: why.clone() } }
+    if f.parsed is .Note { note } { if note.kind == .AgentSession { fail Refused { why: "is an agent session note" } } }
+    let .Some(cut) = split_note(f.text)? else { fail Refused { why: "has no frontmatter" } }
+    let head = set_scalar(cut.head, ["edited"], std.time.format_rfc3339(at))?
+    let new = "---\n${head}---\n${body}${if body.ends_with("\n") { "" } else { "\n" }}"
+    let _ = parse_note(new)?
+    new
+}
+
+/// Cuts a follow-up from its parent, or with `undo` ties it back. The file is checked again first,
+/// since it may have moved or changed after the user picked it.
+pub fn change_link(p: Paths, path: str, id: NoteId, parent: Option<NoteId>, undo: bool, at: std.time.Timestamp) needs { std.sys.Fs } fails { Trouble } {
+    let real = std.sys.Fs.resolve(path) catch { e => fail trouble(e, path) }
+    let root = std.sys.Fs.resolve(p.notes) catch { e => fail trouble(e, p.notes) }
+    let st = std.sys.Fs.lstat(path) catch { e => fail trouble(e, path) }
+    if !real.starts_with("${root}/") || st.kind == .Symlink { fail Trouble.Note { path: path.clone(), why: "outside the notes folder" } }
+    let found = read_note(path)?
+    let new = with_link(found, id, parent, undo, at) catch { Refused { why } => fail Trouble.Note { path: path.clone(), why } }
+    write_over(path, new)?
+}
+
+priv fn with_link(f: Found, id: NoteId, parent: Option<NoteId>, undo: bool, at: std.time.Timestamp) -> str fails { Refused } {
+    let .Note { note } = f.parsed else { fail Refused { why: "the original capture changed" } }
+    if note.kind != .Scrap || note.id != id { fail Refused { why: "the original capture changed" } }
+    let tied: Option<str> = if parent is .Some(n) { .Some(n.text.clone()) } else { .None }
+    let apart: Option<str> = .Some("separate")
+    let was = if undo { apart.clone() } else { tied.clone() }
+    let now = if undo { tied } else { apart }
+    if entry_text(note.extra, "continues") != was { fail Refused { why: "the link changed" } }
+    let .Some(cut) = split_note(f.text)? else { fail Refused { why: "missing frontmatter" } }
+    let linked = match now { .Some(v) => set_scalar(cut.head, ["continues"], v)?, .None => remove_key(cut.head, ["continues"])? }
+    let stamp = std.time.format_rfc3339(at)
+    let head = set_scalar(linked, ["edited"], stamp)?
+    let rest = cut.head_at + cut.head.len()
+    let new = "${f.text[..cut.head_at]}${head}${f.text[rest..]}"
+    let .Note { note: got } = parse_note(new)? else { fail Refused { why: "could not verify the correction" } }
+    if got.id != id || got.body != note.body || entry_text(got.extra, "continues") != now || entry_text(got.extra, "edited") != Option.Some(stamp) {
+        fail Refused { why: "could not verify the correction" }
+    }
+    new
+}
+
+/// Puts a trashed note back, never over a file that took its place.
+pub fn restore_note(p: Paths, from: str, to: str, tag: str) needs { std.sys.Fs } fails { Trouble } {
+    if there(to)? { fail Trouble.Io { path: to.clone(), why: "File exists" } }
+    make_dirs_below(p.notes, folder(to))?
+    move_new(from, to, tag)?
+}
+
+// Drafts.
+
+priv fn draft_path(p: Paths, d: Draft) -> str {
+    // A follow-up has its own file, so it never takes the capture draft's place.
+    if d.continues.is_some() { std.path.join(p.state, "follow-${d.id}.md") } else { p.draft() }
+}
+
+priv fn read_draft(path: str) -> Option<SavedDraft> needs { std.sys.Fs } fails { Trouble } {
+    let .Some(text) = read_file(path)? else { return .None }
+    .Some(parse_draft(text) catch { Refused { why } => fail Trouble.Note { path: path.clone(), why } })
+}
+
+/// A saved draft, or none when the file is missing or cannot be read. A broken draft file must not
+/// stop newer text from being saved.
+priv fn try_draft(path: str) -> Option<SavedDraft> needs { std.sys.Fs } {
+    let got: Result<Option<SavedDraft>, Trouble> = try { read_draft(path)? }
+    match got { .Ok(d) => d.clone(), .Err(_) => .None }
+}
+
+priv fn ends(p: Paths) -> Vec<End> needs { std.sys.Fs } fails { Trouble } { read_ends(read_file(p.ended())? ?? "") }
+
+/// The commit of `draft` that has not ended, with the note id it chose.
+priv fn pending_of(p: Paths, draft: NoteId) -> Option<SavedDraft> needs { std.sys.Fs } {
+    let .Some(d) = try_draft(p.pending(draft)) else { return .None }
+    if d.note.is_some() { .Some(d) } else { .None }
+}
+
+priv fn unsaved(p: Paths, ended: Vec<End>, d: Draft) -> bool needs { std.sys.Fs } {
+    if covering(ended, d).is_some() { return false }
+    match pending_of(p, d.id) { .Some(s) => s.draft.revision < d.revision, .None => true }
+}
+
+priv fn write_pending(p: Paths, d: Draft, note: NoteId) needs { std.sys.Fs } fails { Trouble } {
+    make_dir(p.state)?
+    write_over(p.pending(d.id), render_draft(d, .Some(note.clone())))?
+}
+
+/// Saves the draft, unless this is a late save of one that ended, is being committed, or is newer
+/// on disk. Another draft in the way that never ended is kept as pending, and lands at next launch.
+pub fn save_draft(p: Paths, d: Draft) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let ended = ends(p)?
+    let path = draft_path(p, d)
+    let live = try_draft(path)
+    if !unsaved(p, ended, d) { return }
+    if live is .Some(l) {
+        if l.draft.id == d.id && l.draft.revision > d.revision { return }
+        // It left the field without ending only when its Enter failed early, so its Enter stands.
+        if l.draft.id != d.id && unsaved(p, ended, l.draft) { write_pending(p, l.draft, NoteId.generate()?)? }
+    }
+    make_dir(p.state)?
+    write_over(path, render_draft(d, .None))?
+}
+
+/// Commits what a crash or a failure left pending, then returns the draft to show. Call it before
+/// anything else writes `state/`.
+pub fn load_draft(p: Paths) -> Option<Draft> needs { std.sys.Fs } fails { Trouble } {
+    let live = read_draft(p.draft())?
+    for e in list_dir(p.state)? {
+        if !e.name.starts_with("pending-") || !e.name.ends_with(".md") { continue }
+        let .Some(s) = try_draft(std.path.join(p.state, e.name)) else { continue }
+        // One that fails stays pending for the next launch.
+        let done: Result<(), Trouble> = try { recover(p, s, if s.draft.continues.is_some() { try_draft(draft_path(p, s.draft)) } else { live.clone() })? }
+        let _ = done
+    }
+    let .Some(l) = live else { return .None }
+    if covering(ends(p)?, l.draft).is_some() { return .None }
+    if pending_of(p, l.draft.id) is .Some(s) { if s.draft.revision >= l.draft.revision { return .Some(s.draft.clone()) } }
+    .Some(l.draft.clone())
+}
+
+/// The user's Enter stands, so its note is written again under the id it chose: however often this
+/// runs, that is one note. If they kept editing after it failed, the live draft has the newer text.
+priv fn recover(p: Paths, s: SavedDraft, live: Option<SavedDraft>) needs { std.sys.Fs } fails { Trouble } {
+    let .Some(note) = s.note else { return }
+    let edited = match live { .Some(l) => l.draft.id == s.draft.id && l.draft.revision > s.draft.revision, .None => false }
+    if edited || covering(ends(p)?, s.draft).is_some() { remove_file(p.pending(s.draft.id))?; return }
+    let _ = commit_as(p, s.draft, note)?
+    end_draft(p, s.draft, .Some(note.clone()))?
+}
+
+priv fn commit_as(p: Paths, d: Draft, note: NoteId) -> str needs { std.sys.Fs } fails { Trouble } {
+    let names = inbox_paths(p, note)
+    if !holds(names[0], note) && !holds(names[1], note) {
+        if search_moved(p, note)? is .Some(path) { return path.clone() }
+    }
+    commit(p, d.note(note))?
+}
+
+/// Turns the draft into a note stamped now. The text is first saved as pending under the id the note
+/// will have, so a retry with the same text reuses it. Repeating a finished commit returns its note.
+pub fn commit_draft(p: Paths, d: Draft) -> Saved needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    if covering(ends(p)?, d) is .Some(e) { if e.note is .Some(n) { return Saved { id: n.clone(), path: find_note(p, n)? } } }
+    let old = pending_of(p, d.id)
+    let again: Option<NoteId> = if old is .Some(s) && s.draft.text == d.text { s.note.clone() } else { .None }
+    let saved = match again {
+        .Some(n) => Saved { id: n.clone(), path: commit_as(p, d, n)? }
+        .None => {
+            let n = NoteId.generate()?
+            write_pending(p, d, n)?
+            Saved { path: commit(p, d.note(n))?, id: n }
+        }
+    }
+    // The note is durable, so this succeeded. If the end is not written, the pending file still
+    // drops late autosaves, and the next launch ends it.
+    let ended: Result<(), Trouble> = try { end_draft(p, d, .Some(saved.id.clone()))? }
+    let _ = ended
+    saved
+}
+
+/// Throws the draft away, with any failed commit of it.
+pub fn clear_draft(p: Paths, d: Draft) needs { std.sys.Fs } fails { Trouble } { end_draft(p, d, .None)? }
+
+/// Once `ended` names the draft, its files are ignored even if their removal is lost in a crash.
+priv fn end_draft(p: Paths, d: Draft, note: Option<NoteId>) needs { std.sys.Fs } fails { Trouble } {
+    let all = ends(p)?
+    let end = End { draft: d.id.clone(), revision: d.revision, note: note.clone() }
+    let kept: Vec<End> = []
+    for e in all {
+        if e.draft == end.draft {
+            end.revision = std.num.max(end.revision, e.revision)
+            if end.note.is_none() { end.note = e.note.clone() }
+        } else { kept.push(e.clone()) }
+    }
+    kept.push(end)
+    let text = ""
+    let skip = if kept.len() > ENDED_KEPT { kept.len() - ENDED_KEPT } else { 0 }
+    for i in skip..kept.len() {
+        let e = kept[i].clone()
+        text.push("${e.draft} ${e.revision} ${match e.note { .Some(n) => n.text.clone(), .None => "-" }}\n")
+    }
+    make_dir(p.state)?
+    write_over(p.ended(), text)?
+    if pending_of(p, d.id) is .Some(s) { if s.draft.revision <= d.revision { remove_quiet(p.pending(d.id)) } }
+    if try_draft(draft_path(p, d)) is .Some(l) { if l.draft.id == d.id && l.draft.revision <= d.revision { remove_quiet(draft_path(p, d)) } }
+}
+
+/// Follow-ups that were being typed. Call it after [[load_draft]] has ended pending commits.
+pub fn follow_ups(p: Paths) -> Vec<Draft> needs { std.sys.Fs } fails { Trouble } {
+    let ended = ends(p)?
+    let out: Vec<Draft> = []
+    for e in list_dir(p.state)? {
+        if !e.name.starts_with("follow-") || !e.name.ends_with(".md") { continue }
+        let .Some(s) = try_draft(std.path.join(p.state, e.name)) else { continue }
+        if s.note.is_none() && s.draft.continues.is_some() && e.name == "follow-${s.draft.id}.md" && covering(ended, s.draft).is_none() { out.push(s.draft.clone()) }
+    }
+    out
+}

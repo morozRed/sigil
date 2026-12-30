@@ -196,7 +196,7 @@ pub fn update(mut p: Panel, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
     p.now = std.sys.Clock.now()
     let toasts = p.toasts
     let was_up = p.opening.going == .Open || p.opening.going == .Rest
-    step(mut p, move msg, { line => save("panel", line) })
+    step(mut p, move msg, { line => save(.Panel, line) })
     if p.toasts != toasts { cmds.after(std.time.millis(TOAST_MS), .ToastGone(p.toasts)) }
     if !was_up && (p.opening.going == .Open || p.opening.going == .Rest) {
         p.prompt = next_prompt(p.prompt, local_hour(), p.now / 1000)

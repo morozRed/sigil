@@ -1,0 +1,71 @@
+/// Where Sigil keeps things. `SIGIL_HOME` moves all of it, `notes_dir` in the settings only the notes.
+namespace sigil
+
+@derive(Eq)
+pub struct Paths { pub home: str, pub notes: str, pub state: str }
+
+priv fn user_home() -> str needs { std.sys.Env } fails { Trouble } {
+    std.sys.Env.var_non_empty("HOME") ?? fail Trouble.NoHome
+}
+
+/// `SIGIL_HOME`, or `~/.sigil`.
+pub fn sigil_home() -> str needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let home = std.sys.Env.var_non_empty("SIGIL_HOME") ?? std.path.join(user_home()?, ".sigil")
+    if home.starts_with("/") { return home }
+    std.sys.Fs.resolve(home) catch { e => fail trouble(e, home) }
+}
+
+/// The folders for a settings value. `~` is the user's folder and a relative path sits in `home`.
+pub fn Paths.new(home: str, notes_dir: Option<str>) -> Paths needs { std.sys.Env } {
+    let notes = match notes_dir {
+        .None => std.path.join(home, "notes")
+        .Some(dir) => {
+            let user = std.sys.Env.var_non_empty("HOME") ?? ""
+            if user.is_empty() || !(dir == "~" || dir.starts_with("~/")) { std.path.join(home, dir) }
+            else if dir == "~" { user }
+            else { std.path.join(user, dir[2..].clone()) }
+        }
+    }
+    Paths { state: std.path.join(home, "state"), notes, home: home.clone() }
+}
+
+pub fn Paths.resolve() -> Paths needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let home = sigil_home()?
+    let path = std.path.join(home, "config.yaml")
+    let text = read_file(path)? ?? ""
+    let dir = notes_dir_of(text) catch { Refused { why } => fail Trouble.Config { path, why } }
+    Paths.new(home, dir)
+}
+
+pub fn Paths.config(p: Paths) -> str { std.path.join(p.home, "config.yaml") }
+/// What the user wrote about themselves for agents to read.
+pub fn Paths.context(p: Paths) -> str { std.path.join(p.home, "context.md") }
+pub fn Paths.hooks(p: Paths) -> str { std.path.join(p.home, "hooks") }
+pub fn Paths.prompts(p: Paths) -> str { std.path.join(p.home, "prompts") }
+pub fn Paths.inbox(p: Paths) -> str { std.path.join(p.notes, "inbox") }
+pub fn Paths.draft(p: Paths) -> str { std.path.join(p.state, "draft.md") }
+/// A commit in flight, kept apart from the draft so the next line's autosave cannot replace it.
+pub fn Paths.pending(p: Paths, draft: NoteId) -> str { std.path.join(p.state, "pending-${draft.text}.md") }
+pub fn Paths.ended(p: Paths) -> str { std.path.join(p.state, "ended") }
+
+/// Makes the folders and the default settings file. Every parent is synced, new or not, because
+/// the run that made a folder may have died before its sync.
+pub fn Paths.ensure(p: Paths) needs { std.sys.Fs } fails { Trouble } {
+    let parents: Vec<str> = []
+    for dir in [p.home.clone(), p.notes.clone(), p.state.clone(), p.hooks(), p.prompts()] {
+        make_dir(dir)?
+        let up = folder(dir)
+        if !parents.contains(up) { parents.push(up) }
+    }
+    for up in parents { sync_dir(up)? }
+    if !there(p.config())? { let _ = write_new(p.config(), "config", DEFAULT_CONFIG)? }
+    let ignore = std.path.join(p.home, ".gitignore")
+    if !there(ignore)? { let _ = write_new(ignore, "gitignore", "state/\n")? }
+}
+
+/// Whether a path below the notes folder is a note Sigil shows: Markdown, with nothing hidden in it.
+pub fn visible_markdown(relative: str) -> bool {
+    if !relative.ends_with(".md") { return false }
+    for part in relative.split("/") { if part.is_empty() || part.starts_with(".") { return false } }
+    true
+}

@@ -1,0 +1,222 @@
+/// Note ids, where a note came from, and the note itself.
+namespace sigil
+
+/// The frontmatter version this Sigil writes. It reads a newer one and never rewrites it.
+pub const SCHEMA: i64 = 1
+
+priv const CROCKFORD: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+priv const SECOND: i64 = 1_000_000_000
+/// The last millisecond of the year 9999.
+priv const LAST_MS: u64 = 253_402_300_799_999
+
+/// A ULID: 48 bits of milliseconds, then 80 random bits.
+@derive(Eq, Hash)
+pub struct NoteId { pub text: str, pub ms: u64 }
+
+/// Builds an id from a time and 16 random bytes, of which each gives one 5-bit digit.
+pub fn NoteId.from_parts(ms: u64, random: [u8]) -> NoteId requires random.len() == 16 {
+    let out = std.bytes.Bytes.with_capacity(26)
+    loop (i: u64 = 0) {
+        if i < 10 {
+            out.push_byte(CROCKFORD.byte((ms >> (45 - i * 5)) & 31))
+            continue(i + 1)
+        }
+        break
+    }
+    for b in random { out.push_byte(CROCKFORD.byte(b.to_u64() & 31)) }
+    NoteId { text: out.to_str() ?? "", ms }
+}
+
+pub fn NoteId.generate() -> NoteId needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail Trouble.Io { path: "/dev/urandom", why: "could not be read" } }
+    NoteId.from_parts(ms, bytes)
+}
+
+/// Reads an id as written in a file name or typed by a person, in either case.
+pub fn NoteId.read(s: str) -> NoteId fails { Refused } {
+    let text = std.text.ascii_upper_str(s)
+    let bad = Refused { why: "\"${s}\" is not a note id" }
+    if text.len() != 26 { fail bad }
+    let ms = 0u64
+    for i in 0u64..26 {
+        let b = text.byte(i)
+        if b >= 128 { fail bad }
+        let digit = CROCKFORD.find(std.text.from_scalar(b.to_u32())) catch { std.NotFound { .. } => fail bad }
+        if i == 0 && digit > 7 { fail bad }
+        if i < 10 { ms = ms * 32 + digit }
+    }
+    if ms > LAST_MS { fail Refused { why: "\"${s}\" has a time after the year 9999" } }
+    NoteId { text, ms }
+}
+
+/// The note's `created` time: the id's time cut to a whole second.
+pub fn NoteId.created(id: NoteId) -> std.time.Timestamp { std.time.Timestamp { ns: (id.ms / 1000).to_i64() * SECOND } }
+
+/// The last six letters, which file names and lists show.
+pub fn NoteId.short(id: NoteId) -> str { id.text[20..].clone() }
+
+impl Show for NoteId { fn show(id: Self, mut s: str) { s.push(id.text) } }
+
+@derive(Copy, Eq, Hash)
+pub enum Kind { Scrap, AgentSession, HookOutput }
+
+pub fn Kind.name(k: Kind) -> str {
+    match k { .Scrap => "scrap", .AgentSession => "agent_session", .HookOutput => "hook_output" }
+}
+
+pub fn Kind.read(s: str) -> Kind fails { Refused } {
+    match s {
+        "scrap" => .Scrap
+        "agent_session" => .AgentSession
+        // `brief` is what the removed morning brief wrote.
+        "hook_output" | "brief" => .HookOutput
+        _ => fail Refused { why: "kind \"${s}\" is not scrap, agent_session or hook_output" }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Intent { Done, Todo, Question }
+
+pub fn Intent.name(i: Intent) -> str { match i { .Done => "done", .Todo => "todo", .Question => "question" } }
+
+pub fn Intent.read(s: str) -> Intent fails { Refused } {
+    match s {
+        "done" => .Done
+        "todo" => .Todo
+        "question" => .Question
+        _ => fail Refused { why: "intent \"${s}\" is not done, todo or question" }
+    }
+}
+
+/// The agent programs Sigil tracks.
+@derive(Copy, Eq, Hash)
+pub enum Tool { ClaudeCode, Codex }
+
+pub fn Tool.name(t: Tool) -> str { match t { .ClaudeCode => "claude-code", .Codex => "codex" } }
+
+pub fn Tool.read(s: str) -> Tool fails { Refused } {
+    match s {
+        "claude-code" => .ClaudeCode
+        "codex" => .Codex
+        _ => fail Refused { why: "\"${s}\" is not claude-code or codex" }
+    }
+}
+
+/// Whether `s` can name an agent or a hook: ASCII letters, digits, `-`, `_` and `.`, not first `.`.
+pub fn is_slug(s: str) -> bool {
+    if s.is_empty() || s.starts_with(".") { return false }
+    for b in std.bytes.of_str(s) { if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 && b != 46 { return false } }
+    true
+}
+
+pub fn need_slug(s: str, what: str) -> str fails { Refused } {
+    if !is_slug(s) { fail Refused { why: "\"${s}\" is not a valid ${what}" } }
+    s.clone()
+}
+
+/// A session id becomes part of file names and of `source`, so it has no slash and no space.
+pub fn is_session(s: str) -> bool {
+    !s.is_empty() && !s.contains("/") && std.text.skip_bytes(s, 0, { b => b > 32 && b != 127 }) == s.len()
+}
+
+priv fn need_session(s: str) -> str fails { Refused } {
+    if !is_session(s) { fail Refused { why: "\"${s}\" is not a valid session id" } }
+    s.clone()
+}
+
+@derive(Eq)
+pub enum Source {
+    Panel,
+    Cli,
+    Hook { hook: str },
+    Agent { agent: str, session: str },
+    Ingest { tool: Tool, session: str },
+}
+
+impl Show for Source {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Panel => s.push("panel")
+            .Cli => s.push("cli")
+            .Hook { hook } => s.push("hook:${hook}")
+            .Agent { agent, session } => s.push("agent:${agent}:${session}")
+            .Ingest { tool, session } => s.push("ingest:${tool.name()}:${session}")
+        }
+    }
+}
+
+pub fn Source.read(s: str) -> Source fails { Refused } {
+    let bad = Refused { why: "\"${s}\" is not panel, cli, hook:<id>, agent:<agent>:<session> or ingest:<tool>:<session>" }
+    if s == "panel" { return .Panel }
+    if s == "cli" { return .Cli }
+    let one = s.find(":") catch { std.NotFound { .. } => fail bad }
+    let head = s[..one].clone()
+    let rest = s[one + 1..].clone()
+    if head == "hook" { return Source.Hook { hook: need_slug(rest, "hook id")? } }
+    let two = rest.find(":") catch { std.NotFound { .. } => fail bad }
+    let name = rest[..two].clone()
+    let session = need_session(rest[two + 1..].clone())?
+    match head {
+        "agent" => Source.Agent { agent: need_slug(name, "agent id")?, session }
+        "ingest" => Source.Ingest { tool: Tool.read(name)?, session }
+        _ => fail bad
+    }
+}
+
+/// The app in front when a note was captured.
+@derive(Eq)
+pub struct Context {
+    pub app: str
+    pub bundle_id: str
+    pub window_title: Option<str> = .None
+    pub url: Option<str> = .None
+    pub selection: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct Note {
+    pub id: NoteId
+    pub kind: Kind = .Scrap
+    pub intent: Option<Intent> = .None
+    pub created: std.time.Timestamp
+    pub source: Source
+    pub context: Option<Context> = .None
+    /// Frontmatter keys this Sigil does not know, in file order. Old notes keep `tags` here.
+    pub extra: Vec<Entry> = []
+    pub body: str
+}
+
+pub fn Note.with_id(id: NoteId, source: Source, body: str) -> Note {
+    Note { created: id.created(), id: id.clone(), source: source.clone(), body: body.clone() }
+}
+
+pub fn Note.new(source: Source, body: str) -> Note needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    Note.with_id(NoteId.generate()?, source, body)
+}
+
+/// Text that has not been saved as a note yet.
+@derive(Eq)
+pub struct Draft {
+    /// Names the draft from its first key to its commit, retries included. The note gets its own
+    /// id when the commit starts, so it is stamped with the time of the commit.
+    pub id: NoteId
+    /// One more per edit, so an autosave that runs late cannot replace newer text.
+    pub revision: u64 = 0
+    /// The note this one follows up on.
+    pub continues: Option<NoteId> = .None
+    pub text: str = ""
+    pub context: Option<Context> = .None
+    pub intent: Option<Intent> = .None
+}
+
+pub fn Draft.new(text: str) -> Draft needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    Draft { id: NoteId.generate()?, text: text.clone() }
+}
+
+/// The note this draft becomes under `id`.
+pub fn Draft.note(d: Draft, id: NoteId) -> Note {
+    let note = Note { context: d.context.clone(), intent: d.intent, ..Note.with_id(id, .Panel, d.text) }
+    if d.continues is .Some(parent) { put_entry(mut note.extra, "continues", text_val(parent.text)) }
+    note
+}

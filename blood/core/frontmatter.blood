@@ -1,0 +1,162 @@
+/// A note file: YAML frontmatter between `---` lines, then Markdown. The files are the truth, so
+/// what this writes must stay readable by older Sigils and by people.
+namespace sigil
+
+@derive(Eq)
+pub enum Parsed {
+    Note { note: Note },
+    /// Written by a newer Sigil. Shown, never rewritten.
+    Newer { schema: i64, head: Vec<Entry>, body: str },
+    /// Markdown with no frontmatter.
+    Bare { body: str },
+}
+
+pub fn Parsed.body(p: Parsed) -> view str {
+    match p { .Note { note } => note.body, .Newer { body, .. } => body, .Bare { body } => body }
+}
+
+pub fn Parsed.id(p: Parsed) -> Option<NoteId> {
+    match p {
+        .Note { note } => .Some(note.id.clone())
+        .Newer { head, .. } => {
+            let .Some(text) = entry_text(head, "id") else { return .None }
+            try { Option<NoteId>.Some(NoteId.read(text)?) } catch { Refused { .. } => .None }
+        }
+        .Bare { .. } => .None
+    }
+}
+
+/// Why Sigil will not rewrite this file, if it will not.
+pub fn Parsed.warning(p: Parsed, path: str) -> Option<str> {
+    match p {
+        .Note { .. } => .None
+        .Newer { schema, .. } => .Some("${path} has frontmatter schema ${schema}, newer than this Sigil's ${SCHEMA}, so Sigil reads it but never rewrites it")
+        .Bare { .. } => .Some("${path} has no frontmatter, so it reads as plain Markdown")
+    }
+}
+
+/// A file cut into the YAML between its `---` lines and the body after them.
+@derive(Eq)
+pub struct Split { pub head: str, pub body: str, pub head_at: u64 }
+
+/// The first `---` line after the opening one closes the frontmatter. Sigil's YAML never holds such
+/// a line, since it quotes text with newlines, so everything after is body.
+pub fn split_note(text: str) -> Option<Split> fails { Refused } {
+    let start = if text.starts_with("---\n") { 4u64 } else if text.starts_with("---\r\n") { 5 } else { return .None }
+    let at = start
+    while at < text.len() {
+        let end = text.find_from("\n", at) catch { std.NotFound { .. } => text.len() }
+        let line = text[at..end].trim_end()
+        let next = std.num.min(end + 1, text.len())
+        if line == "---" && text.byte(at) == 45 { return .Some(Split { head: text[start..at].clone(), body: text[next..].clone(), head_at: start }) }
+        at = end + 1
+    }
+    fail Refused { why: "the frontmatter opened with `---` never closes" }
+}
+
+priv fn context_entries(c: Context) -> Vec<Entry> {
+    let out: Vec<Entry> = [Entry { key: "app", val: text_val(c.app) }, Entry { key: "bundle_id", val: text_val(c.bundle_id) }]
+    if c.window_title is .Some(t) { put_entry(mut out, "window_title", text_val(t)) }
+    if c.url is .Some(t) { put_entry(mut out, "url", text_val(t)) }
+    if c.selection is .Some(t) { put_entry(mut out, "selection", text_val(t)) }
+    out
+}
+
+priv fn need_text(v: Val, key: str) -> str fails { Refused } {
+    match v { .Str { v } => v.clone(), other => fail Refused { why: "`${key}` is ${other.kind()}, not a string" } }
+}
+
+priv fn read_context(v: Val) -> Context fails { Refused } {
+    let .Map { v: entries } = v else { fail Refused { why: "`context` is not a mapping" } }
+    Context {
+        app: entry_text(entries, "app") ?? fail Refused { why: "`context` has no `app`" }
+        bundle_id: entry_text(entries, "bundle_id") ?? fail Refused { why: "`context` has no `bundle_id`" }
+        window_title: entry_text(entries, "window_title")
+        url: entry_text(entries, "url")
+        selection: entry_text(entries, "selection")
+    }
+}
+
+priv fn join_note(head: Vec<Entry>, body: str) -> str { "---\n${write_entries(head)}---\n${body}" }
+
+priv const KNOWN: [str; 7] = ["schema", "id", "created", "kind", "intent", "source", "context"]
+
+/// The whole file for a new note.
+pub fn render_note(n: Note) -> str {
+    let head: Vec<Entry> = [
+        Entry { key: "schema", val: Val.Int { v: SCHEMA } }
+        Entry { key: "id", val: text_val(n.id.text) }
+        Entry { key: "created", val: Val.Null }
+        Entry { key: "kind", val: text_val(n.kind.name()) }
+    ]
+    if n.intent is .Some(i) { put_entry(mut head, "intent", text_val(i.name())) }
+    put_entry(mut head, "source", text_val("${n.source}"))
+    if n.context is .Some(c) { put_entry(mut head, "context", Val.Map { v: context_entries(c) }) }
+    for e in n.extra { if entry(head, e.key).is_none() { put_entry(mut head, e.key, e.val.clone()) } }
+    // Written bare, as the Rust app did, where the quoting rules would put quotes around a date.
+    join_note(head, n.body).replace("\ncreated: null\n", "\ncreated: ${std.time.format_rfc3339(n.created)}\n")
+}
+
+/// Reads a note file's text. `why` in a failure says what is wrong, without the path.
+pub fn parse_note(text: str) -> Parsed fails { Refused } {
+    let .Some(cut) = split_note(text)? else { return Parsed.Bare { body: text.clone() } }
+    let head = read_entries(cut.head) catch { Refused { why } => fail Refused { why: "frontmatter is not a YAML mapping: ${why}" } }
+    let schema = match entry(head, "schema") {
+        .None => SCHEMA
+        .Some(.Int { v }) if v > 0 => v
+        .Some(_) => fail Refused { why: "`schema` is not a positive integer" }
+    }
+    if schema > SCHEMA { return Parsed.Newer { schema, head, body: cut.body.clone() } }
+    let id = NoteId.read(need_text(entry(head, "id") ?? fail Refused { why: "missing field `id`" }, "id")?)?
+    let stamp = need_text(entry(head, "created") ?? fail Refused { why: "missing field `created`" }, "created")?
+    let created = std.time.parse_rfc3339(stamp) catch { std.Malformed { .. } => fail Refused { why: "`created` is not a time: ${stamp}" } }
+    let intent: Option<Intent> = match entry(head, "intent") {
+        .None | .Some(.Null) => .None
+        .Some(v) => .Some(Intent.read(need_text(v, "intent")?)?)
+    }
+    let context: Option<Context> = match entry(head, "context") {
+        .None | .Some(.Null) => .None
+        .Some(v) => .Some(read_context(v)?)
+    }
+    Parsed.Note { note: Note {
+        id, created, intent, context
+        kind: Kind.read(need_text(entry(head, "kind") ?? fail Refused { why: "missing field `kind`" }, "kind")?)?
+        source: Source.read(need_text(entry(head, "source") ?? fail Refused { why: "missing field `source`" }, "source")?)?
+        extra: [e.clone() for e in head if !one_of(KNOWN, e.key)]
+        body: cut.body.clone()
+    } }
+}
+
+/// A draft file. `note` is set once a commit chose the id its note will have.
+@derive(Eq)
+pub struct SavedDraft { pub draft: Draft, pub note: Option<NoteId> }
+
+pub fn render_draft(d: Draft, note: Option<NoteId>) -> str {
+    let head: Vec<Entry> = [Entry { key: "id", val: text_val(d.id.text) }, Entry { key: "revision", val: Val.Int { v: d.revision.to_i64() } }]
+    if note is .Some(n) { put_entry(mut head, "note", text_val(n.text)) }
+    if d.continues is .Some(n) { put_entry(mut head, "continues", text_val(n.text)) }
+    if d.context is .Some(c) { put_entry(mut head, "context", Val.Map { v: context_entries(c) }) }
+    if d.intent is .Some(i) { put_entry(mut head, "intent", text_val(i.name())) }
+    join_note(head, d.text)
+}
+
+priv fn read_id(head: Vec<Entry>, key: str) -> Option<NoteId> fails { Refused } {
+    match entry(head, key) { .None | .Some(.Null) => .None, .Some(v) => .Some(NoteId.read(need_text(v, key)?)?) }
+}
+
+pub fn parse_draft(text: str) -> SavedDraft fails { Refused } {
+    let .Some(cut) = split_note(text)? else { fail Refused { why: "a draft starts with frontmatter" } }
+    let head = read_entries(cut.head)?
+    let context: Option<Context> = match entry(head, "context") { .None | .Some(.Null) => .None, .Some(v) => .Some(read_context(v)?) }
+    let intent: Option<Intent> = match entry(head, "intent") { .None | .Some(.Null) => .None, .Some(v) => .Some(Intent.read(need_text(v, "intent")?)?) }
+    SavedDraft {
+        note: read_id(head, "note")?
+        draft: Draft {
+            id: read_id(head, "id")? ?? fail Refused { why: "missing field `id`" }
+            revision: match entry(head, "revision") { .None => 0, .Some(.Int { v }) if v >= 0 => v.to_u64(), .Some(_) => fail Refused { why: "`revision` is not a number" } }
+            continues: read_id(head, "continues")?
+            text: cut.body.clone()
+            context, intent
+        }
+    }
+}

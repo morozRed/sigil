@@ -17,7 +17,7 @@ pub fn main() -> u8 {
 }
 
 priv fn add(text: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let out: Result<str, str> = save("cli", text)
+    let out: Result<str, str> = save(.Cli, text)
     match out {
         .Ok(path) => {
             let shown: Result<(), std.sys.IoError> = try { std.sys.Stdio.write_out("${path}\n")? }
@@ -28,14 +28,13 @@ priv fn add(text: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std
 }
 
 /// Saves one line and returns its path, or a message to show.
-pub fn save(source: str, text: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn save(source: Source, text: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if text.trim().is_empty() { return .Err("nothing to save") }
     try {
         let paths = Paths.resolve()?
-        Result<str, str>.Ok(commit(paths, NoteId.generate()?, source, text)?)
-    } catch {
-        Refused { why } => .Err(why)
-        std.sys.IoError { path, .. } => .Err("could not save ${path}")
-        _ => .Err("could not save the note")
-    }
+        paths.ensure()?
+        let note = Note.new(source, text)?
+        note.intent = infer(text)
+        Result<str, str>.Ok(commit(paths, note)?)
+    } catch { e => .Err("${e}") }
 }

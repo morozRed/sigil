@@ -1,0 +1,225 @@
+/// Changes to `config.yaml`. Each one edits the text in place, reads it back, and must find the old
+/// settings with exactly the requested change. Otherwise nothing is written.
+namespace sigil
+
+/// Every single value in the settings file.
+@derive(Copy, Eq, Hash)
+pub enum Setting { Hotkey, NotesDir, SummaryAgent, SummaryRefresh, SummaryTimeout, SummaryModel, SummaryEffort }
+
+/// What a person is offered to edit a setting.
+@derive(Copy, Eq)
+pub enum SettingKind { Chord, Path, Agent, Model, Effort, Minutes, Seconds }
+
+pub const SETTINGS: [Setting; 7] = [.Hotkey, .NotesDir, .SummaryAgent, .SummaryRefresh, .SummaryTimeout, .SummaryModel, .SummaryEffort]
+
+/// The dotted path in the file, which is also the name `sigil config` takes.
+pub fn Setting.key(s: Setting) -> str {
+    match s {
+        .Hotkey => "hotkey"
+        .NotesDir => "notes_dir"
+        .SummaryAgent => "summary.agent"
+        .SummaryRefresh => "summary.refresh_minutes"
+        .SummaryTimeout => "summary.timeout_seconds"
+        .SummaryModel => "summary.model"
+        .SummaryEffort => "summary.effort"
+    }
+}
+
+pub fn Setting.title(s: Setting) -> str {
+    match s {
+        .Hotkey => "Summon hotkey"
+        .NotesDir => "Notes folder"
+        .SummaryAgent => "Summary agent"
+        .SummaryRefresh => "Summary refresh"
+        .SummaryTimeout => "Summary timeout"
+        .SummaryModel => "Summary model"
+        .SummaryEffort => "Summary effort"
+    }
+}
+
+pub fn Setting.kind(s: Setting) -> SettingKind {
+    match s {
+        .Hotkey => .Chord
+        .NotesDir => .Path
+        .SummaryAgent => .Agent
+        .SummaryRefresh => .Minutes
+        .SummaryTimeout => .Seconds
+        .SummaryModel => .Model
+        .SummaryEffort => .Effort
+    }
+}
+
+/// Naming an agent here sends note text to its provider, so a person must confirm it.
+pub fn Setting.sends_notes(s: Setting) -> bool { s == .SummaryAgent }
+
+/// Whether the setting can be cleared, which returns it to its default.
+pub fn Setting.optional(s: Setting) -> bool { s == .NotesDir || s == .SummaryAgent || s == .SummaryModel || s == .SummaryEffort }
+
+/// The value as text. An unset one is empty.
+pub fn Setting.get(s: Setting, c: Config) -> str {
+    match s {
+        .Hotkey => c.hotkey.clone()
+        .NotesDir => c.notes_dir.clone() ?? ""
+        .SummaryAgent => c.summary.agent.clone() ?? ""
+        .SummaryRefresh => "${c.summary.refresh_minutes}"
+        .SummaryTimeout => "${c.summary.timeout_seconds}"
+        .SummaryModel => c.summary.model.clone() ?? ""
+        .SummaryEffort => c.summary.effort.clone() ?? ""
+    }
+}
+
+pub fn Setting.read(name: str) -> Setting fails { Refused } {
+    for s in SETTINGS { if s.key() == name { return s } }
+    let keys = [s.key() for s in SETTINGS]
+    fail Refused { why: "\"${name}\" is not a setting; the settings are ${std.text.join(keys, ", ")}" }
+}
+
+priv fn known_ids(c: Config) -> str {
+    let ids = [a.agent.id.clone() for a in c.known_agents()]
+    std.text.join(ids, ", ")
+}
+
+priv fn whole(s: str) -> Option<u64> {
+    if s.is_empty() || std.text.skip_bytes(s, 0, { b => std.text.is_ascii_digit(b) }) != s.len() { return .None }
+    .Some(s.parse_u64() catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None })
+}
+
+/// Checks `raw` for `s`, puts it into `c`, and returns it as YAML.
+priv fn take(mut c: Config, s: Setting, raw: str) -> str fails { Refused } {
+    let name = s.key()
+    match s.kind() {
+        .Chord | .Path => {
+            if raw.is_empty() { fail Refused { why: "${name} cannot be empty" } }
+            if has_control(raw) { fail Refused { why: "${name} cannot contain control characters" } }
+        }
+        .Agent => {
+            let _ = need_slug(raw, "agent id")?
+            if c.agent(raw).is_none() { fail Refused { why: "no agent ${raw}; add it first. Known agents: ${known_ids(c)}" } }
+        }
+        .Model | .Effort => {
+            // The agent decides which values it takes, so only the shape is checked here.
+            let ok = !raw.is_empty()
+            for b in std.bytes.of_str(raw) { if b >= 128 || !(std.text.is_ascii_alnum(b) || "-._[]:/".contains(std.text.from_scalar(b.to_u32()))) { ok = false } }
+            if !ok { fail Refused { why: "${name} takes a value the agent lists, such as ${if s.kind() == .Model { "sonnet" } else { "high" }}, not \"${raw}\"" } }
+        }
+        .Minutes | .Seconds => {
+            let unit = if s.kind() == .Minutes { "minutes" } else { "seconds" }
+            let high = if s.kind() == .Minutes { 10_080u64 } else { 3_600 }
+            let .Some(n) = whole(raw) else { fail Refused { why: "${name} takes a whole number of ${unit}" } }
+            if n < 1 || n > high { fail Refused { why: "${name} must be between 1 and ${high} ${unit}" } }
+            if s == .SummaryRefresh { c.summary.refresh_minutes = n } else { c.summary.timeout_seconds = n }
+            return "${n}"
+        }
+    }
+    match s {
+        .Hotkey => c.hotkey = raw.clone()
+        .NotesDir => c.notes_dir = .Some(raw.clone())
+        .SummaryAgent => c.summary.agent = .Some(raw.clone())
+        .SummaryModel => c.summary.model = .Some(raw.clone())
+        .SummaryEffort => c.summary.effort = .Some(raw.clone())
+        .SummaryRefresh | .SummaryTimeout => ()
+    }
+    quote_scalar(raw)
+}
+
+priv fn read_old(text: str) -> Config fails { Refused } {
+    Config.parse(text) catch { Refused { why } => fail Refused { why: "the file does not parse: ${why}" } }
+}
+
+/// Returns `text` only when it reads back as exactly `want`.
+priv fn checked(text: str, want: Config) -> str fails { Refused } {
+    let got = Config.parse(text) catch { Refused { why } => fail Refused { why: "the edit would not parse: ${why}" } }
+    if got != want { fail Refused { why: "the edit would change more than the requested setting" } }
+    text.clone()
+}
+
+/// The settings text with one value changed, or cleared with `.None`. Empty clears an optional one.
+/// A hotkey is only checked to be non-empty; the caller knows which chords can be registered.
+pub fn set_setting(text: str, s: Setting, value: Option<str>) -> str fails { Refused } {
+    let old = read_old(text)?
+    let want = old.clone()
+    let raw = (value ?? "").trim()
+    let path = s.key().split(".")
+    if value.is_none() || (raw.is_empty() && s.optional()) {
+        if !s.optional() { fail Refused { why: "${s.key()} cannot be unset" } }
+        if s.get(old).is_empty() { return text.clone() }
+        match s {
+            .NotesDir => want.notes_dir = .None
+            .SummaryAgent => want.summary.agent = .None
+            .SummaryModel => want.summary.model = .None
+            .SummaryEffort => want.summary.effort = .None
+            .Hotkey | .SummaryRefresh | .SummaryTimeout => ()
+        }
+        return checked(if s == .NotesDir { remove_key(text, path)? } else { set_scalar(text, path, "null")? }, want)?
+    }
+    let written = take(mut want, s, raw)?
+    checked(set_scalar(text, path, written)?, want)?
+}
+
+priv fn agent_item(a: Agent) -> str {
+    let out = "- id: ${quote_scalar(a.id)}\n  command: ${quote_scalar(a.command)}\n"
+    if a.args.is_empty() { out.push("  args: []\n") } else {
+        out.push("  args:\n")
+        for arg in a.args { out.push("    - ${quote_scalar(arg)}\n") }
+    }
+    if a.env.is_empty() { out.push("  env: {}\n") } else {
+        out.push("  env:\n")
+        for e in a.env {
+            let shown = match e.value {
+                .Plain { v } => quote_scalar(v)
+                .Keychain { service, account } => "{ keychain: { service: ${quote_flow(service)}, account: ${quote_flow(account)} } }"
+            }
+            out.push("    ${quote_scalar(e.name)}: ${shown}\n")
+        }
+    }
+    out.push("  policy: ${a.policy.name()}")
+    out
+}
+
+priv fn agent_list(agents: Vec<Agent>) -> str {
+    if agents.is_empty() { return "[]" }
+    std.text.join([agent_item(a) for a in agents], "\n")
+}
+
+/// Adds an agent. One with the same id is refused.
+pub fn add_agent(text: str, a: Agent) -> str fails { Refused } {
+    let want = read_old(text)?
+    if want.agents.any({ b => b.id == a.id }) { fail Refused { why: "agent ${a.id} already exists" } }
+    want.agents.push(a.clone())
+    // Appending keeps the comments inside the list. A file with `[]` or no key gets a new block.
+    let new = if has_block(text, ["agents"])? { append_items(text, ["agents"], agent_item(a))? } else { replace_value(text, ["agents"], agent_list(want.agents))? }
+    checked(new, want)?
+}
+
+/// Removes an agent. Refused while the summary uses it, which would leave a name for nothing.
+pub fn remove_agent(text: str, id: str) -> str fails { Refused } {
+    let want = read_old(text)?
+    if !want.agents.any({ a => a.id == id }) { fail Refused { why: "no agent ${id} in the file" } }
+    if want.summary.agent == Option.Some(id.clone()) { fail Refused { why: "summary.agent still uses agent ${id}; change it first" } }
+    want.agents = [a.clone() for a in want.agents if a.id != id]
+    checked(replace_value(text, ["agents"], agent_list(want.agents))?, want)?
+}
+
+/// Changes what an agent may read. The list is rewritten, so comments inside it are lost.
+pub fn set_agent_policy(text: str, id: str, policy: Policy) -> str fails { Refused } {
+    let want = read_old(text)?
+    let found = false
+    for a in mut want.agents { if a.id == id { a.policy = policy; found = true } }
+    if !found { fail Refused { why: "no agent ${id} in the file" } }
+    checked(replace_value(text, ["agents"], agent_list(want.agents))?, want)?
+}
+
+/// Runs `edit` on the file's text and writes the result. A missing file starts from the default
+/// one. A file that does not parse is reported and never overwritten.
+pub fn edit_config(path: str, edit: |str| -> Result<str, Refused>) -> Config needs { std.sys.Fs } fails { Trouble } {
+    let old = read_file(path)?
+    let text = old.clone() ?? DEFAULT_CONFIG.clone()
+    if old.is_some() { let _ = Config.load(path)? }
+    let new = match edit(text) { .Ok(t) => t.clone(), .Err(e) => fail Trouble.Config { path: path.clone(), why: e.why.clone() } }
+    let config = Config.parse(new) catch { Refused { why } => fail Trouble.Config { path: path.clone(), why } }
+    if new != text || old.is_none() {
+        make_dir(folder(path))?
+        write_over(path, new)?
+    }
+    config
+}
