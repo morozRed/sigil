@@ -122,9 +122,9 @@ pub fn write_over(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
     } catch { e => fail trouble(e, path) }
 }
 
-/// Writes a file that must not exist yet. False when something already has the name. `tag` names
-/// the temporary file, so two writers with different tags cannot meet in it.
-pub fn write_new(path: str, tag: str, text: str) -> bool needs { std.sys.Fs } fails { Trouble } {
+/// Writes and syncs a new temporary file beside `path`, and returns its name. `tag` names it, so
+/// two writers with different tags cannot meet in it.
+priv fn write_temp(path: str, tag: str, text: str) -> str needs { std.sys.Fs } fails { Trouble } {
     let dir = folder(path)
     let temp = std.path.join(dir, ".${tag}.tmp")
     // One left by a crash. It never became a file, and the caller still has its text.
@@ -139,9 +139,22 @@ pub fn write_new(path: str, tag: str, text: str) -> bool needs { std.sys.Fs } fa
         remove_quiet(temp)
         fail trouble(e, path)
     }
+    temp
+}
+
+/// Writes a file that must not exist yet. False when something already has the name.
+pub fn write_new(path: str, tag: str, text: str) -> bool needs { std.sys.Fs } fails { Trouble } {
+    let temp = write_temp(path, tag, text)?
     let placed = place_new(temp, path)
     remove_quiet(temp)
-    if placed? { sync_dir(dir)?; true } else { false }
+    if placed? { sync_dir(folder(path))?; true } else { false }
+}
+
+/// [[write_over]] through a temporary file the caller names, for one who sweeps what a crash left.
+pub fn write_over_as(path: str, tag: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let temp = write_temp(path, tag, text)?
+    std.sys.Fs.rename(temp, path) catch { e => { remove_quiet(temp); fail trouble(e, path) } }
+    sync_dir(folder(path))?
 }
 
 /// [[write_new]] for a file that several processes may make at once, such as the default settings

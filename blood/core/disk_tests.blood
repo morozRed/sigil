@@ -1,0 +1,23 @@
+namespace sigil
+
+test "a file of unknown kind is read only when it is plain, small text" {
+    provide { std.sys.MemFs } {
+        make_dir("/d/folder")?
+        write_over("/d/a", "four")?
+        std.sys.Fs.write("/d/bytes", [255u8, 254])?
+        assert read_regular("/d/a", 4)? == Option.Some("four") && read_regular("/d/none", 4)?.is_none()
+        for bad in [("/d/a", 3u64, "larger than 3 bytes"), ("/d/folder", 9, ""), ("/d/bytes", 9, "not UTF-8")] {
+            match try read_regular(bad.0, bad.1) { .Err(.Io { path, why }) => assert path == bad.0 && why.contains(bad.2), _ => std.test.fail_msg(bad.0) }
+        }
+    }
+}
+
+test "a named replacement leaves no temporary file, also over one a crash left" {
+    provide { std.sys.MemFs } {
+        make_dir("/d")?
+        write_over("/d/.t.tmp", "half")?
+        write_over_as("/d/a", "t", "one")?
+        write_over_as("/d/a", "t", "two")?
+        assert read_file("/d/a")? == Option.Some("two") && list_dir("/d")?.len() == 1
+    }
+}

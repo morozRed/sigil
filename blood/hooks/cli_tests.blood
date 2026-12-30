@@ -1,0 +1,104 @@
+namespace sigil.hooks
+
+/// Runs a command and returns its exit code, stdout and stderr.
+priv fn sigil_hooks(args: [str]) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, AskAgent } fails { std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = hooks(args.to_vec())
+    (code, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+}
+
+priv fn at_home(now: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Env.TestControl } fails { sigil.Trouble } {
+    let _ = world()?
+    std.sys.Env.Test.set("HOME", "/user")
+    std.sys.Env.Test.set("SIGIL_HOME", "/h")
+    std.sys.Env.Test.set("SIGIL_NOW", "2026-${now}")
+}
+
+priv const NO_APP: str = "sigil hooks: run sigil hooks sync from the app bundle to load the schedule\n"
+priv const ASKING: str = "title: Ask\nenabled: false\ntrigger: {schedule: {at: \"08:30\"}}\nsteps:\n  - run_agent:\n      agent: claude # who\n      prompt: p.md\n"
+
+test "a hook that sends notes to a provider is not turned on without --yes" {
+    provide { World } {
+        at_home("11-10T08:31")?
+        put("/h/hooks/ask.yaml", ASKING)?
+        let refused = (1u8, "", "sigil hooks: /h/hooks/ask.yaml: this sends your note text to claude's provider; run again with --yes to allow it\n")
+        assert sigil_hooks(["enable", "ask"])? == refused && sigil_hooks(["set", "ask", "enabled", "on"])? == refused && text_in("/h/hooks/ask.yaml")? == ASKING
+        assert sigil_hooks(["enable", "ask", "--yes"])? == (0, "Hook ask sends note text to claude's provider.\nEnabled ask.\n", NO_APP)
+        assert text_in("/h/hooks/ask.yaml")? == ASKING.replace("enabled: false", "enabled: true")
+        // It may already send to Claude, but not yet to Gemini.
+        assert sigil_hooks(["enable", "ask"])?.0 == 0 && sigil_hooks(["set", "ask", "agent", "gemini"])?.0 == 1 && sigil_hooks(["enable", "ask", "--agent=gemini"])?.0 == 1
+        assert sigil_hooks(["set", "ask", "agent", "gemini", "--yes"])? == (0, "Hook ask sends note text to gemini's provider.\nagent = gemini\n", "")
+        let unknown = sigil_hooks(["enable", "ask", "--agent", "nobody", "--yes"])?
+        assert unknown.0 == 1 && unknown.2.starts_with("sigil hooks: no agent nobody; known agents: claude, ")
+        // Turning it off, and changing one that is off, sends nothing.
+        assert sigil_hooks(["disable", "ask"])? == (0, "Disabled ask.\n", NO_APP) && sigil_hooks(["set", "ask", "agent", "claude"])? == (0, "agent = claude\n", "")
+    }
+}
+
+test "a hook without an agent needs no permission" {
+    provide { World } {
+        at_home("11-10T08:31")?
+        assert sigil_hooks(["new", "Tidy up"])? == (0, "/h/hooks/tidy-up.yaml\n", "tidy-up is disabled until you run sigil hooks enable tidy-up\n")
+        assert sigil_hooks(["enable", "tidy-up"])? == (0, "Enabled tidy-up.\n", NO_APP) && sigil_hooks(["new", "tidy up"])? == (1, "", "sigil hooks: /h/hooks/tidy-up.yaml already exists\n")
+        assert sigil_hooks(["list"])? == (0, "tidy-up               manual                    enabled   Tidy up\n", "")
+        assert sigil_hooks(["show", "tidy-up"])?.1 == "Tidy up (tidy-up)\nenabled  true\ntitle    Tidy up\ntrigger  manual\nsteps    notify \"{{hook}} ran at {{time}}\"\n"
+    }
+}
+
+test "tick, fire, run and log tell what happened in words and in the exit code" {
+    provide { World } {
+        at_home("11-10T08:31")?
+        put("/h/hooks/d.yaml", "title: D\ntrigger: {schedule: {at: \"08:30\"}}\nsteps:\n  - save_note: {path: \"{{date}}.md\", template: x}\n")?
+        let ran = sigil_hooks(["tick", "d"])?
+        assert ran.0 == 0 && ran.1.starts_with("2026-11-10 08:31:00  d  fired_by: launchd  ") && sigil_hooks(["tick", "d"])? == (0, "nothing due\n", "")
+        assert sigil_hooks(["run", "d"])?.1.starts_with("notes/2026-11-10-") && sigil_hooks(["fire", "d", "--slot", "2026-11-09T08:30"])?.1.contains("catch_up (24h 1m late)")
+        assert sigil_hooks(["log", "d", "--json"])?.1.trim_end().split("\n").len() == 3 && sigil_hooks(["log", "none"])? == (0, "", "")
+        put("/h/hooks/ask.yaml", ASKING)?
+        put("/h/prompts/p.md", "For {{date}}")?
+        put("/reply", "TIMEOUT")?
+        assert sigil_hooks(["fire", "ask", "--slot", "2026-11-09", "--dry-run"])? == (0, "For 2026-11-09\n", "") && !sigil.there("/asked")?
+        assert sigil_hooks(["fire", "ask", "--slot", "2026-11-09", "--agent", "pi"])?.0 == 1 && text_in("/asked")?.starts_with("pi in ")
+        assert sigil_hooks(["run", "ask"])?.2.contains("timed out")
+    }
+}
+
+test "a command that makes no sense exits with 2, and one that fails with 1" {
+    provide { World } {
+        at_home("11-10T08:31")?
+        put("/h/hooks/bad.yaml", "title: [")?
+        put("/h/hooks/d.yaml", "title: D\ntrigger: manual\nsteps:\n  - notify: {title: x}\n")?
+        assert sigil_hooks([])?.0 == 2
+        let senseless = ["zap", "tick", "tick d e", "tick d --zap", "tick .x", "tick none", "run none", "fire d", "fire d --slot", "fire d --slot soon", "log ../x", "set d colour x", "set d title", "new x --template odd", "log --json=1", "sync --no-load x"]
+        let failing = ["list", "run bad", "tick bad", "show none", "enable none", "disable bad", "set d at 08:00", "sync"]
+        for want in [(2u8, senseless.to_vec()), (1, failing.to_vec())] {
+            for line in want.1 {
+                let r = sigil_hooks(line.split(" "))?
+                if r.0 != want.0 || r.2.is_empty() { std.test.fail_msg("${line}: ${r.0} ${r.2}") }
+            }
+        }
+        std.sys.Env.Test.set("SIGIL_NOW", "soon")
+        assert sigil_hooks(["tick", "d"])? == (2, "", "sigil hooks: SIGIL_NOW: \"soon\" is not a time such as 2026-11-13T19:00 or 2026-11-13T19:00:00Z\n")
+        assert sigil_hooks(["--help"])?.0 == 0 && sigil_hooks(["sync", "--help"])?.1.contains("--agents-dir <DIR>")
+    }
+}
+
+test "from the app, an edit reaches launchd at once, and its failure is only a warning" {
+    provide { World } {
+        at_home("11-10T08:31")?
+        put("/Lane.app/Contents/Info.plist", "<plist><dict>\n<key>CFBundleIdentifier</key>\n\t<string>dev.lane</string></dict></plist>")?
+        put("/Lane.app/Contents/MacOS/sigil", "")?
+        put("/ld/self", "/Lane.app/Contents/MacOS/sigil")?
+        put("/h/hooks/d.yaml", "title: D\nenabled: false\ntrigger: {schedule: {at: \"08:30\"}}\nsteps:\n  - notify: {title: x}\n")?
+        assert sigil_hooks(["enable", "d"])? == (0, "Enabled d.\n", "")
+        let label = job_label(Agents { dir: "", bundle: "dev.lane", executable: "", home: .Some("/h") }, "d")
+        assert text_in("/ld/calls")? == "bootstrap ${label}\n" && text_in("/user/Library/LaunchAgents/${label}.plist")?.contains("<string>/Lane.app/Contents/MacOS/sigil</string>")
+        assert sigil_hooks(["sync"])? == (0, "1 unchanged\n", "")
+        put("/ld/fail", "bootout")?
+        let off = sigil_hooks(["disable", "d"])?
+        assert off.0 == 0 && off.2.starts_with("sigil hooks: warning: ${label}: launchctl bootout ")
+        assert sigil_hooks(["sync"])?.0 == 1
+        sigil.remove_file("/ld/fail")?
+        assert sigil_hooks(["sync"])? == (0, "removed ${label}\n0 unchanged\n", "")
+    }
+}
