@@ -136,8 +136,3 @@ pub fn clock() -> std.time.Timestamp needs { std.sys.Env, std.sys.Clock } fails 
         .Some(text) => read_now(text) catch { sigil.Refused { why } => fail sigil.Refused { why: "SIGIL_NOW: ${why}" } }
     }
 }
-
-/// [[clock]] for a window, which must still draw: a bad `SIGIL_NOW` is reported and the real clock runs.
-pub fn clock_or_real() -> std.time.Timestamp needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
-    clock() catch { sigil.Refused { why } => { std.sys.Stdio.eprintln("sigil: ${why}; the real clock runs"); std.sys.Clock.wall() } }
-}

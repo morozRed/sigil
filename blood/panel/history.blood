@@ -109,7 +109,7 @@ pub fn Panel.follow(mut p: Panel, parent: NoteId) needs { std.sys.Clock, std.sys
 /// A follow-up that could not be saved comes back into the field.
 pub fn Panel.recover_follow_up(mut p: Panel) {
     if p.mode != .Capture || p.unsaved_follow_ups.is_empty() { return }
-    let d = p.unsaved_follow_ups.pop() catch { _ => return }
+    let d = p.unsaved_follow_ups.pop() catch { std.NotFound { .. } => return }
     let text = d.text.clone()
     p.start_edit(.FollowUp { draft: move d }, text)
     let end = p.value.text.len()

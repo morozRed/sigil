@@ -40,14 +40,6 @@ test "turning a hook off and on again is one line" {
     assert set_enabled(long, false)? == long.replace("  two\n", "  two\nenabled: false\n")
 }
 
-test "a trigger changes kind and back" {
-    let hand = set_trigger_manual(HAND)?
-    assert read_text(hand)?.trigger == .Manual && hand.contains("said aloud") && hand.contains("# ask")
-    assert read_text(set_trigger_schedule(hand, WEEKENDS, "7:00")?)?.plan() == Option.Some(Schedule { days: WEEKENDS, at: 25_200 })
-    // A schedule that is there keeps its comments.
-    assert set_trigger_schedule(HAND, 3, "10:00")? == HAND.replace("08:30", "10:00")
-}
-
 test "what cannot be done is refused with the reason" {
     let hand = "title: M\ntrigger: manual\nsteps:\n  - notify: {title: x}\n"
     let two = HAND.replace("  - save_note:", "  - run_agent: {agent: b, prompt: p.md}\n  - save_note:")

@@ -109,24 +109,6 @@ pub fn set_schedule_days(text: str, days: u8) -> str fails { sigil.Refused } {
 
 priv fn days_list(days: u8) -> str { "[${std.text.join(day_names(days), ", ")}]" }
 
-/// Makes the hook manual. Comments inside the old trigger go with it.
-pub fn set_trigger_manual(text: str) -> str fails { sigil.Refused } {
-    let old = read_text(text)?
-    if old.trigger == .Manual { return text.clone() }
-    checked(Hook { trigger: .Manual, ..old }, sigil.replace_value(text, ["trigger"], "manual")?)?
-}
-
-/// Puts the hook on a schedule. One that has a schedule keeps the comments in it.
-pub fn set_trigger_schedule(text: str, days: u8, at: str) -> str fails { sigil.Refused } {
-    let old = read_text(text)?
-    if days == 0 { fail refuse("weekdays is empty, so the hook never runs; choose every day instead") }
-    if old.plan().is_some() { return set_schedule_days(set_schedule_at(text, at)?, days)? }
-    let plan = Schedule { days, at: need_time(at)? }
-    let named = if days == EVERY_DAY { "" } else { "  weekdays: ${days_list(days)}\n" }
-    let new = sigil.replace_value(text, ["trigger"], "schedule:\n${named}  at: ${sigil.quote_scalar(clock_text(plan.at))}")?
-    checked(Hook { trigger: Trigger.Schedule { plan }, ..old }, new)?
-}
-
 pub fn set_missed(text: str, missed: Missed) -> str fails { sigil.Refused } {
     let old = read_text(text)?
     if old.missed == missed { return text.clone() }

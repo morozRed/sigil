@@ -164,18 +164,3 @@ priv fn take_lock(p: sigil.Paths, wait: bool) -> std.os.Fd needs { std.sys.Fs, s
         fail if e.kind == .WouldBlock { RunTrouble.Busy } else { RunTrouble.Failed { why: "${sigil.trouble(e, path)}" } }
     }
 }
-
-/// The notes cited by threads of the streams `name` names in the saved state, for `sigil search
-/// --stream`. Streams called exactly that win over those that only contain it, and case does not
-/// count.
-pub fn matching_notes(p: sigil.Paths, name: str) -> Set<NoteKey> needs { std.sys.Fs } fails { sigil.Refused } {
-    let s = saved(p)
-    if s.streams.is_empty() { refuse<()>("the Summary has no streams yet; `sigil summary` builds them")? }
-    let wanted = std.text.lower(name.trim())
-    let found = [x.id for x in s.streams if std.text.lower(x.name) == wanted]
-    if found.is_empty() && !wanted.is_empty() { found = [x.id for x in s.streams if std.text.lower(x.name).contains(wanted)] }
-    if found.is_empty() { refuse<()>("no stream matches \"${name}\"; the streams are ${std.text.join([x.name.clone() for x in s.streams], ", ")}")? }
-    let out = Set.new<NoteKey>()
-    for t in s.threads { if t.stream is .Some(id) { if found.contains(id) { for c in t.cites.all() { let _ = out.insert(c.key.clone()) } } } }
-    out
-}

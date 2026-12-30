@@ -107,7 +107,7 @@ pub fn Thoughts.get(t: Thoughts, id: NoteId) -> Option<sigil.index.Capture> {
 pub fn Thoughts.link(t: Thoughts, mut ids: Set<NoteId>) {
     let todo = ids.items()
     while !todo.is_empty() {
-        let id = todo.pop() catch { _ => return }
+        let id = todo.pop() catch { std.NotFound { .. } => return }
         let next = t.children.lookup(id) ?? []
         if t.get(id) is .Some(c) { if c.parent is .Some(up) { if t.at.contains(up) { next.push(up.clone()) } } }
         for n in next { if ids.insert(n.clone()) { todo.push(n.clone()) } }

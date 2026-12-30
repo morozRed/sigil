@@ -50,17 +50,6 @@ pub fn note_key(p: sigil.Paths, path: str, id: Option<sigil.NoteId>) -> NoteKey 
     .Path { path: if path.starts_with(root) { path[root.len()..].clone() } else { path.clone() } }
 }
 
-/// The file behind a cite, so the Summary can open or edit the capture itself.
-pub fn resolve_note_path(p: sigil.Paths, key: NoteKey) -> Option<str> needs { std.sys.Fs } {
-    let found: Result<Option<str>, sigil.Trouble> = try {
-        match key {
-            .Id { id } => Option<str>.Some(sigil.find_note(p, id)?)
-            .Path { path } => { let full = std.path.join(p.notes, path); if sigil.there(full)? { Option<str>.Some(full) } else { Option<str>.None } }
-        }
-    }
-    match found { .Ok(path) => path.clone(), .Err(_) => .None }
-}
-
 /// At most `limit` bytes of a regular file, never through a symlink. `.None` when there is none.
 priv fn read_head(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } fails { sigil.Trouble } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {

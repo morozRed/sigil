@@ -58,7 +58,7 @@ test "a parked stream leaves the active ones with all its threads" {
         let _ = hear(mut st, r#"{"streams": [{"id": "s2", "status": "parked", "cite": ["n1"]}]}"#, [note("pause", "2026-11-12T09:00:00Z")])?
         let b = brief_of(st, at("2026-11-30T09:00:00Z"), [])
         assert b.streams.is_empty() && names(b.parked) == ["Beta"] && titles(b.parked[0].threads) == ["B work"] && b.resting.len() == 2 && !b.is_empty()
-        assert b.has_stream(s(2)) && b.parent_stream(t(2)) == Option.Some(s(2)) && sigil.got(b.thread(t(2)))?.title == "B work" && b.to_text().contains("Parked: Beta\n")
+        assert b.parent_stream(t(2)) == Option.Some(s(2)) && sigil.got(b.thread(t(2)))?.title == "B work" && b.to_text().contains("Parked: Beta\n")
         assert !b.pickable(.None, false).contains(SummaryPick.Stream { id: s(2) })
         let open = b.pickable(.Some(s(2)), true)
         assert open.slice(open.len() - 2, open.len()) == [SummaryPick.Stream { id: s(2) }, .Thread { id: t(2) }]
@@ -81,11 +81,6 @@ test "the text, the header and the links from notes to streams" {
 test "a due day is said gently" {
     let today = day("2026-11-20")?
     for (due, said) in [("2026-11-20", "due today"), ("2026-11-21", "due tomorrow"), ("2026-11-24", "due Tue"), ("2026-12-04", "due 4 Dec"), ("2026-11-19", "from Thu"), ("2026-11-10", "from 10 Nov")] { assert when_due(day(due)?, today) == said }
-}
-
-test "the hooks say when they run next" {
-    assert [l.text.clone() for l in hook_lines([("Morning brief", "08:30", .None), ("Changelog", "18:00", .Some("tomorrow"))])] == ["Morning brief at 8:30.", "Changelog at 18:00 tomorrow."]
-    assert [l.text.clone() for l in hook_lines([])] == ["No hooks scheduled."]
 }
 
 test "a time reads with an offset, without one, or as a date" {

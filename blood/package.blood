@@ -1,4 +1,4 @@
-/// The Blood port of Sigil. The Rust workspace stays the shipping app until this replaces it.
+/// Sigil, the capture panel and its commands. `scripts/bundle.sh` reads the version from here.
 Package {
     name: "sigil"
     version: "0.2.0"

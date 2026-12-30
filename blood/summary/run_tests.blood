@@ -239,19 +239,18 @@ test "notes without frontmatter are read by path and hook output is not read" {
         let _ = put(p, sigil.Note { kind: .HookOutput, ..capture_note(1, "2026-11-12T10:00:00Z", "brief")? }, "2026-11-12T10:00:00Z")?
         assert reads(p, "2026-11-12T12:00:00Z")?.len() == 1
         let key = state_in(p)?.threads[0].cites.all()[0].key.clone()
-        assert key == NoteKey.Path { path: "ideas.md" } && resolve_note_path(p, key) == Option.Some(bare) && resolve_note_path(p, .Id { id: id(1)? }) == Option.Some(std.path.join(p.notes, "inbox/${id(1)?}.md"))
-        assert resolve_note_path(p, .Path { path: "gone.md" }).is_none()
+        assert key == NoteKey.Path { path: "ideas.md" }
     }
 }
 
 test "a stream's notes are found by its name" {
     provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
         let p = home()?
-        assert (try matching_notes(p, "relay")).is_err()
+        assert (try sigil.index.cited_by(p, "relay")).is_err()
         let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "relay deploy")?
         let _ = put_capture(p, 2, "2026-11-12T09:01:00Z", "old relay")?
         let _ = answer(p, "2026-11-12T12:00:00Z", r#"{"streams": [{"id": "~1", "name": "Relay", "cite": ["n1"]}, {"id": "~2", "name": "Relay v1", "cite": ["n2"]}], "threads": [{"id": "+1", "title": "a", "status": "open", "stream": "~1", "cite": ["n1"]}, {"id": "+2", "title": "b", "status": "open", "stream": "~2", "cite": ["n2"]}]}"#)?
-        assert matching_notes(p, "relay")?.len() == 1 && matching_notes(p, "rel")?.len() == 2
-        assert sigil.got((try matching_notes(p, "billing")).err())?.why.contains("the streams are Relay, Relay v1")
+        assert sigil.index.cited_by(p, "relay")?.len() == 1 && sigil.index.cited_by(p, "rel")?.len() == 2
+        assert sigil.got((try sigil.index.cited_by(p, "billing")).err())?.why.contains("the streams are Relay, Relay v1")
     }
 }

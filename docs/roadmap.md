@@ -31,9 +31,9 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
 - `config.yaml` is yours. The Settings tab and `sigil config set` change a single value in place and keep your comments and layout, re-parse the result before writing, and refuse an edit that would change anything else. Hook files under `hooks/` get the same treatment. Editing by hand still works, and the panel reloads the file the next time you summon it.
 - No per-note encryption in v1. FileVault covers the disk. An encrypted `vault/` folder can come later.
 
-## Rune version
+## Moved to Blood
 
-SG-01 pinned Rune `dev` at `b5f8c8f3` on 11 Nov 2026. The pin moved to `1f3a9630` on 1 Dec, `3b47d286` on 12 Dec and `7274888e` on 17 Dec. [Cargo.toml](../Cargo.toml) holds the full revision. Rune has no releases or tags, so the `dev` tip is the latest Rune. Between bumps the pin stays put. Rune moves only when you ask, or when a PR needs a Rune fix it lacks. Then a small bump PR moves Rune to the newest `dev`, changes nothing else, and must pass the Rune API compile check and the summon speed test. Your local Rune checkout (`tabular/pin`) is never used as the pin.
+Sigil 0.2.0 is written in [Blood](https://github.com/anomalyco/blood) and lives in [`blood/`](../blood/). Versions up to 0.1.3 were Rust on Rune. The batches below record how that app was built, so they name Rust and Rune. The behavior they describe still holds, except that tags are gone and other programs can no longer open `sigil://` links in the app.
 
 ## Before batch 1 (you)
 
@@ -157,8 +157,8 @@ Codex is not built in and is added under `agents:`. Picking an agent reads its m
 
 ## Speed targets
 
-- First frame drawn within 33 ms of the hotkey. A key typed 60 ms or more after the hotkey is never dropped. Until Rune fixes its post-summon stall, those keys show up about 256 ms after the hotkey. The first key cuts the opening short, so typed text is readable on the frame that draws it.
-- Typing. Sigil's own work for a key's frame (update plus encode, from Rune's frame report) under 1 ms p95, and a key to its frame's encode within one display refresh plus 3 ms p95 (about 11.3 ms at 120 Hz). Waiting for the next 120 Hz frame alone is 7.92 ms p95 for keys that arrive at random moments, so the earlier single 8.3 ms budget could not be met. The operator chose this split on 13 Nov 2026.
+- First frame drawn within 33 ms of the hotkey. A key typed 60 ms or more after the hotkey is never dropped. The first key cuts the opening short, so typed text is readable on the frame that draws it.
+- Typing. Sigil's own work for a key's frame under 1 ms p95, and a key to its frame's encode within one display refresh plus 3 ms p95 (about 11.3 ms at 120 Hz). Waiting for the next 120 Hz frame alone is 7.92 ms p95 for keys that arrive at random moments, so the earlier single 8.3 ms budget could not be met. The operator chose this split on 13 Nov 2026.
 - Keystroke to draft on disk under 150 ms. Esc or the hotkey back to your app under 200 ms.
 - Search query under 25 ms on 10,000 notes, measured inside the process. A CLI search also pays process start and the index check (up to 150 ms).
 - Under 0.1% CPU and at most 1 wakeup per second while hidden.

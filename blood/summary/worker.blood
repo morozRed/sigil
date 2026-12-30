@@ -171,6 +171,11 @@ pub struct Today {
     priv off: u64 = 0
 }
 
+pub fn Today.new() -> Today { Today {} }
+
+/// Shows a Summary that no run of this panel made, such as the saved one.
+pub fn Today.show(mut t: Today, p: Published) { t.shown = .Some(p.clone()) }
+
 pub fn Today.enabled(t: Today) -> bool { t.config.summary.agent.is_some() }
 
 /// Takes new settings. What shows stays, and a job already asking its agent finishes with the

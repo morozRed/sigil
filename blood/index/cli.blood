@@ -140,7 +140,7 @@ priv struct Summary { format: u64 = 0, streams: Vec<Stream> = [], threads: Vec<T
 
 /// The notes that threads of the named streams rest on: a note's id, or its path below the notes folder
 /// when it has none. A stream with exactly this name wins over ones that only contain it.
-priv fn cited_by(p: sigil.Paths, name: str) -> Vec<str> needs { std.sys.Fs } fails { sigil.Refused } {
+pub fn cited_by(p: sigil.Paths, name: str) -> Vec<str> needs { std.sys.Fs } fails { sigil.Refused } {
     // A state that cannot be read is no state: the next `sigil summary` builds it again.
     let state = try { std.json.decode<Summary>(sigil.read_file(std.path.join(p.state, "summary/state.json"))? ?? "{}")? } catch { _ => Summary {} }
     if (state.format != 5 && state.format != 6) || state.streams.is_empty() { fail sigil.Refused { why: "the Summary has no streams yet; `sigil summary` builds them" } }

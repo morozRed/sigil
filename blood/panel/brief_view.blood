@@ -132,10 +132,10 @@ priv fn draw_stream_name(mut v: ui.View<Msg>, r: sigil.summary.StreamRow, open: 
     let arrow = v.style(type_style(13.5, 22.0, if open { ORANGE } else { INK_3 }))
     let mark = if open { "▾" } else { "▸" }
     let tail = "· ${n}"
-    let held = (if n > 0 { v.measure_text(mark, small.font) + 6.0 } else { 0.0 }) + (if n > 1 { v.measure_text(tail, small.font) + 6.0 } else { 0.0 })
+    let held = (if n > 0 { v.measure_text(mark, small.font) + 4.0 } else { 0.0 }) + (if n > 1 { v.measure_text(tail, small.font) + 4.0 } else { 0.0 })
     let look = type_style(15.0, 22.0, if r.yours { INK } else { INK_2 })
     let width = std.num.min<f32>(v.measure_text(r.name, look.font) + 1.0, NAME_W - held)
-    v.row("name", ui.Box { w: .Fixed { pt: NAME_W }, h: .Hug, gap: 6.0 }) { mut v =>
+    v.row("name", ui.Box { w: .Fixed { pt: NAME_W }, h: .Hug, gap: 4.0 }) { mut v =>
         say(mut v, "t", r.name, Face { size: 15.0, line: 22.0, rgb: if r.yours { INK } else { INK_2 } }, width, whole)
         if n > 0 { v.text_box("arrow", mark, .Hug, .Fixed { pt: 22.0 }, arrow) }
         if n > 1 { v.text_box("count", tail, .Hug, .Fixed { pt: 22.0 }, count) }

@@ -1,5 +1,7 @@
 # Sigil v1 plan
 
+> This is the record of the Rust version, up to 0.1.3. Sigil 0.2.0 is written in Blood. See the [agent guide](../AGENTS.md) for how to work on it.
+
 Sigil v1 is a macOS accessory app on Rune for one person at a keyboard. ⌘⇧Space shows a 720 pt graphite plate over any app, you type one line, and Enter saves it as a Markdown note, shows "Saved locally" and clears the field for the next line. The panel stays open until Esc or ⌘⇧Space closes it, and then you are back in the app you were in.
 The same `sigil` binary is a CLI (`sigil add`, `sigil search`, `sigil ask`, `sigil hooks run`), an ACP client, the sink for Claude Code hook events, and the process launchd fires for scheduled hooks.
 The rule the program enforces is that `~/.sigil/notes/` is the only source of truth. Everything under `~/.sigil/state/` is rebuildable or machine-local and safe to delete.

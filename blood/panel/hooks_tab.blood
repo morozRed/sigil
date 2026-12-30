@@ -245,7 +245,7 @@ pub fn draw_words(mut v: ui.View<Msg>, key: str, parts: Vec<(str, Tone)>, size: 
             while end < text.len() && text.byte(end) == ' ' { end += 1 }
             let w = v.measure_text(text[start..word_end], font)
             if x + w > width && x > 0.0 {
-                if !run.is_empty() { rows[rows.len() - 1].push((run.clone(), part.1.clone())); run = "" }
+                if !run.is_empty() { rows[rows.len() - 1].push((run.clone(), part.1)); run = "" }
                 rows.push([])
                 x = 0.0
             }
@@ -253,7 +253,7 @@ pub fn draw_words(mut v: ui.View<Msg>, key: str, parts: Vec<(str, Tone)>, size: 
             x += v.measure_text(text[start..end], font)
             start = end
         }
-        if !run.is_empty() { rows[rows.len() - 1].push((run, part.1.clone())) }
+        if !run.is_empty() { rows[rows.len() - 1].push((run, part.1)) }
     }
     v.col(key, ui.Box {}) { mut v =>
         for n in 0..std.num.min(rows.len(), most) {

@@ -338,8 +338,6 @@ pub fn Brief.parent_stream(b: Brief, id: ThreadId) -> Option<StreamId> {
     .None
 }
 
-pub fn Brief.has_stream(b: Brief, id: StreamId) -> bool { b.streams.any({ r => r.stream == Option.Some(id) }) || b.parked.any({ r => r.stream == Option.Some(id) }) }
-
 /// What `sigil summary` prints.
 pub fn Brief.to_text(b: Brief) -> str {
     if b.is_empty() { return "Nothing open.\n" }
@@ -359,34 +357,5 @@ priv fn stream_text(r: StreamRow) -> str {
     let out = if r.meta.is_empty() { "${r.name}\n" } else { "${r.name} · ${r.meta}\n" }
     if !r.gist.is_empty() { out.push("  ${r.gist}\n") }
     for t in r.threads { out.push("  - ${t.title}${if t.meta.is_empty() { "" } else { " (${t.meta})" }}\n${if t.detail.is_empty() { "" } else { "    ${t.detail}\n" }}") }
-    out
-}
-
-/// A line of text with some spans of it standing out.
-@derive(Copy, Eq)
-pub enum Tone { Plain, Highlight, Waiting }
-@derive(Copy, Eq)
-pub struct ToneSpan { pub from: u64, pub to: u64, pub tone: Tone }
-@derive(Eq)
-pub struct Line { pub text: str, pub spans: Vec<ToneSpan> = [] }
-
-pub fn Line.of(parts: Vec<(str, Tone)>) -> Line {
-    let l = Line { text: "" }
-    for (part, tone) in parts {
-        let from = l.text.len()
-        l.text.push(part)
-        if tone != .Plain && !part.is_empty() { l.spans.push(ToneSpan { from, to: l.text.len(), tone }) }
-    }
-    l
-}
-
-/// The next hook runs, given each one's name, time and day.
-pub fn hook_lines(hooks: Vec<(str, str, Option<str>)>) -> Vec<Line> {
-    if hooks.is_empty() { return [Line { text: "No hooks scheduled." }] }
-    let out: Vec<Line> = []
-    for (name, time, day) in hooks.slice(0, std.num.min(hooks.len(), 3)) {
-        let at = if time.starts_with("0") && !time.starts_with("0:") { time[1..].clone() } else { time.clone() }
-        out.push(Line.of([(name.clone(), Tone.Highlight), (" at ${at}${if day is .Some(x) { " ${x}" } else { "" }}.", Tone.Plain)]))
-    }
     out
 }

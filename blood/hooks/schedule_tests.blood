@@ -57,7 +57,5 @@ test "SIGIL_NOW replaces the clock, and a broken one never means the real time" 
         std.sys.Env.Test.set("SIGIL_NOW", "soon")
         let .Err(e) = try clock() else { std.test.fail_msg("a bad clock ran"); return }
         assert e.why.starts_with("SIGIL_NOW: \"soon\" is not a time such as")
-        // A window must still draw.
-        assert clock_or_real().ns < 1_000_000_000 && std.sys.Stdio.Capture.stderr_text()?.contains("the real clock runs")
     }
 }
