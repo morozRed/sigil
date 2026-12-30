@@ -1,0 +1,74 @@
+/// When a hook runs, and the exact instants that gives.
+namespace sigil.hooks
+
+/// Every day of the week, one bit each with Monday lowest.
+pub const EVERY_DAY: u8 = 127
+priv const WEEKDAYS: u8 = 31
+priv const WEEKENDS: u8 = 96
+priv const DAYS: [str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+priv const LONG_DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+/// A local time on chosen weekdays. Each chosen day has exactly one slot; see [[instant_of]] for
+/// the days a clock changes.
+@derive(Copy, Eq)
+pub struct Schedule {
+    pub days: u8 = 127
+    /// Seconds into the day.
+    pub at: u64
+}
+
+/// Monday is 0.
+priv fn weekday_no(d: std.time.Date) -> u64 { std.i64.rem_floor(std.time.days_from_civil(d) + 3, 7).to_u64() }
+
+pub fn has_day(days: u8, day: u64) -> bool { (days >> day.to_u8()) & 1 == 1 }
+
+/// The day a short or long lowercase name means.
+priv fn read_day(name: str) -> Option<u8> {
+    for i in 0u64..7 { if name == DAYS[i] || name == LONG_DAYS[i] { return .Some(1u8 << i.to_u8()) } }
+    .None
+}
+
+priv fn day_names(days: u8) -> Vec<str> { [DAYS[i].clone() for i in 0u64..7 if has_day(days, i)] }
+
+pub fn days_text(days: u8) -> str {
+    match days {
+        127 => "every day"
+        31 => "weekdays"
+        96 => "weekends"
+        _ => std.text.join(day_names(days), ",")
+    }
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// `08:30`.
+pub fn clock_text(at: u64) -> str {
+    "${two(at / 3600)}:${two(at / 60 % 60)}"
+}
+
+impl Show for Schedule { fn show(x: Self, mut s: str) { s.push("${days_text(x.days)} at ${clock_text(x.at)}") } }
+
+priv fn Schedule.on(s: Schedule, day: std.time.Date) -> Option<std.time.Timestamp> needs { std.sys.Clock } {
+    if has_day(s.days, weekday_no(day)) { .Some(instant_of(day, s.at)) } else { .None }
+}
+
+/// The slots after `from`, up to and including `to`.
+pub fn Schedule.between(s: Schedule, from: std.time.Timestamp, to: std.time.Timestamp) -> Vec<std.time.Timestamp> needs { std.sys.Clock } {
+    let out: Vec<std.time.Timestamp> = []
+    let day = local(from).date
+    let last = local(to).date
+    while day <= last {
+        if s.on(day) is .Some(t) { if from < t && t <= to { out.push(t) } }
+        day = std.time.add_days(day, 1)
+    }
+    out
+}
+
+/// The latest slot at or before `now`.
+pub fn Schedule.latest(s: Schedule, now: std.time.Timestamp) -> Option<std.time.Timestamp> needs { std.sys.Clock } {
+    let today = local(now).date
+    for back in 0i64..8 {
+        if s.on(std.time.add_days(today, -back)) is .Some(t) { if t <= now { return .Some(t) } }
+    }
+    .None
+}

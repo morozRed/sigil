@@ -1,0 +1,112 @@
+/// What the Hooks tab shows: each hook with its next slot and its last run, read in one pass so the
+/// caller can do it away from the interface.
+namespace sigil.hooks
+
+/// Long enough that a hook on one weekday always has a next slot, clock changes included.
+priv const AHEAD: i64 = 691_200_000_000_000
+
+/// `next` is none for a manual or a disabled hook. `last` is the newest run that is no duplicate.
+@derive(Eq)
+pub struct HookRow {
+    pub hook: Hook
+    /// The hook's file, so a pick can open it.
+    pub path: str
+    pub next: Option<std.time.Timestamp>
+    pub last: Option<Record>
+}
+
+@derive(Eq)
+pub struct HookOverview { pub rows: Vec<HookRow>, pub errors: Vec<LoadError> }
+
+/// Scheduled hooks by next slot, then manual ones by id, then with `disabled` those that are off.
+/// A run folder that is missing or cannot be read is a hook that never ran.
+pub fn hook_overview(p: sigil.Paths, now: std.time.Timestamp, disabled: bool) -> HookOverview needs { std.sys.Fs, std.sys.Clock } {
+    let found = Hooks.load(p.hooks())
+    let log = RunLog.new(p)
+    let rows: Vec<HookRow> = []
+    for i in 0..found.hooks.len() {
+        let h = found.hooks[i].clone()
+        if !h.enabled && !disabled { continue }
+        let next: Option<std.time.Timestamp> = .None
+        if h.enabled { if h.plan() is .Some(plan) {
+            let slots = plan.between(now, std.time.Timestamp { ns: now.ns + AHEAD })
+            if !slots.is_empty() { next = .Some(slots[0]) }
+        } }
+        rows.push(HookRow { path: found.paths[i].clone(), next, last: log.latest(h.id), hook: h })
+    }
+    std.sort.sort_by_key(mut rows, { r => {
+        let group = if !r.hook.enabled { 2u8 } else if r.hook.trigger == .Manual { 1 } else { 0 }
+        let at = if group == 0 { match r.next { .Some(t) => t.ns, .None => std.i64.MAX } } else { 0 }
+        (group, at, r.hook.id.clone())
+    } })
+    HookOverview { rows, errors: found.errors.clone() }
+}
+
+/// The last run failed, timed out, or died before it wrote its end.
+pub fn HookRow.last_failed(r: HookRow) -> bool needs { std.sys.Process } {
+    let .Some(last) = r.last else { return false }
+    match last.outcome { .Failed { .. } | .TimedOut => true, .Running { .. } => last.abandoned(), _ => false }
+}
+
+/// `08:30`.
+pub fn HookRow.next_time(r: HookRow) -> Option<str> needs { std.sys.Clock } {
+    if r.next is .Some(t) { .Some(std.time.format_civil(local(t), "%H:%M")) } else { .None }
+}
+
+priv fn days_apart(from: std.time.Timestamp, to: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
+    std.time.days_from_civil(local(to).date) - std.time.days_from_civil(local(from).date)
+}
+
+/// Which day the next slot is on, left out for today.
+pub fn HookRow.next_day(r: HookRow, now: std.time.Timestamp) -> Option<str> needs { std.sys.Clock } {
+    let .Some(t) = r.next else { return .None }
+    let ahead = days_apart(now, t)
+    if ahead <= 0 { return .None }
+    if ahead == 1 { return .Some("tomorrow") }
+    let day = std.time.format_civil(local(t), "%A")
+    .Some(if ahead < 7 { day } else { "next ${day}" })
+}
+
+/// The last result as one line, such as `ran 41 s, today 08:30`, or why it did not work.
+pub fn HookRow.last_text(r: HookRow, now: std.time.Timestamp) -> str needs { std.sys.Clock, std.sys.Process } {
+    let .Some(last) = r.last else { return "not run yet" }
+    let at = when(last.started, now)
+    let took = took_text(past(last.started, last.finished ?? last.started))
+    match last.outcome {
+        .Ok => "ran ${took}, ${at}"
+        .Failed { why } => with_reason("failed ${at}", why)
+        .TimedOut => "timed out after ${took}, ${at}"
+        .Running { .. } => if last.abandoned() { "stopped before it finished, ${at}" } else { "running since ${at}" }
+        .SkippedDuplicate => "skipped ${at}, a duplicate"
+        .SkippedStale { why } => with_reason("skipped ${at}", why)
+    }
+}
+
+/// The reason's first line with text follows, if it has one.
+priv fn with_reason(lead: str, why: str) -> str {
+    for line in why.split("\n") { if !line.trim().is_empty() { return "${lead}, ${line.trim()}" } }
+    lead.clone()
+}
+
+/// `85 ms`, `41 s`, `2 min 5 s`, `1 h 5 min`.
+pub fn took_text(d: std.time.Duration) -> str {
+    let ms = std.num.max(d.ns / 1_000_000, 0)
+    if ms < 1000 { return "${ms} ms" }
+    let secs = (ms + 500) / 1000
+    if secs < 60 { return "${secs} s" }
+    if secs < 3600 { return if secs % 60 == 0 { "${secs / 60} min" } else { "${secs / 60} min ${secs % 60} s" } }
+    let mins = secs % 3600 / 60
+    if mins == 0 { "${secs / 3600} h" } else { "${secs / 3600} h ${mins} min" }
+}
+
+/// `today 08:30`, `yesterday 08:30`, `Mon 08:30` in the last week, else `12 Nov 08:30`.
+priv fn when(at: std.time.Timestamp, now: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let t = local(at)
+    let clock = std.time.format_civil(t, "%H:%M")
+    match days_apart(at, now) {
+        0 => "today ${clock}"
+        1 => "yesterday ${clock}"
+        2 | 3 | 4 | 5 | 6 => "${std.time.format_civil(t, "%a")} ${clock}"
+        _ => "${std.time.format_civil(t, "%e %b").trim()} ${clock}"
+    }
+}

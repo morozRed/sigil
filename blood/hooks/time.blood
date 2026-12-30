@@ -1,0 +1,143 @@
+/// Local time, the spans written in hook files, and the clock that decides what is due.
+namespace sigil.hooks
+
+priv const SECOND: i64 = 1_000_000_000
+priv const DAY: i64 = 86_400
+
+/// The zone's offset at `t` in seconds. A zone that cannot answer reads as UTC.
+priv fn offset(t: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(t) catch { std.sys.IoError { .. } => 0 }
+}
+
+pub fn local(t: std.time.Timestamp) -> std.time.DateTime needs { std.sys.Clock } { std.time.at_offset(t, offset(t)) }
+
+/// The instant a local clock shows `secs` seconds into `day`. A time that a DST gap skips moves
+/// forward by the gap, so 02:30 in a 02:00 to 03:00 gap is 03:30. A time that a fold repeats is its
+/// first occurrence.
+pub fn instant_of(day: std.time.Date, secs: u64) -> std.time.Timestamp needs { std.sys.Clock } {
+    let naive = std.time.days_from_civil(day) * DAY + secs.to_i64()
+    let before = offset(at_secs(naive - DAY))
+    let first = at_secs(naive - before)
+    if offset(first) == before { return first }
+    let after = offset(at_secs(naive + DAY))
+    let second = at_secs(naive - after)
+    if offset(second) == after { second } else { first }
+}
+
+priv fn at_secs(secs: i64) -> std.time.Timestamp { std.time.Timestamp { ns: secs * SECOND } }
+
+/// `later - earlier`, or zero when it is not later.
+pub fn past(earlier: std.time.Timestamp, later: std.time.Timestamp) -> std.time.Duration {
+    std.time.Duration { ns: std.num.max(later.ns - earlier.ns, 0) }
+}
+
+priv const UNITS: [(str, i64); 6] = [("h", 3_600_000_000_000), ("m", 60_000_000_000), ("s", 1_000_000_000), ("ms", 1_000_000), ("µs", 1000), ("ns", 1)]
+
+/// `2h 30m`, the way run records and hook files hold it.
+pub fn span_text(d: std.time.Duration) -> str {
+    if d.ns == 0 { return "0s" }
+    let out = if d.ns < 0 { "-" } else { "" }
+    let left = std.num.max(d.ns, -d.ns)
+    let first = true
+    for u in UNITS {
+        if left < u.1 { continue }
+        if !first { out.push(" ") }
+        first = false
+        out.push("${left / u.1}${u.0}")
+        left = left % u.1
+    }
+    out
+}
+
+priv fn unit_size(name: str) -> Option<i64> {
+    match name {
+        "h" | "hr" | "hrs" | "hour" | "hours" => .Some(3_600_000_000_000)
+        "m" | "min" | "mins" | "minute" | "minutes" => .Some(60_000_000_000)
+        "s" | "sec" | "secs" | "second" | "seconds" => .Some(1_000_000_000)
+        "ms" | "msec" | "msecs" | "milli" | "millis" | "millisecond" | "milliseconds" => .Some(1_000_000)
+        "us" | "µs" | "μs" | "usec" | "usecs" | "micro" | "micros" | "microsecond" | "microseconds" => .Some(1000)
+        "ns" | "nsec" | "nsecs" | "nano" | "nanos" | "nanosecond" | "nanoseconds" => .Some(1)
+        _ => .None
+    }
+}
+
+/// Reads `90s`, `2h 30m`, `1.5 hours` or ISO 8601 `PT2H30M`. Never negative.
+pub fn read_span(text: str) -> std.time.Duration fails { sigil.Refused } {
+    let bad = sigil.Refused { why: "\"${text}\" is not a duration such as 90s or 2h 30m" }
+    let s = std.text.ascii_lower_str(text.trim())
+    if s.starts_with("-") && s.len() > 1 && std.text.is_ascii_digit(s.byte(1)) { fail sigil.Refused { why: "\"${text}\" is negative" } }
+    if s.starts_with("pt") { s = s[2..].clone() }
+    let total = 0i64
+    let last = std.i64.MAX
+    let i = 0u64
+    while i < s.len() {
+        let digits = std.text.skip_bytes(s, i, { b => std.text.is_ascii_digit(b) })
+        if digits == i { fail bad }
+        let whole = s[i..digits].parse_i64() catch { std.Malformed { .. } => fail bad, std.Overflow { .. } => fail bad }
+        let end = digits
+        if digits + 1 < s.len() && s.byte(digits) == 46 { end = std.text.skip_bytes(s, digits + 1, { b => std.text.is_ascii_digit(b) }) }
+        let name_at = std.text.skip_bytes(s, end, { b => b == 32 })
+        let name_end = std.text.skip_bytes(s, name_at, { b => b >= 128 || std.text.is_ascii_alpha(b) })
+        let .Some(size) = unit_size(s[name_at..name_end]) else { fail bad }
+        // Largest unit first, each once.
+        if size >= last { fail bad }
+        last = size
+        total = total.checked_add(whole.checked_mul(size)?)  catch { std.Overflow { .. } => fail bad }
+        let part = size
+        for k in digits + 1..end {
+            part = part / 10
+            total = total.checked_add((s.byte(k) - 48).to_i64() * part) catch { std.Overflow { .. } => fail bad }
+        }
+        i = std.text.skip_bytes(s, name_end, { b => b == 32 || b == 44 })
+    }
+    if last == std.i64.MAX { fail bad }
+    std.time.Duration { ns: total }
+}
+
+/// `H:MM` or `HH:MM`, and with `seconds` also `HH:MM:SS`, as seconds into the day.
+priv fn read_time(text: str, seconds: bool) -> Option<u64> {
+    let parts = text.trim().split(":")
+    if parts.len() < 2 || parts.len() > (if seconds { 3u64 } else { 2 }) { return .None }
+    let total = 0u64
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        if p.len() > 2 || (i > 0 && p.len() != 2) || p.is_empty() || std.text.skip_bytes(p, 0, { b => std.text.is_ascii_digit(b) }) != p.len() { return .None }
+        let n = p.parse_u64() ?? 99
+        if n >= (if i == 0 { 24u64 } else { 60 }) { return .None }
+        total = total * 60 + n
+    }
+    .Some(if parts.len() == 2 { total * 60 } else { total })
+}
+
+/// The one reader of `SIGIL_NOW` and `--slot`: a time with an offset (`2026-11-13T19:00:00-06:00`),
+/// a local one (`2026-11-13T19:00`) or a date.
+pub fn read_now(text: str) -> std.time.Timestamp needs { std.sys.Clock } fails { sigil.Refused } {
+    let s = text.trim()
+    let bad = sigil.Refused { why: "\"${s}\" is not a time such as 2026-11-13T19:00 or 2026-11-13T19:00:00Z" }
+    if s.contains("[") { fail sigil.Refused { why: "\"${s}\" names a time zone in brackets; leave it out and set TZ" } }
+    // The offset may follow the minutes directly.
+    let full = if s.len() > 16 && s.is_char_boundary(16) && !s[16..].starts_with(":") { "${s[..16]}:00${s[16..]}" } else { s.clone() }
+    let exact: Result<std.time.Timestamp, std.Malformed> = try { std.time.parse_rfc3339(full)? }
+    if exact is .Ok(t) { return t }
+    if s.len() < 10 || !s.is_char_boundary(10) { fail bad }
+    let day = std.time.parse_date(s[..10]) catch { std.Malformed { .. } => fail bad }
+    // Outside this the instant does not fit, whatever the zone.
+    if day.year < 1700 || day.year > 2200 { fail bad }
+    if s.len() == 10 { return instant_of(day, 0) }
+    if s.byte(10) != 84 && s.byte(10) != 116 && s.byte(10) != 32 { fail bad }
+    instant_of(day, read_time(s[11..], true) ?? fail bad)
+}
+
+/// The current time. `SIGIL_NOW` replaces it for tests. A value that does not parse is an error and
+/// never the real clock, because a run that thinks it is in the future must not run in the present.
+pub fn clock() -> std.time.Timestamp needs { std.sys.Env, std.sys.Clock } fails { sigil.Refused } {
+    match std.sys.Env.var("SIGIL_NOW") {
+        .None => std.sys.Clock.wall()
+        .Some(text) => read_now(text) catch { sigil.Refused { why } => fail sigil.Refused { why: "SIGIL_NOW: ${why}" } }
+    }
+}
+
+/// [[clock]] for a window, which must still draw: a bad `SIGIL_NOW` is reported and the real clock runs.
+pub fn clock_or_real() -> std.time.Timestamp needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    clock() catch { sigil.Refused { why } => { std.sys.Stdio.eprintln("sigil: ${why}; the real clock runs"); std.sys.Clock.wall() } }
+}

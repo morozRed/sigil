@@ -1,0 +1,31 @@
+/// The app bundle Sigil runs from, which is what launchd must start.
+namespace sigil.hooks
+
+/// A `.app` and the id its `Info.plist` declares. A development bundle has an id of its own, so its
+/// jobs never mix with the real app's.
+@derive(Eq)
+pub struct Bundle { pub path: str, pub id: str }
+
+priv const EXECUTABLE: str = "sigil"
+
+pub fn Bundle.executable(b: Bundle) -> str { std.path.join(b.path, "Contents/MacOS/${EXECUTABLE}") }
+
+/// The path is resolved here, because the job runs in another folder.
+pub fn Bundle.read(path: str) -> Bundle needs { std.sys.Fs } fails { sigil.Refused } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail refuse("${path}: ${kind.message()}") }
+    let plist = std.path.join(real, "Contents/Info.plist")
+    let text = sigil.read_regular(plist, MAX_BYTES) catch { sigil.Trouble.Io { path, why } => fail refuse("${path}: ${why}"), e => fail refuse("${e}") }
+    let .Some(info) = text else { fail refuse("${plist}: No such file or directory") }
+    Bundle { id: plist_text(info, "CFBundleIdentifier") ?? fail refuse("${plist} has no CFBundleIdentifier"), path: real }
+}
+
+/// The bundle this process runs from.
+pub fn Bundle.current() -> Bundle needs { std.sys.Fs, std.sys.Process } fails { sigil.Refused } {
+    let exe = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { std.sys.IoError { kind, .. } => fail refuse("cannot find this executable: ${kind.message()}") }
+    let inside = sigil.folder(exe)
+    let app = sigil.folder(sigil.folder(inside))
+    if !inside.ends_with(".app/Contents/MacOS") {
+        fail refuse("${exe} is not inside an app bundle; run it from Sigil Notes.app/Contents/MacOS/${EXECUTABLE} (scripts/bundle.sh builds one)")
+    }
+    Bundle.read(app)?
+}

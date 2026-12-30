@@ -1,0 +1,121 @@
+/// Runs a hook's steps and writes down how it went.
+namespace sigil.hooks
+
+/// One question for an agent. Its turn is read-only and must end within `timeout`.
+@derive(Eq)
+pub struct AgentRequest { pub agent: str, pub prompt: str, pub cwd: str, pub timeout: std.time.Duration }
+
+@derive(Eq)
+pub enum AgentFailure { TimedOut, Failed { why: str } }
+
+/// The agent client, given by whoever starts a hook. It sends the prompt to a provider.
+pub service AskAgent { fn ask(r: AgentRequest) -> str fails { AgentFailure } }
+
+/// A finished run and the notes it wrote.
+@derive(Eq)
+pub struct Ran { pub record: Record, pub notes: Vec<str> }
+
+/// A step with everything filled in that is known before the agent answers.
+priv enum Ready {
+    Ask { r: AgentRequest },
+    /// `parts` go around the reply.
+    Save { relative: str, kind: sigil.Kind, parts: Vec<str> },
+    Notify { title: str },
+}
+
+/// Runs the hook now. A disabled hook runs too, because a person asked for it.
+pub fn run_manual(p: sigil.Paths, h: Hook, now: std.time.Timestamp) -> Ran needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { sigil.Trouble } {
+    execute(p, h, RunLog.new(p).start_manual(h.id, now)?, now)?
+}
+
+/// The prompts a run at `at` would send. Asks nobody.
+pub fn dry_run(p: sigil.Paths, h: Hook, at: std.time.Timestamp) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Refused, sigil.Trouble } {
+    let out: Vec<str> = []
+    for s in prepare(p, h, at, "dry-run")? { if s is .Ask { r } { out.push(r.prompt.clone()) } }
+    out
+}
+
+/// Fills in every step before the first one runs, so a mistake in a late step costs no agent turn
+/// and leaves no half-done work.
+priv fn prepare(p: sigil.Paths, h: Hook, at: std.time.Timestamp, run: str) -> Vec<Ready> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Refused, sigil.Trouble } {
+    let values = Values { paths: p.clone(), hook: h.id.clone(), run: run.clone(), at }
+    let asked = false
+    let out: Vec<Ready> = []
+    for step in h.steps {
+        match step {
+            .RunAgent { agent, prompt, cwd, timeout } => {
+                asked = true
+                let text = read_prompt(p, prompt)?
+                let filled = values.fill_text(text)?
+                out.push(Ready.Ask { r: AgentRequest {
+                    agent: agent.clone(), timeout
+                    prompt: filled
+                    cwd: if cwd is .Some(dir) { std.path.join(p.notes, dir) } else { p.notes.clone() }
+                } })
+            }
+            .SaveNote { path, kind, template } => {
+                let relative = values.fill_path(path)?
+                let parts = values.fill(template, .Some("agent.reply"))?
+                if parts.len() > 1 && !asked { fail refuse("agent.reply requires an earlier run_agent step") }
+                out.push(Ready.Save { relative, kind, parts })
+            }
+            .Notify { title, .. } => out.push(Ready.Notify { title: values.fill_text(title)? })
+        }
+    }
+    out
+}
+
+/// A prompt file, which must really sit below `prompts/`: a link out of it could send any file.
+priv fn read_prompt(p: sigil.Paths, name: str) -> str needs { std.sys.Fs } fails { sigil.Refused, sigil.Trouble } {
+    let root = std.sys.Fs.resolve(p.prompts()) catch { e => fail sigil.trouble(e, p.prompts()) }
+    let path = std.path.join(root, name)
+    let real = std.sys.Fs.resolve(path) catch { e => fail sigil.trouble(e, path) }
+    if !real.starts_with("${root}/") { fail refuse("prompt ${path} is outside prompts/") }
+    sigil.read_regular(real, MAX_BYTES)? ?? fail sigil.Trouble.Io { path, why: "No such file or directory" }
+}
+
+/// Runs the steps of a run whose record is already on disk, then writes its end. `at` is the time
+/// the variables show.
+priv fn execute(p: sigil.Paths, h: Hook, move record: Record, at: std.time.Timestamp) -> Ran needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { sigil.Trouble } {
+    let began = std.sys.Clock.now()
+    let ran = Ran { record: move record, notes: [] }
+    ran.record.outcome = try { run_steps(p, h, prepare(p, h, at, ran.record.run.text)?, mut ran)?; Outcome.Ok } catch {
+        AgentFailure.TimedOut => Outcome.TimedOut
+        AgentFailure.Failed { why } => Outcome.Failed { why }
+        sigil.Refused { why } => Outcome.Failed { why }
+        e => Outcome.Failed { why: "${e}" }
+    }
+    ran.record.finished = .Some(std.time.Timestamp { ns: ran.record.started.ns + (std.sys.Clock.now() - began).to_i64() })
+    RunLog.new(p).finish(ran.record)?
+    ran
+}
+
+priv fn run_steps(p: sigil.Paths, h: Hook, steps: Vec<Ready>, mut ran: Ran) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, AskAgent } fails { AgentFailure, sigil.Trouble } {
+    let reply = ""
+    for s in steps {
+        match s {
+            .Ask { r } => {
+                ran.record.agent = .Some(r.agent.clone())
+                ran.record.prompt_digest = .Some(std.text.to_hex(std.hash.blake3(std.bytes.of_str(r.prompt)).to_vec()))
+                reply = AskAgent.ask(r)?
+            }
+            .Save { relative, kind, parts } => {
+                let note = sigil.Note { kind, ..sigil.Note.new(sigil.Source.Hook { hook: h.id.clone() }, std.text.join(parts, reply))? }
+                ran.notes.push(save_note(p, relative, note)?)
+                ran.record.output = .Some(note.id.clone())
+            }
+            .Notify { title } => std.sys.Stdio.eprintln("notify: ${title}")
+        }
+    }
+}
+
+/// Writes the note under its name, or with the note's id added when a file has that name.
+priv fn save_note(p: sigil.Paths, relative: str, n: sigil.Note) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    let path = std.path.join(p.notes, relative)
+    sigil.make_dirs_below(p.notes, sigil.folder(path))?
+    let base = path[..path.len() - 3].clone()
+    for name in [path.clone(), "${base}-${n.id.short()}.md", "${base}-${n.id}.md"] {
+        if sigil.write_new(name, n.id.text, sigil.render_note(n))? { return name.clone() }
+    }
+    fail sigil.Trouble.Note { path, why: "it and both names with note ${n.id}'s id are taken" }
+}

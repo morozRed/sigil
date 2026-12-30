@@ -1,0 +1,216 @@
+namespace sigil.hooks
+
+priv fn agents(home: Option<str>) -> Agents { Agents { dir: "/agents", bundle: "dev.lane", executable: "/x/sigil", home: home.clone() } }
+priv fn synced(p: sigil.Paths, a: Agents, load: bool) -> SyncReport needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Refused } { sync_jobs(p, Hooks.load(p.hooks()), a, load, on("11-10T10:00")?) }
+
+/// The launchctl calls since the last look, one per line.
+priv fn calls() -> str needs { std.sys.Fs } fails { sigil.Trouble } { let said = text_in("/ld/calls")?; sigil.remove_file("/ld/calls")?; said }
+
+priv fn put_hook(id: str, trigger: str) needs { std.sys.Fs } fails { sigil.Trouble } {
+    put("/h/hooks/${id}.yaml", "title: T\ntrigger: ${trigger}\nsteps:\n  - notify: {title: x}\n")?
+}
+priv const DAILY: str = "{schedule: {at: \"08:30\"}}"
+
+test "a job file is what the Rust app wrote" {
+    provide { World } {
+        let h = note_hook("two", "18:05", "    weekdays: [mon, sun]\n")?
+        assert plist_of(agents(.Some("/tmp//orc.WJhb/./home")), h, sigil.got(h.plan())?) == r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.lane.hook.f9f12587.two</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/x/sigil</string>
+		<string>hooks</string>
+		<string>tick</string>
+		<string>two</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict>
+			<key>Weekday</key>
+			<integer>1</integer>
+			<key>Hour</key>
+			<integer>18</integer>
+			<key>Minute</key>
+			<integer>5</integer>
+		</dict>
+		<dict>
+			<key>Weekday</key>
+			<integer>7</integer>
+			<key>Hour</key>
+			<integer>18</integer>
+			<key>Minute</key>
+			<integer>5</integer>
+		</dict>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SIGIL_HOME</key>
+		<string>/tmp/orc.WJhb/home</string>
+	</dict>
+</dict>
+</plist>"#
+        let daily = plist_of(agents(.None), h, Schedule { at: 0 })
+        assert daily.contains("<dict>\n\t\t<key>Hour</key>\n\t\t<integer>0</integer>") && !daily.contains("Weekday") && !daily.contains("SIGIL_HOME")
+        // What a path may hold comes back as it was.
+        let odd = plist_of(agents(.Some("/a & <b> \"c\"'d'")), h, Schedule { at: 0 })
+        assert odd.contains("/a &amp; &lt;b&gt; &quot;c&quot;&apos;d&apos;") && home_in(odd)? == Option.Some("/a & <b> \"c\"'d'")
+    }
+}
+
+test "a second sync changes nothing, and a hook that is off or gone loses its job" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        put_hook("night", DAILY)?
+        put_hook("hand", "manual")?
+        let first = synced(p, agents(.None), true)?
+        assert first == SyncReport { written: ["dev.lane.hook.day", "dev.lane.hook.night"] } && calls()? == "bootstrap dev.lane.hook.day\nbootstrap dev.lane.hook.night\n"
+        assert synced(p, agents(.None), true)? == SyncReport { unchanged: ["dev.lane.hook.day", "dev.lane.hook.night"] } && calls()?.is_empty()
+        assert armed(p, "night") == Option.Some(on("11-10T10:00")?)
+        put("/h/hooks/day.yaml", text_in("/h/hooks/day.yaml")?.replace("title: T", "title: T\nenabled: false"))?
+        sigil.remove_file("/h/hooks/night.yaml")?
+        assert synced(p, agents(.None), true)?.removed == ["dev.lane.hook.day", "dev.lane.hook.night"] && calls()? == "bootout dev.lane.hook.day\nbootout dev.lane.hook.night\n"
+        assert sigil.list_dir("/agents")?.is_empty() && armed(p, "night").is_none()
+    }
+}
+
+test "a moved app reloads its jobs, and a failed reload is tried again" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        let _ = synced(p, agents(.None), true)?
+        let _ = calls()?
+        let moved = Agents { executable: "/new/sigil", ..agents(.None) }
+        put("/ld/fail", "bootout")?
+        let failed = synced(p, moved, true)?
+        assert failed.failed.len() == 1 && failed.failed[0].1.starts_with("launchctl bootout gui/") && failed.failed[0].1.ends_with("/dev.lane.hook.day: no such process")
+        // The old file stays, so the next sync still sees the change.
+        assert text_in("/agents/dev.lane.hook.day.plist")?.contains("/x/sigil")
+        sigil.remove_file("/ld/fail")?
+        let _ = calls()?
+        assert synced(p, moved, true)?.written == ["dev.lane.hook.day"] && calls()? == "bootout dev.lane.hook.day\nbootstrap dev.lane.hook.day\n"
+        assert text_in("/agents/dev.lane.hook.day.plist")?.contains("/new/sigil")
+    }
+}
+
+test "changes made without launchd reach it with the next sync that may load" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        put_hook("night", DAILY)?
+        let _ = synced(p, agents(.None), true)?
+        let _ = calls()?
+        put_hook("day", "{schedule: {at: \"09:00\"}}")?
+        sigil.remove_file("/h/hooks/night.yaml")?
+        let dry = synced(p, agents(.None), false)?
+        assert dry.written == ["dev.lane.hook.day"] && dry.removed == ["dev.lane.hook.night"] && calls()?.is_empty()
+        // Another agents folder has jobs of its own.
+        let _ = synced(p, Agents { dir: "/preview", ..agents(.None) }, false)?
+        put("/ld/fail", "bootout")?
+        assert synced(p, agents(.None), true)?.failed.len() == 2
+        sigil.remove_file("/ld/fail")?
+        let _ = calls()?
+        assert synced(p, agents(.None), true)?.failed.is_empty() && calls()? == "bootout dev.lane.hook.night\nbootout dev.lane.hook.day\nbootstrap dev.lane.hook.day\n"
+        let _ = synced(p, agents(.None), true)?
+        assert calls()?.is_empty()
+    }
+}
+
+test "a half-edited hook keeps its job, and an unreadable folder changes nothing" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        let _ = synced(p, agents(.None), true)?
+        put("/h/hooks/day.yaml", "title: [")?
+        assert synced(p, agents(.None), true)? == SyncReport {} && sigil.there("/agents/dev.lane.hook.day.plist")?
+        let lost = Hooks { errors: [LoadError { path: p.hooks(), why: "Permission denied" }] }
+        let r = sync_jobs(p, lost, agents(.None), true, on("11-10T10:00")?)
+        assert r.removed.is_empty() && r.failed[0].1.contains("no job was changed") && sigil.there("/agents/dev.lane.hook.day.plist")?
+        // The loser of a duplicate does not keep the job of a hook that is off.
+        put("/h/hooks/day.yaml", "title: T\nenabled: false\ntrigger: manual\nsteps:\n  - notify: {title: x}\n")?
+        put("/h/hooks/day.YAML", "title: [")?
+        assert synced(p, agents(.None), true)?.removed == ["dev.lane.hook.day"]
+    }
+}
+
+test "a sync touches only the jobs of its own app and home" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        let (a, b) = (agents(.Some("/a")), agents(.Some("/b")))
+        for x in [a.clone(), b.clone(), agents(.None)] { assert synced(p, x, true)?.written.len() == 1 }
+        for name in ["dev.lane2.hook.day.plist", "dev.lane.plist", "com.other.plist"] { put("/agents/${name}", "x")? }
+        // The label of home A's job also has the shape of a default home's hook.
+        sigil.remove_file("/h/hooks/day.yaml")?
+        assert synced(p, agents(.None), true)?.removed == ["dev.lane.hook.day"] && synced(p, a, true)?.removed == [job_label(a, "day")]
+        assert sigil.list_dir("/agents")?.len() == 4 && sigil.there("/agents/${job_label(b, "day")}.plist")?
+    }
+}
+
+test "temporary files of dead writers go, and those of living ones or strangers stay" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        let gone = ["/agents/.dev.lane.hook.5-0.tmp", "/agents/.dev.lane.hook.day.plist.5-1.tmp", "/h/state/launchd/.armed.5-9.tmp"]
+        let stay = ["/agents/.dev.lane.hook.78-0.tmp", "/agents/.other.5-0.tmp", "/h/state/launchd/.armed.77-9.tmp"]
+        for f in gone { put(f, "x")? }
+        for f in stay { put(f, "x")? }
+        assert synced(p, agents(.None), true)?.failed.is_empty()
+        for f in gone { assert !sigil.there(f)? }
+        for f in stay { assert sigil.there(f)? }
+    }
+}
+
+test "a name too long for a file fails alone, and an arming time that fails still loads the job" {
+    provide { World } {
+        let p = world()?
+        let long = "a".repeat(255 - "dev.lane.hook..plist".len())
+        put_hook(long, DAILY)?
+        put_hook("${long}b", DAILY)?
+        // A folder where the arming time goes.
+        sigil.make_dir("/h/state/launchd/${long}.armed/x")?
+        put("/h/state/launchd/${long}.armed/x/y", "")?
+        let r = synced(p, agents(.None), true)?
+        assert r.written == ["dev.lane.hook.${long}"] && calls()? == "bootstrap dev.lane.hook.${long}\n"
+        assert r.failed.any({ f => f.0.ends_with("b") && f.1.contains("too long for a file name") })
+    }
+}
+
+test "a sync waits for another one, and gives up without touching a job" {
+    provide { World } {
+        let p = world()?
+        put_hook("day", DAILY)?
+        gives_up(p)?
+        assert synced(p, agents(.None), true)?.written.len() == 1
+    }
+}
+
+/// A sync while another holds the lock.
+priv fn gives_up(p: sigil.Paths) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.test.Asserts } fails { sigil.Refused, sigil.Trouble, std.sys.IoError } {
+    let held = take_lock("/h/state/launchd.lock", .Exclusive)?
+    defer std.sys.Fs.close_quiet(move held)
+    assert synced(p, agents(.None), true)? == SyncReport { failed: [("/h/state/launchd.lock", "another sync held the lock for 5 s, so this one gave up")] }
+    assert std.sys.Clock.now() > 5_000_000_000 && !sigil.there("/agents")?
+}
+
+test "a launchctl that hangs is stopped and named" {
+    provide { std.sys.Process.Test, Hangs } {
+        let .Err(e) = try bootout("x") else { std.test.fail_msg("it hung"); return }
+        assert e.why.starts_with("launchctl bootout gui/") && e.why.ends_with("/x did not finish in 10 s and was stopped") && !loaded("x")
+    }
+}
+
+priv layer Hangs: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Output { status: std.sys.Exit.Signal { number: 9 }, stdout: "", stderr: "", timed_out: cmd.timeout_ns == 10_000_000_000 }
+    }
+    ..
+}

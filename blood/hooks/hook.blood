@@ -1,0 +1,248 @@
+/// One `hooks/<id>.yaml` file, and the folder of them. The id is the file name.
+namespace sigil.hooks
+
+/// The largest hook or prompt file Sigil reads.
+pub const MAX_BYTES: u64 = 1_048_576
+
+@derive(Eq)
+pub struct Hook {
+    pub id: str
+    pub title: str
+    pub enabled: bool = true
+    pub trigger: Trigger
+    pub steps: Vec<Action>
+    pub missed: Missed = Missed.Within { span: std.time.seconds(43_200) }
+}
+
+@derive(Copy, Eq)
+pub enum Trigger { Schedule { plan: Schedule }, Manual }
+
+@derive(Eq)
+pub enum Action {
+    /// `prompt` is a file below `prompts/`. `cwd` is relative to the notes folder.
+    RunAgent { agent: str, prompt: str, cwd: Option<str>, timeout: std.time.Duration },
+    /// `path` is below the notes folder. It and `template` hold `{{name}}` variables.
+    SaveNote { path: str, kind: sigil.Kind, template: str },
+    Notify { title: str, link: Option<str> },
+}
+
+/// What a scheduled hook does about a slot it missed, such as one that passed while the Mac slept.
+@derive(Copy, Eq)
+pub enum Missed { Within { span: std.time.Duration }, Skip }
+
+pub fn Hook.plan(h: Hook) -> Option<Schedule> { if h.trigger is .Schedule { plan } { .Some(plan) } else { .None } }
+
+/// The agents that receive note text when this hook runs.
+pub fn Hook.agents(h: Hook) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in h.steps { if s is .RunAgent { agent, .. } { out.push(agent.clone()) } }
+    out
+}
+
+priv fn refuse(why: str) -> sigil.Refused { sigil.Refused { why: why.clone() } }
+
+/// One mapping's entries, all of them known. A misspelled key would silently do nothing.
+priv fn fields_of(v: sigil.Val, keys: [str], what: str) -> Vec<sigil.Entry> fails { sigil.Refused } {
+    let .Map { v: entries } = v else { fail refuse("${what} is ${v.kind()}, not a mapping") }
+    for e in entries { if !sigil.one_of(keys, e.key) { fail refuse("unknown field `${e.key}` in ${what}, expected one of ${std.text.join(keys.to_vec(), ", ")}") } }
+    entries.clone()
+}
+
+priv fn text_of(v: sigil.Val, key: str) -> str fails { sigil.Refused } {
+    match v { .Str { v } => v.clone(), other => fail refuse("${key} is ${other.kind()}, not a string") }
+}
+
+priv fn need(entries: Vec<sigil.Entry>, key: str, what: str) -> str fails { sigil.Refused } {
+    text_of(sigil.entry(entries, key) ?? fail refuse("missing field `${key}` in ${what}"), key)?
+}
+
+priv fn maybe(entries: Vec<sigil.Entry>, key: str) -> Option<str> fails { sigil.Refused } {
+    match sigil.entry(entries, key) { .None | .Some(.Null) => .None, .Some(v) => .Some(text_of(v, key)?) }
+}
+
+/// The one key and value of a map such as `schedule: {...}`.
+priv fn single(v: sigil.Val, what: str) -> sigil.Entry fails { sigil.Refused } {
+    if v is .Map { v: entries } { if entries.len() == 1 { return entries[0].clone() } }
+    fail refuse("${what} is not a single action or value")
+}
+
+/// A relative path that stays inside its folder.
+priv fn inside(path: str, what: str) fails { sigil.Refused } {
+    if path.is_empty() { fail refuse("${what} \"${path}\" is empty") }
+    if path.starts_with("/") || path.split("/").any({ p => p == ".." }) { fail refuse("${what} \"${path}\" must be relative, with no ..") }
+}
+
+/// Checked when the file loads, and again after its variables are filled in.
+pub fn check_note_path(path: str) fails { sigil.Refused } {
+    if !path.ends_with(".md") { fail refuse("note path \"${path}\" does not end in .md") }
+    inside(path, "note path")?
+    for part in path.split("/") { if part.starts_with(".") && part != "." { fail refuse("note path \"${path}\" contains a hidden file or folder") } }
+}
+
+priv fn read_days(v: sigil.Val) -> u8 fails { sigil.Refused } {
+    let .List { v: names } = v else { fail refuse("weekdays is ${v.kind()}, not a list") }
+    let days = 0u8
+    for n in names {
+        let name = text_of(n, "a weekday")?
+        days = days | (read_day(name) ?? fail refuse("\"${name}\" is not a weekday, such as mon or monday"))
+    }
+    if days == 0 { fail refuse("weekdays is empty, so the hook never runs; leave it out to run every day") }
+    days
+}
+
+priv fn read_trigger(v: sigil.Val) -> Trigger fails { sigil.Refused } {
+    if v is .Str { v: name } { if name == "manual" { return .Manual } }
+    let e = single(v, "trigger") catch { sigil.Refused { .. } => fail refuse("trigger is neither manual nor a schedule") }
+    if e.key == "manual" && e.val is .Null { return .Manual }
+    if e.key != "schedule" { fail refuse("unknown trigger `${e.key}`, expected `schedule` or `manual`") }
+    let f = fields_of(e.val, ["weekdays", "at"], "schedule")?
+    let at = need(f, "at", "schedule")?
+    Trigger.Schedule { plan: Schedule {
+        days: match sigil.entry(f, "weekdays") { .None => EVERY_DAY, .Some(d) => read_days(d)? }
+        at: (if at.len() < 5 { Option<u64>.None } else { read_time(at, true) }) ?? fail refuse("\"${at}\" is not a time of day such as 08:30")
+    } }
+}
+
+priv fn read_step(v: sigil.Val) -> Action fails { sigil.Refused } {
+    let e = single(v, "a step")?
+    match e.key {
+        "run_agent" => {
+            let f = fields_of(e.val, ["agent", "prompt", "cwd", "timeout"], "run_agent")?
+            let prompt = need(f, "prompt", "run_agent")?
+            inside(prompt, "prompt")?
+            Action.RunAgent {
+                agent: sigil.need_slug(need(f, "agent", "run_agent")?, "agent id")?
+                prompt
+                cwd: maybe(f, "cwd")?
+                timeout: match sigil.entry(f, "timeout") { .None => std.time.seconds(600), .Some(t) => read_span(text_of(t, "timeout")?)? }
+            }
+        }
+        "save_note" => {
+            let f = fields_of(e.val, ["path", "kind", "template"], "save_note")?
+            let path = need(f, "path", "save_note")?
+            check_note_path(path)?
+            Action.SaveNote {
+                path
+                kind: match sigil.entry(f, "kind") { .None => .HookOutput, .Some(k) => sigil.Kind.read(text_of(k, "kind")?)? }
+                template: match sigil.entry(f, "template") { .None => "", .Some(t) => text_of(t, "template")? }
+            }
+        }
+        "notify" => {
+            let f = fields_of(e.val, ["title", "link"], "notify")?
+            Action.Notify { title: need(f, "title", "notify")?, link: maybe(f, "link")? }
+        }
+        other => fail refuse("unknown step `${other}`, expected `run_agent`, `save_note` or `notify`")
+    }
+}
+
+priv fn read_missed(v: sigil.Val) -> Missed fails { sigil.Refused } {
+    if v is .Str { v: name } { if name == "skip" { return .Skip } }
+    let e = single(v, "missed") catch { sigil.Refused { .. } => fail refuse("missed is neither skip nor catch_up_within") }
+    if e.key == "skip" && e.val is .Null { return .Skip }
+    if e.key != "catch_up_within" { fail refuse("unknown missed policy `${e.key}`, expected `catch_up_within` or `skip`") }
+    Missed.Within { span: read_span(text_of(e.val, "catch_up_within")?)? }
+}
+
+pub fn Hook.parse(id: str, text: str) -> Hook fails { sigil.Refused } {
+    let f = fields_of(sigil.read_yaml(text)?, ["title", "enabled", "trigger", "steps", "missed"], "the hook")?
+    let .List { v: listed } = sigil.entry(f, "steps") ?? fail refuse("missing field `steps` in the hook") else { fail refuse("steps is not a list") }
+    if listed.is_empty() { fail refuse("steps is empty, so the hook does nothing") }
+    let steps: Vec<Action> = []
+    for s in listed { steps.push(read_step(s)?) }
+    Hook {
+        id: id.clone(), steps
+        title: need(f, "title", "the hook")?
+        enabled: match sigil.entry(f, "enabled") { .None => true, .Some(.Bool { v }) => v, .Some(v) => fail refuse("enabled is ${v.kind()}, not true or false") }
+        trigger: read_trigger(sigil.entry(f, "trigger") ?? fail refuse("missing field `trigger` in the hook"))?
+        missed: match sigil.entry(f, "missed") { .None => Missed.Within { span: std.time.seconds(43_200) }, .Some(m) => read_missed(m)? }
+    }
+}
+
+/// A file name cut at its last dot. A leading dot is part of the name.
+priv fn cut_name(name: str) -> (str, str) {
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return (name.clone(), "") }
+    if dot == 0 { (name.clone(), "") } else { (name[..dot].clone(), name[dot + 1..].clone()) }
+}
+
+/// The file name without its extension.
+pub fn stem(path: str) -> str { cut_name(sigil.leaf(path)).0 }
+
+/// A hook file that did not load, or one that lost to another file with the same id.
+@derive(Eq)
+pub struct LoadError { pub path: str, pub why: str, pub duplicate: bool = false }
+
+impl Show for LoadError { fn show(e: Self, mut s: str) { s.push("${e.path}: ${e.why}") } }
+
+/// The text of a hook file and the hook in it.
+priv fn load_text(path: str) -> (str, Hook) needs { std.sys.Fs } fails { LoadError } {
+    let bad = LoadError { path: path.clone(), why: "" }
+    let id = stem(path)
+    if !sigil.is_slug(id) { fail LoadError { why: "the file name \"${id}\" is not a valid hook id", ..bad } }
+    let text = sigil.read_regular(path, MAX_BYTES) catch {
+        sigil.Trouble.Io { why, .. } => fail LoadError { why, ..bad }
+        e => fail LoadError { why: "${e}", ..bad }
+    }
+    let .Some(found) = text else { fail LoadError { why: "No such file or directory", ..bad } }
+    let hook = Hook.parse(id, found) catch { sigil.Refused { why } => fail LoadError { why, ..bad } }
+    (found, hook)
+}
+
+pub fn Hook.load(path: str) -> Hook needs { std.sys.Fs } fails { LoadError } { load_text(path)?.1 }
+
+/// Every hook in a folder, sorted by id, each with its file. A file that does not load is reported
+/// and does not hide the others.
+@derive(Eq)
+pub struct Hooks { pub hooks: Vec<Hook> = [], pub paths: Vec<str> = [], pub errors: Vec<LoadError> = [] }
+
+/// The file names that hold hooks, by id. `x.yaml` comes before `x.YAML`, which loses to it.
+priv fn hook_names(entries: Vec<std.sys.DirEntry>) -> Vec<str> {
+    let names = [e.name.clone() for e in entries if !e.name.starts_with(".") && std.text.ascii_lower_str(cut_name(e.name).1) == "yaml"]
+    std.sort.sort_by_key(mut names, { n => (cut_name(n).0, !n.ends_with(".yaml"), n.clone()) })
+    names
+}
+
+/// A missing folder holds no hooks. One that cannot be read is an error on the folder itself.
+pub fn Hooks.load(dir: str) -> Hooks needs { std.sys.Fs } {
+    let out = Hooks {}
+    let entries = sigil.list_dir(dir) catch {
+        sigil.Trouble.Io { why, .. } => { out.errors.push(LoadError { path: dir.clone(), why }); return out }
+        e => { out.errors.push(LoadError { path: dir.clone(), why: "${e}" }); return out }
+    }
+    for e in entries {
+        let (id, ext) = cut_name(e.name)
+        if !e.name.starts_with(".") && std.text.ascii_lower_str(ext) == "yml" {
+            out.errors.push(LoadError { path: std.path.join(dir, e.name), why: "not loaded, because hooks end in .yaml; rename it to ${id}.yaml" })
+        }
+    }
+    let chosen = ""
+    for name in hook_names(entries) {
+        let path = std.path.join(dir, name)
+        if !chosen.is_empty() && stem(chosen) == cut_name(name).0 {
+            out.errors.push(LoadError { path, duplicate: true, why: "duplicate hook. Using ${chosen}. Remove this file or rename it to a different hook ID" })
+            continue
+        }
+        chosen = path.clone()
+        let found: Result<Hook, LoadError> = try { Hook.load(path)? }
+        match found { .Ok(h) => { out.hooks.push(h.clone()); out.paths.push(path) }, .Err(e) => out.errors.push(e.clone()) }
+    }
+    std.sort.sort_by_key(mut out.errors, { e => e.path.clone() })
+    out
+}
+
+pub fn Hooks.get(h: Hooks, id: str) -> Option<Hook> {
+    for x in h.hooks { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// The error of the file that would be hook `id`.
+pub fn Hooks.error_for(h: Hooks, id: str) -> Option<LoadError> {
+    for e in h.errors { if !e.duplicate && stem(e.path) == id { return .Some(e.clone()) } }
+    .None
+}
+
+/// Where the hook's file is, or where it would be. Looks at names only, so a tick costs the same
+/// with fifty hooks.
+pub fn hook_file(dir: str, id: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    for name in hook_names(sigil.list_dir(dir)?) { if cut_name(name).0 == id { return std.path.join(dir, name) } }
+    std.path.join(dir, "${id}.yaml")
+}

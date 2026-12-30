@@ -1,0 +1,294 @@
+/// One LaunchAgent per scheduled hook. launchd is only the alarm clock: each job runs
+/// `sigil hooks tick <id>` at the hook's times and once at load, and the tick decides whether a slot
+/// is owed. No Sigil process stays resident for schedules.
+namespace sigil.hooks
+
+/// Where the jobs live and what they run. `home` is set only when `SIGIL_HOME` is.
+@derive(Eq)
+pub struct Agents { pub dir: str, pub bundle: str, pub executable: str, pub home: Option<str> }
+
+/// The longest file name macOS accepts, in bytes.
+priv const LONGEST_NAME: u64 = 255
+/// Long enough for another sync to finish. A wedged one must not wedge the app.
+priv const LOCK_WAIT: u64 = 5
+priv const LAUNCHCTL_WAIT: u64 = 10
+
+/// What a sync did, by job label. A job that failed does not stop the others.
+@derive(Eq)
+pub struct SyncReport {
+    pub written: Vec<str> = []
+    pub removed: Vec<str> = []
+    pub unchanged: Vec<str> = []
+    /// (job or file, why)
+    pub failed: Vec<(str, str)> = []
+}
+
+/// A path as launchd must see it: absolute, since it has its own working folder. Links stay.
+priv fn absolute(path: str) -> str needs { std.sys.Fs } {
+    let whole = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.Fs.resolve(".") ?? "/", path) }
+    let parts = [p.clone() for p in whole.split("/") if !p.is_empty() && p != "."]
+    // The label hashes this text, so it keeps a closing slash as the Rust app did.
+    "/${std.text.join(parts, "/")}${if whole.ends_with("/") && !parts.is_empty() { "/" } else { "" }}"
+}
+
+/// FNV-1a, which must stay the same from one build to the next.
+priv fn path_hash(path: str) -> str needs { std.sys.Fs } {
+    let hash = 0x811c9dc5u64
+    for b in std.bytes.of_str(absolute(path)) { hash = (hash ^ b.to_u64()) * 0x01000193 & 0xffffffff }
+    let out = ""
+    for i in 0u64..8 { out.push(std.text.from_scalar("0123456789abcdef".byte((hash >> (28 - i * 4)) & 15).to_u32())) }
+    out
+}
+
+/// `<bundle>.hook.` for the default home. With `SIGIL_HOME` a hash of the home follows, so two homes
+/// never share a label. `sigil uninstall` removes every label that starts `<bundle>.hook.`.
+priv fn Agents.prefix(a: Agents) -> str needs { std.sys.Fs } {
+    match a.home { .None => "${a.bundle}.hook.", .Some(home) => "${a.bundle}.hook.${path_hash(home)}." }
+}
+
+/// The launchd job name of a hook.
+pub fn job_label(a: Agents, hook: str) -> str needs { std.sys.Fs } { "${a.prefix()}${hook}" }
+
+priv fn Agents.hook_of(a: Agents, label: str) -> Option<str> needs { std.sys.Fs } {
+    let prefix = a.prefix()
+    if label.starts_with(prefix) && sigil.is_slug(label[prefix.len()..]) { .Some(label[prefix.len()..].clone()) } else { .None }
+}
+
+/// The home a job file carries, if any. Fails for a file that is not a job.
+priv fn home_in(plist: str) -> Option<str> fails { sigil.Refused } {
+    if !plist.contains("<plist") { fail refuse("not a plist") }
+    plist_text(plist, "SIGIL_HOME")
+}
+
+/// A default home's label can look like another home's, since an id may start with eight hex digits
+/// and a dot. So the home inside the file decides, and the label's shape only when it is unreadable.
+priv fn Agents.owns(a: Agents, label: str, path: str) -> bool needs { std.sys.Fs } {
+    if a.hook_of(label).is_none() { return false }
+    let wanted: Option<str> = if a.home is .Some(h) { .Some(absolute(h)) } else { .None }
+    let carried: Result<Option<str>, sigil.Refused> = try { home_in(readable(path) ?? "")? }
+    if carried is .Ok(home) { home == wanted } else { true }
+}
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&apos;").replace("\"", "&quot;") }
+
+/// The `<string>` after `<key>name</key>`. Enough for the files Sigil and its bundle script write.
+priv fn plist_text(plist: str, name: str) -> Option<str> {
+    let find = "<key>${name}</key>"
+    let at = plist.find(find) catch { std.NotFound { .. } => return .None }
+    let rest = plist[at + find.len()..].trim_start()
+    if !rest.starts_with("<string>") { return .None }
+    let end = rest.find("</string>") catch { std.NotFound { .. } => return .None }
+    .Some(rest[8..end].clone().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
+}
+
+/// One value under its key, `deep` tabs in.
+priv fn put_key(mut out: str, deep: u64, key: str, value: str) {
+    let tabs = "\t".repeat(deep)
+    out.push("${tabs}<key>${key}</key>\n${tabs}${value}\n")
+}
+
+/// The job file. Every day is one entry with no weekday, chosen days one entry each with Monday
+/// as 1. launchd reads them in local time, so the job moves with the clock. It starts with an empty
+/// environment, so the home travels in the file. The layout is the Rust app's, so moving to this one
+/// reloads no job.
+pub fn plist_of(a: Agents, h: Hook, plan: Schedule) -> str needs { std.sys.Fs } {
+    let every = plan.days == EVERY_DAY
+    let deep = if every { 2u64 } else { 3 }
+    let times = ""
+    for d in 0u64..7 {
+        if every && d > 0 || !has_day(plan.days, d) { continue }
+        if !every { times.push("\t\t<dict>\n"); put_key(mut times, deep, "Weekday", "<integer>${d + 1}</integer>") }
+        put_key(mut times, deep, "Hour", "<integer>${plan.at / 3600}</integer>")
+        put_key(mut times, deep, "Minute", "<integer>${plan.at / 60 % 60}</integer>")
+        if !every { times.push("\t\t</dict>\n") }
+    }
+    let kind = if every { "dict" } else { "array" }
+    let args = [a.executable.clone(), "hooks", "tick", h.id.clone()]
+    let out = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+"#
+    put_key(mut out, 1, "Label", "<string>${xml(job_label(a, h.id))}</string>")
+    put_key(mut out, 1, "ProgramArguments", "<array>\n${std.text.join(["\t\t<string>${xml(x)}</string>\n" for x in args], "")}\t</array>")
+    put_key(mut out, 1, "StartCalendarInterval", "<${kind}>\n${times}\t</${kind}>")
+    put_key(mut out, 1, "RunAtLoad", "<true/>")
+    put_key(mut out, 1, "LimitLoadToSessionType", "<string>Aqua</string>")
+    if a.home is .Some(home) {
+        let env = ""
+        put_key(mut env, 2, "SIGIL_HOME", "<string>${xml(absolute(home))}</string>")
+        put_key(mut out, 1, "EnvironmentVariables", "<dict>\n${env}\t</dict>")
+    }
+    out.push("</dict>\n</plist>")
+    out
+}
+
+/// Runs launchctl on this user's jobs. True when it exits with 0.
+priv fn launchctl(args: Vec<str>) -> bool needs { std.sys.Process } fails { sigil.Refused } {
+    let cmd = std.sys.command("/bin/launchctl")
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stdout = .Null
+    cmd.timeout_ns = LAUNCHCTL_WAIT * 1_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail refuse("launchctl did not start: ${kind.message()}") }
+    let said = "launchctl ${std.text.join(args, " ")}"
+    if out.timed_out { fail refuse("${said} did not finish in ${LAUNCHCTL_WAIT} s and was stopped") }
+    if out.status == (std.sys.Exit.Code { code: 0 }) { return true }
+    // `print` fails for a job that is not loaded, which is an answer.
+    if args[0] != "print" { fail refuse("${said}: ${out.stderr.trim()}") }
+    false
+}
+
+priv fn domain() -> str { "gui/${std.os.current_euid() ?? 0}" }
+priv fn loaded(label: str) -> bool needs { std.sys.Process } { launchctl(["print", "${domain()}/${label}"]) ?? false }
+priv fn bootout(label: str) needs { std.sys.Process } fails { sigil.Refused } { let _ = launchctl(["bootout", "${domain()}/${label}"])? }
+
+/// Another sync holds this while it works, so a file write and a bootout of two syncs never mix.
+priv fn sync_lock(p: sigil.Paths) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let path = std.path.join(p.state, "launchd.lock")
+    sigil.make_dir(p.state)?
+    let end = std.sys.Clock.now() + LOCK_WAIT * 1_000_000_000
+    loop {
+        return take_lock(path, .ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if std.sys.Clock.now() >= end { fail sigil.Trouble.Io { path, why: "another sync held the lock for ${LOCK_WAIT} s, so this one gave up" } }
+                std.sys.Clock.sleep(std.time.millis(25))
+                continue
+            }
+            e => fail sigil.trouble(e, path)
+        }
+    }
+}
+
+/// The jobs a sync without launchd changed, by label. The next one that may talk to launchd
+/// reloads them, even if the job's file is gone by then. One folder per agents folder.
+priv fn pending_dir(p: sigil.Paths, a: Agents) -> str needs { std.sys.Fs } {
+    std.path.join(p.state, "launchd-pending/${path_hash(std.sys.Fs.resolve(a.dir) ?? a.dir.clone())}")
+}
+
+priv fn mark_pending(dir: str, label: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Trouble } {
+    sigil.make_dir(dir)?
+    let _ = sigil.write_new(std.path.join(dir, label), temp_tag("pending"), "")?
+}
+
+/// Removes temporary files of writers that died, from where a sync writes. Names tell them apart, so
+/// nobody else's file goes.
+priv fn sweep(dir: str, prefix: str) needs { std.sys.Fs, std.sys.Process } {
+    for e in listed(dir) {
+        if !e.name.starts_with(".") || !e.name.contains(prefix) || !e.name.ends_with(".tmp") { continue }
+        let tag = e.name[..e.name.len() - 4].clone()
+        let dot = tag.rfind(".") catch { std.NotFound { .. } => continue }
+        let pid = tag[dot + 1..].clone().split("-")[0].parse_u64() ?? 0
+        if pid == 0 || !alive(pid) { sigil.remove_quiet(std.path.join(dir, e.name)) }
+    }
+}
+
+/// Makes the jobs match the hooks. Doing it again changes nothing. With `load` false launchd is
+/// left alone and only the files change.
+///
+/// A hook file that does not parse keeps its job, because it may be half edited. A hooks folder that
+/// cannot be read changes nothing, because it would look like every hook was deleted.
+pub fn sync_jobs(p: sigil.Paths, hooks: Hooks, a: Agents, load: bool, now: std.time.Timestamp) -> SyncReport needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let report = SyncReport {}
+    let lock = sync_lock(p) catch {
+        sigil.Trouble.Io { path, why } => { report.failed.push((path, why)); return report }
+        e => { report.failed.push((p.state.clone(), "${e}")); return report }
+    }
+    defer std.sys.Fs.close_quiet(move lock)
+    if hooks.errors.any({ e => e.path == p.hooks() }) {
+        report.failed.push((p.hooks(), "the hooks folder cannot be read, so no job was changed"))
+        return report
+    }
+    let waiting = pending_dir(p, a)
+    sweep(a.dir, ".${a.bundle}.hook.")
+    sweep(std.path.join(p.state, "launchd"), ".armed.")
+    sweep(waiting, ".pending.")
+
+    let pending: Vec<str> = []
+    if load {
+        let found = sigil.list_dir(waiting) catch { e => { report.failed.push((waiting, "${e}")); return report } }
+        for e in found { if e.kind == .File && a.hook_of(e.name).is_some() { pending.push(e.name.clone()) } }
+    }
+    let wanted = [h.clone() for h in hooks.hooks if h.enabled && h.plan().is_some()]
+    let stay: Vec<str> = [job_label(a, h.id) for h in wanted]
+    for e in hooks.errors { if !e.duplicate { stay.push(job_label(a, stem(e.path))) } }
+
+    for label in installed(a, pending) {
+        if stay.contains(label) { continue }
+        let gone: Result<(), str> = remove_job(a, label, waiting, pending.contains(label), load)
+        match gone {
+            .Ok(_) => {
+                if a.hook_of(label) is .Some(id) { sigil.remove_quiet(armed_file(p, id)) }
+                report.removed.push(label.clone())
+            }
+            .Err(why) => report.failed.push((label.clone(), why.clone()))
+        }
+    }
+    for h in wanted {
+        let label = job_label(a, h.id)
+        match install_job(p, a, h, waiting, pending.contains(label), load, now) {
+            .Ok(done) => {
+                if done.0 { report.written.push(label.clone()) } else { report.unchanged.push(label.clone()) }
+                if done.1 is .Some(why) { report.failed.push((label, why.clone())) }
+            }
+            .Err(why) => report.failed.push((label, why.clone()))
+        }
+    }
+    report
+}
+
+/// The labels of this home's job files, and of the changes that wait for launchd.
+priv fn installed(a: Agents, pending: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out = pending.clone()
+    for e in listed(a.dir) {
+        if !e.name.ends_with(".plist") { continue }
+        let label = e.name[..e.name.len() - 6].clone()
+        if a.owns(label, std.path.join(a.dir, e.name)) && !out.contains(label) { out.push(label) }
+    }
+    out.sort()
+    out
+}
+
+priv fn remove_job(a: Agents, label: str, waiting: str, was_pending: bool, load: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    try {
+        if !load { mark_pending(waiting, label)? } else if loaded(label) { bootout(label)? }
+        sigil.remove_file(std.path.join(a.dir, "${label}.plist"))?
+        if was_pending { sigil.remove_file(std.path.join(waiting, label))? }
+        Result<(), str>.Ok(())
+    } catch {
+        sigil.Refused { why } => .Err(why)
+        e => .Err("${e}")
+    }
+}
+
+/// Whether the file changed, and why the hook has no arming time when it has none. Such a hook
+/// is still loaded: every due slot then counts as owed.
+priv fn install_job(p: sigil.Paths, a: Agents, h: Hook, waiting: str, was_pending: bool, load: bool, now: std.time.Timestamp) -> Result<(bool, Option<str>), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(plan) = h.plan() else { return .Err("the hook has no schedule") }
+    let label = job_label(a, h.id)
+    let file = "${label}.plist"
+    if file.len() > LONGEST_NAME { return .Err("its job file name would be ${file.len()} bytes, too long for a file name (${LONGEST_NAME}); shorten the hook id") }
+    let path = std.path.join(a.dir, file)
+    let text = plist_of(a, h, plan)
+    let changed = readable(path) != Option.Some(text.clone())
+    try {
+        let start = false
+        if load {
+            let live = loaded(label)
+            // Out before the file changes, so a failure leaves the change for the next sync to see.
+            if live && (changed || was_pending) { bootout(label)?; start = true }
+            if !live { start = true }
+        }
+        if changed {
+            sigil.make_dir(a.dir)?
+            if !load { mark_pending(waiting, label)? }
+            sigil.write_over_as(path, temp_tag("${a.bundle}.hook"), text)?
+        }
+        let unarmed: Option<str> = try { arm(p, h.id, now)?; Option<str>.None } catch { e => .Some("its arming time was not recorded, so every due slot stays owed: ${e}") }
+        if start { let _ = launchctl(["bootstrap", domain(), path.clone()])? }
+        if was_pending { sigil.remove_file(std.path.join(waiting, label))? }
+        Result<(bool, Option<str>), str>.Ok((changed, unarmed))
+    } catch {
+        sigil.Refused { why } => .Err(why)
+        e => .Err("${e}")
+    }
+}

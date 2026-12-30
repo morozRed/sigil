@@ -1,0 +1,157 @@
+/// One decision serves every way a slot can arrive: launchd on time, launchd running what it held
+/// back during sleep, a job loaded after login, and `sigil hooks tick` by hand. Each asks the run
+/// log for the latest due slot, and the log's claim lets exactly one of them run it.
+namespace sigil.hooks
+
+/// A slot reached this soon is on time. Later is a catch-up.
+priv const ON_TIME: i64 = 60_000_000_000
+/// A running record older than this, or than twice the hook's agent timeouts together, is not a
+/// run any more even if its process lives: the pid was reused, or it hangs.
+priv const STUCK: i64 = 3_600_000_000_000
+/// At most this many older slots are closed as superseded in one tick.
+priv const OLDER_LIMIT: u64 = 14
+
+/// How a tick or a forced run ended.
+@derive(Eq)
+pub enum Ticked {
+    /// Nothing was owed.
+    Idle,
+    Ran { ran: Ran },
+    /// Too late for the hook's `missed` policy, and recorded as skipped.
+    Skipped { record: Record },
+    /// Another process took the slot first. The record says so.
+    Duplicate { record: Record },
+    /// A run that died or hung. Its slot is closed as failed and never runs again.
+    Reported { record: Record },
+}
+
+/// A slot no record holds. `late` is why it must be skipped, if it must.
+@derive(Eq)
+pub struct Owed {
+    pub slot: std.time.Timestamp
+    pub late: Option<str> = .None
+    /// Older slots that no record holds either.
+    pub older: Vec<std.time.Timestamp> = []
+}
+
+priv fn armed_file(p: sigil.Paths, hook: str) -> str { std.path.join(p.state, "launchd/${hook}.armed") }
+
+/// When sync first scheduled the hook. A slot before that was never owed, so a hook made at 10:00
+/// does not report its 08:30 as missed. Without this time every due slot is owed.
+pub fn armed(p: sigil.Paths, hook: str) -> Option<std.time.Timestamp> needs { std.sys.Fs } {
+    let stamp: Result<std.time.Timestamp, std.Malformed> = try { std.time.parse_rfc3339((readable(armed_file(p, hook)) ?? "").trim())? }
+    if stamp is .Ok(t) { .Some(t) } else { .None }
+}
+
+/// Records the arming time once. Later calls keep the first.
+priv fn arm(p: sigil.Paths, hook: str, now: std.time.Timestamp) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { sigil.Trouble } {
+    let path = armed_file(p, hook)
+    if armed(p, hook).is_some() { return }
+    sigil.make_dir(sigil.folder(path))?
+    let _ = sigil.write_new(path, temp_tag("armed"), "${std.time.format_rfc3339(now)}\n")?
+}
+
+/// Names a temporary file by its writer, so a sync can tell one a dead process left.
+priv fn temp_tag(what: str) -> str needs { std.sys.Clock, std.sys.Process } { "${what}.${std.sys.Process.pid()}-${std.sys.Clock.now()}" }
+
+/// How long after its start a running record stops counting as a run.
+pub fn stuck_after(h: Hook) -> std.time.Duration {
+    let agents = 0i64
+    for s in h.steps { if s is .RunAgent { timeout, .. } { agents = agents.saturating_add(timeout.ns) } }
+    std.time.Duration { ns: std.num.max(STUCK, agents.saturating_mul(2)) }
+}
+
+priv fn stranded(h: Hook, r: Record, now: std.time.Timestamp) -> bool needs { std.sys.Process } {
+    r.outcome is .Running { .. } && (r.abandoned() || past(r.started, now) > stuck_after(h))
+}
+
+priv fn slot_label(slot: std.time.Timestamp) -> str needs { std.sys.Clock } { std.time.format_civil(local(slot), "%a %H:%M") }
+
+/// The latest due slot, if no record holds it. Only reads.
+pub fn due(p: sigil.Paths, h: Hook, now: std.time.Timestamp) -> Option<Owed> needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let .Some(plan) = h.plan() else { return .None }
+    if !h.enabled { return .None }
+    let .Some(slot) = plan.latest(now) else { return .None }
+    let since = armed(p, h.id)
+    if since is .Some(t) && slot < t { return .None }
+    let log = RunLog.new(p)
+    if log.for_slot(h.id, slot)?.is_some() { return .None }
+    let late_by = past(slot, now)
+    let head = "the ${slot_label(slot)} slot was ${span_text(late_by)} late"
+    let late: Option<str> = if late_by.ns <= ON_TIME { .None } else {
+        match h.missed {
+            .Within { span } => if late_by <= span { .None } else { .Some("${head}, past the hook's ${span_text(span)} catch-up window") }
+            .Skip => .Some("${head}, and the hook's missed policy is skip")
+        }
+    }
+    .Some(Owed { slot, late, older: older_slots(plan, log.latest_slot(h.id), since, slot) })
+}
+
+/// The slots before `latest` that no record holds. They start after the newest recorded slot or at
+/// the arming time, whichever is later. A hook with neither has no start, so it has none.
+priv fn older_slots(plan: Schedule, newest: Option<std.time.Timestamp>, since: Option<std.time.Timestamp>, latest: std.time.Timestamp) -> Vec<std.time.Timestamp> needs { std.sys.Clock } {
+    let from: std.time.Timestamp = match newest {
+        .Some(n) => match since { .Some(t) if t > n => t, _ => n }
+        .None => match since { .Some(t) => std.time.Timestamp { ns: t.ns - 1 }, .None => return [] }
+    }
+    let all = [s for s in plan.between(from, latest) if s != latest]
+    all[all.len() - std.num.min(all.len(), OLDER_LIMIT)..].to_vec()
+}
+
+/// Closes every stranded run of the hook, then runs or skips the slot that is owed now.
+pub fn tick(p: sigil.Paths, h: Hook, now: std.time.Timestamp) -> Ticked needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { sigil.Trouble } {
+    let closed: Vec<Record> = []
+    for r in RunLog.new(p).running(h.id)? { if stranded(h, r, now) { if close(p, r, now)? is .Some(c) { closed.push(c.clone()) } } }
+    let done = match due(p, h, now)? { .None => Ticked.Idle, .Some(owed) => attempt(p, h, owed, now)? }
+    // One closed run can be the answer. The rest are only printed.
+    let first = if done == .Idle && !closed.is_empty() { 1u64 } else { 0 }
+    for r in closed[first..] { std.sys.Stdio.eprintln("sigil hooks: ${r.row()}") }
+    if first == 1 { Ticked.Reported { record: closed[0].clone() } } else { done }
+}
+
+/// Runs one slot whether or not the schedule has it. It claims the slot as a tick does, so a slot
+/// that has run stays run.
+pub fn fire(p: sigil.Paths, h: Hook, slot: std.time.Timestamp, now: std.time.Timestamp) -> Ticked needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { sigil.Trouble } {
+    let .Some(held) = RunLog.new(p).for_slot(h.id, slot)? else { return attempt(p, h, Owed { slot }, now)? }
+    if !stranded(h, held, now) { return .Idle }
+    match close(p, held, now)? { .Some(r) => Ticked.Reported { record: r.clone() }, .None => .Idle }
+}
+
+/// Claims the slot, closes the older ones, and runs or skips.
+priv fn attempt(p: sigil.Paths, h: Hook, owed: Owed, now: std.time.Timestamp) -> Ticked needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, AskAgent } fails { sigil.Trouble } {
+    let log = RunLog.new(p)
+    let missed_by = past(owed.slot, now)
+    let fired_by = if missed_by.ns <= ON_TIME { FiredBy.Launchd } else { FiredBy.CatchUp { missed_by } }
+    match log.claim(h.id, owed.slot, fired_by, now)? {
+        .Held { .. } => {
+            let r = Record {
+                run: sigil.NoteId.generate()?, hook: h.id.clone(), slot: .Some(owed.slot), fired_by
+                started: now, finished: .Some(now), outcome: .SkippedDuplicate
+            }
+            log.finish(r)?
+            Ticked.Duplicate { record: r }
+        }
+        .Mine { record } => {
+            for slot in owed.older {
+                // The same claim a run takes, so two processes that catch up write one record.
+                if log.claim(h.id, slot, FiredBy.CatchUp { missed_by: past(slot, now) }, now)? is .Mine { record: r } {
+                    log.finish(Record { outcome: Outcome.SkippedStale { why: "superseded, because the ${slot_label(owed.slot)} slot was due when Sigil caught up" }, finished: .Some(now), ..r.clone() })?
+                }
+            }
+            if owed.late is .Some(why) {
+                let r = Record { outcome: Outcome.SkippedStale { why: why.clone() }, finished: .Some(now), ..record.clone() }
+                log.finish(r)?
+                Ticked.Skipped { record: r }
+            } else { Ticked.Ran { ran: execute(p, h, record.clone(), owed.slot)? } }
+        }
+    }
+}
+
+/// Ends a stranded run as failed. It never runs again, because its steps may have finished before
+/// it died. None when another process closed it first.
+priv fn close(p: sigil.Paths, r: Record, now: std.time.Timestamp) -> Option<Record> needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble } {
+    let .Running { pid } = r.outcome else { return .None }
+    let why = if r.abandoned() { "its run (pid ${pid}) died before it finished; not rerun" }
+        else { "never finished: process ${pid} was still alive ${span_text(past(r.started, now))} after it started" }
+    RunLog.new(p).close_running(r, why, now)?
+}

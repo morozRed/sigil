@@ -1,0 +1,365 @@
+/// The run records under `state/runs/`: one folder per hook, one file per run, so a launchd tick, a
+/// catch-up and a manual run never write the same file. Writers take the folder's `.lock`.
+/// `.latest` names the newest record, so reading it costs the same at any log size. A hook id
+/// never starts with a dot, so neither file can be another hook's.
+namespace sigil.hooks
+
+@derive(Copy, Eq)
+pub enum FiredBy { Launchd, CatchUp { missed_by: std.time.Duration }, Manual }
+
+impl Show for FiredBy {
+    fn show(f: Self, mut s: str) {
+        match f { .Launchd => s.push("launchd"), .CatchUp { missed_by } => s.push("catch_up (${span_text(missed_by)} late)"), .Manual => s.push("manual") }
+    }
+}
+
+@derive(Eq)
+pub enum Outcome { Running { pid: u64 }, Ok, Failed { why: str }, TimedOut, SkippedDuplicate, SkippedStale { why: str } }
+
+/// One run. Its file is replaced whole, so a reader sees the run as it started or as it ended.
+@derive(Eq)
+pub struct Record {
+    pub run: sigil.NoteId
+    pub hook: str
+    /// The scheduled instant this run belongs to. None for a run by hand.
+    pub slot: Option<std.time.Timestamp>
+    pub fired_by: FiredBy
+    pub started: std.time.Timestamp
+    pub finished: Option<std.time.Timestamp> = .None
+    pub outcome: Outcome
+    pub agent: Option<str> = .None
+    pub prompt_digest: Option<str> = .None
+    pub output: Option<sigil.NoteId> = .None
+}
+
+priv fn Record.new(hook: str, slot: Option<std.time.Timestamp>, fired_by: FiredBy, started: std.time.Timestamp) -> Record needs { std.sys.Clock, std.sys.Random, std.sys.Process } fails { sigil.Trouble } {
+    Record { run: sigil.NoteId.generate()?, hook: hook.clone(), slot, fired_by, started, outcome: Outcome.Running { pid: std.sys.Process.pid().to_u64() } }
+}
+
+/// Safe in file names, and sorts by time.
+pub fn slot_key(slot: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(slot), "%Y%m%dT%H%M%SZ") }
+
+/// The record's file name without `.json`. The run that holds a slot is named by the slot, so a
+/// duplicate, which adds its run id, never replaces it.
+pub fn Record.key(r: Record) -> str {
+    match r.slot {
+        .None => r.run.text.clone()
+        .Some(slot) => if r.outcome == .SkippedDuplicate { "${slot_key(slot)}-${r.run}" } else { slot_key(slot) }
+    }
+}
+
+priv fn Record.holds_running_slot(r: Record) -> bool { r.slot.is_some() && r.outcome is .Running { .. } }
+priv fn Record.newer(a: Record, b: Record) -> bool { if a.started != b.started { a.started > b.started } else { a.run.text > b.run.text } }
+
+/// Whether the process still exists. One that may not be signalled does.
+pub fn alive(pid: u64) -> bool needs { std.sys.Process } {
+    match try std.sys.Process.kill(pid, 0) { .Ok(_) => true, .Err(e) => e.code == std.os.EPERM }
+}
+
+/// A run whose process died before it wrote its end.
+pub fn Record.abandoned(r: Record) -> bool needs { std.sys.Process } { if r.outcome is .Running { pid } { !alive(pid) } else { false } }
+
+priv fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    out.to_str() ?? "\"\""
+}
+
+priv fn quoted_or_null(s: Option<str>) -> str { match s { .Some(v) => quoted(v), .None => "null" } }
+priv fn stamp_or_null(t: Option<std.time.Timestamp>) -> str { match t { .Some(v) => quoted(std.time.format_rfc3339(v)), .None => "null" } }
+
+/// One line of JSON, in the field order the files use.
+pub fn Record.json(r: Record) -> str {
+    let fired_by = match r.fired_by { .Launchd => quoted("launchd"), .Manual => quoted("manual"), .CatchUp { missed_by } => "{\"catch_up\":{\"missed_by\":${quoted(span_text(missed_by))}}}" }
+    let outcome = match r.outcome {
+        .Running { pid } => "{\"running\":{\"pid\":${pid}}}"
+        .Ok => quoted("ok")
+        .Failed { why } => "{\"failed\":${quoted(why)}}"
+        .TimedOut => quoted("timed_out")
+        .SkippedDuplicate => quoted("skipped_duplicate")
+        .SkippedStale { why } => "{\"skipped_stale\":${quoted(why)}}"
+    }
+    let output: Option<str> = if r.output is .Some(id) { .Some(id.text.clone()) } else { .None }
+    let head = "{\"run\":${quoted(r.run.text)},\"hook\":${quoted(r.hook)},\"slot\":${stamp_or_null(r.slot)},\"fired_by\":${fired_by},\"started\":${quoted(std.time.format_rfc3339(r.started))}"
+    "${head},\"finished\":${stamp_or_null(r.finished)},\"outcome\":${outcome},\"agent\":${quoted_or_null(r.agent)},\"prompt_digest\":${quoted_or_null(r.prompt_digest)},\"output\":${quoted_or_null(output)}}"
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> fails { sigil.Refused } {
+    let .Some(x) = v.get_view(key) else { return .None }
+    if x.is_null() { return .None }
+    .Some(x.as_str() ?? fail refuse("`${key}` is not a string"))
+}
+
+priv fn time_at(v: std.json.Value, key: str) -> Option<std.time.Timestamp> fails { sigil.Refused } {
+    let .Some(text) = text_at(v, key)? else { return .None }
+    .Some(std.time.parse_rfc3339(text) catch { std.Malformed { .. } => fail refuse("`${key}` is not a time: ${text}") })
+}
+
+pub fn Record.parse(text: str) -> Record fails { sigil.Refused } {
+    let v = std.json.Value.parse(text) catch { e => fail refuse(e.format()) }
+    let .Some(by) = v.get_view("fired_by") else { fail refuse("missing field `fired_by`") }
+    let fired_by: FiredBy = match by.as_str() {
+        .Some("launchd") => .Launchd
+        .Some("manual") => .Manual
+        .Some(other) => fail refuse("unknown `fired_by` ${other}")
+        .None => {
+            let .Some(late) = by.get_view("catch_up") else { fail refuse("unknown `fired_by`") }
+            FiredBy.CatchUp { missed_by: read_span(text_at(late, "missed_by")? ?? fail refuse("missing field `missed_by`"))? }
+        }
+    }
+    let .Some(end) = v.get_view("outcome") else { fail refuse("missing field `outcome`") }
+    let outcome: Outcome = match end.as_str() {
+        .Some("ok") => .Ok
+        .Some("timed_out") => .TimedOut
+        .Some("skipped_duplicate") => .SkippedDuplicate
+        .Some(other) => fail refuse("unknown `outcome` ${other}")
+        .None => if text_at(end, "failed")? is .Some(why) { Outcome.Failed { why } }
+            else if text_at(end, "skipped_stale")? is .Some(why) { Outcome.SkippedStale { why } }
+            else {
+                let .Some(running) = end.get_view("running") else { fail refuse("unknown `outcome`") }
+                let .Some(pid) = running.get_view("pid") else { fail refuse("missing field `pid`") }
+                Outcome.Running { pid: pid.as_u64() ?? fail refuse("`pid` is not a number") }
+            }
+    }
+    Record {
+        fired_by, outcome
+        run: sigil.NoteId.read(text_at(v, "run")? ?? fail refuse("missing field `run`"))?
+        hook: sigil.need_slug(text_at(v, "hook")? ?? fail refuse("missing field `hook`"), "hook id")?
+        slot: time_at(v, "slot")?
+        started: time_at(v, "started")? ?? fail refuse("missing field `started`")
+        finished: time_at(v, "finished")?
+        agent: text_at(v, "agent")?
+        prompt_digest: text_at(v, "prompt_digest")?
+        output: match text_at(v, "output")? { .None => .None, .Some(id) => .Some(sigil.NoteId.read(id)?) }
+    }
+}
+
+/// One line of `sigil hooks log`: local start, hook, who fired it, how long it took, how it ended
+/// and the note it wrote.
+pub fn Record.row(r: Record) -> str needs { std.sys.Clock, std.sys.Process } {
+    let took = if r.finished is .Some(end) { "${(end.ns - r.started.ns) / 1_000_000} ms" } else { "-" }
+    let outcome = match r.outcome {
+        .Running { pid } => if alive(pid) { "running (pid ${pid})" } else { "abandoned (pid ${pid} died)" }
+        .Ok => "ok"
+        .Failed { why } => "failed: ${why}"
+        .TimedOut => "timed out"
+        .SkippedDuplicate => "skipped, a duplicate"
+        .SkippedStale { why } => "skipped: ${why}"
+    }
+    let note = if r.output is .Some(id) { "  note ${id}" } else { "" }
+    "${std.time.format_civil(local(r.started), "%Y-%m-%d %H:%M:%S")}  ${r.hook}  fired_by: ${r.fired_by}  ${took}  ${outcome}${note}"
+}
+
+@derive(Eq)
+pub struct RunLog { pub dir: str }
+
+/// What reading a hook's folder found: records from oldest to newest, and files that did not parse.
+@derive(Eq)
+pub struct Records { pub records: Vec<Record> = [], pub unreadable: Vec<LoadError> = [] }
+
+@derive(Eq)
+pub enum Claim {
+    /// The slot is this run's. Its record is on disk as running.
+    Mine { record: Record },
+    /// Another run holds it.
+    Held { record: Record },
+}
+
+pub fn RunLog.new(p: sigil.Paths) -> RunLog { RunLog { dir: std.path.join(p.state, "runs") } }
+
+priv fn RunLog.of(l: RunLog, hook: str) -> str { std.path.join(l.dir, hook) }
+
+/// The text of a small file, or none when it is missing or cannot be read.
+priv fn readable(path: str) -> Option<str> needs { std.sys.Fs } {
+    let found: Result<Option<str>, sigil.Trouble> = try { sigil.read_regular(path, MAX_BYTES)? }
+    if found is .Ok(.Some(text)) { .Some(text.clone()) } else { .None }
+}
+
+/// What a folder holds, or nothing when it cannot be read.
+priv fn listed(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let found: Result<Vec<std.sys.DirEntry>, sigil.Trouble> = try { sigil.list_dir(dir)? }
+    if found is .Ok(entries) { entries.clone() } else { [] }
+}
+
+/// Opens and locks a file that is only a lock. `how` says whether to wait. The kernel frees it when
+/// the process dies.
+priv fn take_lock(path: str, how: std.os.FlockMode) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.lock(fd, how)?
+    fd
+}
+
+/// Runs `body` with the hook's folder made and its lock held.
+priv fn RunLog.locked<R>(l: RunLog, hook: str, body: || -> R from { body } fails E) -> R needs { std.sys.Fs } fails { sigil.Trouble, E } {
+    let path = std.path.join(l.of(hook), ".lock")
+    sigil.make_dir(l.of(hook))?
+    let fd = take_lock(path, .Exclusive) catch { e => fail sigil.trouble(e, path) }
+    // Closing the file ends the lock.
+    defer std.sys.Fs.close_quiet(move fd)
+    body()?
+}
+
+priv fn read_record(path: str) -> Option<Record> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let .Some(text) = sigil.read_regular(path, MAX_BYTES)? else { return .None }
+    .Some(Record.parse(text) catch { sigil.Refused { why } => fail sigil.Trouble.Io { path: path.clone(), why } })
+}
+
+/// The run that holds the slot, or the skip that recorded it as missed. One file read.
+pub fn RunLog.for_slot(l: RunLog, hook: str, slot: std.time.Timestamp) -> Option<Record> needs { std.sys.Fs } fails { sigil.Trouble } {
+    read_record(std.path.join(l.of(hook), "${slot_key(slot)}.json"))?
+}
+
+pub fn RunLog.start_manual(l: RunLog, hook: str, started: std.time.Timestamp) -> Record needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { sigil.Trouble } {
+    let r = Record.new(hook, .None, .Manual, started)?
+    l.finish(r)?
+    r
+}
+
+/// Takes the slot for this run. A slot with a record belongs to that record whatever its state.
+/// Even one whose process died is not taken over: it may have done its work first, and running a
+/// slot twice is worse than reporting one that died. [[RunLog.close_running]] ends such a record.
+pub fn RunLog.claim(l: RunLog, hook: str, slot: std.time.Timestamp, fired_by: FiredBy, started: std.time.Timestamp) -> Claim needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { sigil.Trouble } {
+    l.locked(hook, { =>
+        if l.for_slot(hook, slot)? is .Some(held) { Claim.Held { record: held } } else {
+            let r = Record.new(hook, .Some(slot), fired_by, started)?
+            l.write(r)?
+            Claim.Mine { record: r }
+        }
+    })?
+}
+
+/// Ends a slot's running record as failed, if the file still holds that run and it still runs.
+/// None when it ended, or another process closed it, after the caller read it.
+pub fn RunLog.close_running(l: RunLog, held: Record, why: str, now: std.time.Timestamp) -> Option<Record> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let .Some(slot) = held.slot else { return .None }
+    l.locked(held.hook, { =>
+        match l.for_slot(held.hook, slot)? {
+            .Some(current) if current.run == held.run && current.outcome is .Running { .. } => {
+                let ended = Record { outcome: Outcome.Failed { why: why.clone() }, finished: .Some(now), ..current }
+                l.write(ended)?
+                Option<Record>.Some(ended)
+            }
+            _ => Option<Record>.None
+        }
+    })?
+}
+
+/// Writes the run's end over its running record.
+pub fn RunLog.finish(l: RunLog, r: Record) needs { std.sys.Fs } fails { sigil.Trouble } { l.locked(r.hook, { => l.write(r)? })? }
+
+/// Call with the lock held. `.latest` moves before the record lands, so a crash between the two
+/// leaves it naming a run its file does not hold, and [[RunLog.latest]] then reads the whole log.
+priv fn RunLog.write(l: RunLog, r: Record) needs { std.sys.Fs } fails { sigil.Trouble } {
+    let dir = l.of(r.hook)
+    let running = r.holds_running_slot()
+    if running { l.point_at(r)? }
+    if r.outcome != .SkippedDuplicate {
+        let pointed = l.pointed(r.hook)
+        let known = if pointed is .Some(p) { Option<Record>.Some(p.clone()) } else { l.newest(r.hook) }
+        let newest = if known is .Some(k) && k.newer(r) { k.clone() } else { r.clone() }
+        if !(pointed is .Some(p) && p.run == newest.run) {
+            sigil.write_over(std.path.join(dir, ".latest"), "${newest.key()} ${newest.run}\n")?
+        }
+    }
+    sigil.write_over(std.path.join(dir, "${r.key()}.json"), "${std.json.format_pretty(r.json()) ?? r.json()}\n")?
+    if r.slot.is_some() && !running { sigil.remove_quiet(std.path.join(dir, ".running/${r.key()}.json")) }
+}
+
+/// An empty file named after a running slot's record. It lands before the record: a reader ignores
+/// one that names nothing, while a running slot nobody can find would never be closed.
+priv fn RunLog.point_at(l: RunLog, r: Record) needs { std.sys.Fs } fails { sigil.Trouble } {
+    let dir = std.path.join(l.of(r.hook), ".running")
+    sigil.make_dir(dir)?
+    let _ = sigil.write_new(std.path.join(dir, "${r.key()}.json"), "pointer", "")?
+}
+
+/// The hook's slots that are still running, oldest first. A folder from before the pointers existed
+/// gets them once.
+pub fn RunLog.running(l: RunLog, hook: str) -> Vec<Record> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let dir = l.of(hook)
+    let active = std.path.join(dir, ".running")
+    let ready = std.path.join(active, ".ready")
+    if !sigil.there(ready)? {
+        if !sigil.there(dir)? { return [] }
+        l.locked(hook, { =>
+            if !sigil.there(ready)? {
+                sigil.make_dir(active)?
+                for r in l.records(hook).records { if r.holds_running_slot() { l.point_at(r)? } }
+                let _ = sigil.write_new(ready, "ready", "")?
+            }
+        })?
+    }
+    let out: Vec<Record> = []
+    for e in sigil.list_dir(active)? {
+        if !e.name.ends_with(".json") { continue }
+        let found: Result<Option<Record>, sigil.Trouble> = try { read_record(std.path.join(dir, e.name))? }
+        if found is .Ok(.Some(r)) { if r.holds_running_slot() { out.push(r.clone()) } }
+    }
+    by_start(mut out)
+    out
+}
+
+/// Oldest first.
+pub fn by_start(mut records: Vec<Record>) { std.sort.sort_by_key(mut records, { r => (r.started.ns, r.run.text.clone()) }) }
+
+/// `.latest` holds `<key> <run>`, and counts only while `<key>.json` holds that run.
+priv fn RunLog.pointed(l: RunLog, hook: str) -> Option<Record> needs { std.sys.Fs } {
+    let dir = l.of(hook)
+    let found: Result<Option<Record>, sigil.Trouble> = try {
+        let parts = (sigil.read_regular(std.path.join(dir, ".latest"), MAX_BYTES)? ?? "").trim_end().split(" ")
+        if parts.len() == 2 && sigil.is_slug(parts[0]) && !parts[0].contains(".") {
+            match read_record(std.path.join(dir, "${parts[0]}.json"))? { .Some(r) if r.run.text == parts[1] => Option<Record>.Some(r.clone()), _ => .None }
+        } else { .None }
+    }
+    if found is .Ok(.Some(r)) { .Some(r.clone()) } else { .None }
+}
+
+priv fn RunLog.newest(l: RunLog, hook: str) -> Option<Record> needs { std.sys.Fs } {
+    let best: Option<Record> = .None
+    for r in l.records(hook).records { if r.outcome != .SkippedDuplicate { best = .Some(r.clone()) } }
+    best
+}
+
+/// The newest record that is not a duplicate.
+pub fn RunLog.latest(l: RunLog, hook: str) -> Option<Record> needs { std.sys.Fs } {
+    match l.pointed(hook) { .Some(r) => .Some(r.clone()), .None => l.newest(hook) }
+}
+
+/// The newest slot any record holds. Reads one file unless the last run was by hand.
+pub fn RunLog.latest_slot(l: RunLog, hook: str) -> Option<std.time.Timestamp> needs { std.sys.Fs } {
+    let .Some(last) = l.latest(hook) else { return .None }
+    if last.slot.is_some() { return last.slot }
+    let best: Option<std.time.Timestamp> = .None
+    for r in l.records(hook).records {
+        if r.outcome == .SkippedDuplicate { continue }
+        if r.slot is .Some(s) { if !(best is .Some(b) && b >= s) { best = .Some(s) } }
+    }
+    best
+}
+
+pub fn RunLog.records(l: RunLog, hook: str) -> Records needs { std.sys.Fs } {
+    let out = Records {}
+    let dir = l.of(hook)
+    let entries = sigil.list_dir(dir) catch { e => { out.unreadable.push(unreadable(dir, e)); return out } }
+    for e in entries {
+        if e.name.starts_with(".") || !e.name.ends_with(".json") { continue }
+        let path = std.path.join(dir, e.name)
+        let found: Result<Option<Record>, sigil.Trouble> = try { read_record(path)? }
+        match found { .Ok(.Some(r)) => out.records.push(r.clone()), .Ok(.None) => (), .Err(e) => out.unreadable.push(unreadable(path, e)) }
+    }
+    by_start(mut out.records)
+    out
+}
+
+priv fn unreadable(path: str, e: sigil.Trouble) -> LoadError {
+    LoadError { path: path.clone(), why: if e is .Io { why, .. } { why.clone() } else { "${e}" } }
+}
+
+/// Every hook that has run, also one whose file is gone.
+pub fn RunLog.hooks(l: RunLog) -> Vec<str> needs { std.sys.Fs } {
+    let names = [e.name.clone() for e in listed(l.dir) if e.kind == .Dir && sigil.is_slug(e.name)]
+    names.sort()
+    names
+}

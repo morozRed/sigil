@@ -1,0 +1,56 @@
+namespace sigil.hooks
+
+priv fn row_with(h: Hook, last: Option<Record>) -> HookRow { HookRow { hook: h.clone(), path: "", next: .None, last: last.clone() } }
+
+test "hooks are listed by next slot, then manual ones, then those that are off" {
+    provide { World } {
+        let p = world()?
+        let make = "title: T\n@trigger: @at\nsteps:\n  - notify: {title: x}\n"
+        for x in [("late", "", "{schedule: {at: \"22:00\"}}"), ("soon", "", "{schedule: {at: \"08:00\"}}"), ("b-hand", "", "manual"), ("a-hand", "", "manual"), ("a-off", "enabled: false\n", "{schedule: {at: \"09:00\"}}")] {
+            put("/h/hooks/${x.0}.yaml", make.replace("@at", x.2).replace("@", x.1))?
+        }
+        put("/h/hooks/broken.yaml", "x")?
+        let now = on("11-10T21:00")?
+        let all = hook_overview(p, now, true)
+        assert [r.hook.id.clone() for r in all.rows] == ["late", "soon", "a-hand", "b-hand", "a-off"] && all.errors.len() == 1
+        assert all.rows[0].next_time() == Option.Some("22:00") && all.rows[0].next_day(now).is_none() && all.rows[1].next_day(now) == Option.Some("tomorrow")
+        assert all.rows[4].next.is_none() && all.rows[1].path == "/h/hooks/soon.yaml"
+        assert hook_overview(p, now, false).rows.len() == 4
+    }
+}
+
+test "the day of a next slot is named the way people say it" {
+    provide { World } {
+        let now = on("11-10T09:00")?
+        for x in [("11-12T08:00", "Thursday"), ("11-16T08:00", "Monday"), ("11-17T08:00", "next Tuesday")] {
+            let next = on(x.0)?
+            assert HookRow { next: .Some(next), ..row_with(note_hook("d", "08:00", "")?, .None) }.next_day(now) == Option.Some(x.1.clone())
+        }
+    }
+}
+
+test "the last run is one line, whatever happened" {
+    provide { World } {
+        let h = note_hook("d", "08:30", "")?
+        let now = on("11-10T21:00")?
+        let start = on("11-10T08:30")?
+        assert row_with(h, .None).last_text(now) == "not run yet"
+        let base = Record { run: sigil.NoteId.generate()?, hook: "d", slot: .None, fired_by: .Launchd, started: start, finished: .Some(std.time.add(start, std.time.seconds(41))?), outcome: .Ok }
+        let cases: Vec<(Outcome, str, bool)> = [
+            (.Ok, "ran 41 s, today 08:30", false), (.TimedOut, "timed out after 41 s, today 08:30", true)
+            (Outcome.Failed { why: "\n  no login \nmore" }, "failed today 08:30, no login", true), (Outcome.Failed { why: "" }, "failed today 08:30", true)
+            (Outcome.Running { pid: 78 }, "running since today 08:30", false), (Outcome.Running { pid: 5 }, "stopped before it finished, today 08:30", true)
+            (Outcome.SkippedStale { why: "late" }, "skipped today 08:30, late", false)
+        ]
+        for c in cases {
+            let r = row_with(h, .Some(Record { outcome: c.0.clone(), ..base.clone() }))
+            assert r.last_text(now) == c.1 && r.last_failed() == c.2
+        }
+        for x in [("11-11T07:00", "yesterday 08:30"), ("11-13T07:00", "Tue 08:30"), ("11-17T07:00", "10 Nov 08:30")] { assert when(start, on(x.0)?) == x.1 }
+        assert when(on("11-02T08:30")?, now) == "2 Nov 08:30"
+    }
+}
+
+test "how long a run took is rounded for reading" {
+    for x in [(85i64, "85 ms"), (1499, "1 s"), (59_400, "59 s"), (59_600, "1 min"), (125_000, "2 min 5 s"), (3_600_000, "1 h"), (3_900_000, "1 h 5 min")] { assert took_text(std.time.millis(x.0)) == x.1 }
+}

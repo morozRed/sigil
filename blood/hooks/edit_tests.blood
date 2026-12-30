@@ -1,0 +1,88 @@
+namespace sigil.hooks
+
+priv const HAND: str = r#"# My hook
+title: Stand up   # said aloud
+trigger:
+  schedule:
+    # every working day
+    weekdays: [mon, tue]
+    at: "08:30"   # early
+steps:
+  # ask
+  - run_agent:
+      # who
+      agent: claude   # for now
+      prompt: p.md
+  - save_note:
+      path: a.md
+missed: skip
+"#
+
+test "each edit changes its value and keeps every comment" {
+    let edits: Vec<(Field, str, str, str)> = [
+        (.Title, "Daily: sync", "title: Stand up   #", "title: \"Daily: sync\"   #"), (.At, "9:05", "at: \"08:30\"   #", "at: \"09:05\"   #")
+        (.Weekdays, "sat,mon", "[mon, tue]", "[mon, sat]"), (.Weekdays, "weekdays", "[mon, tue]", "[mon, tue, wed, thu, fri]"), (.Weekdays, "daily", "    weekdays: [mon, tue]\n", "")
+        (.Agent, "gemini", "agent: claude   #", "agent: gemini   #"), (.Missed, "90m", "missed: skip", "missed:\n  catch_up_within: 1h 30m")
+        (.Enabled, "off", "said aloud\n", "said aloud\nenabled: false\n")
+    ]
+    for e in edits { std.test.assert_eq(e.1, set_field(HAND, e.0, e.1)?, HAND.replace(e.2, e.3)) }
+}
+
+test "an edit that changes nothing returns the same text" {
+    for e in [(Field.Title, "Stand up"), (Field.At, "08:30"), (Field.Weekdays, "monday tue"), (Field.Agent, "claude"), (Field.Missed, "skip"), (Field.Enabled, "yes")] { assert set_field(HAND, e.0, e.1)? == HAND }
+}
+
+test "turning a hook off and on again is one line" {
+    let off = set_enabled(HAND, false)?
+    assert !read_text(off)?.enabled && set_enabled(off, true)? == off.replace("enabled: false", "enabled: true")
+    // A title over two lines keeps them together.
+    let long = "title: one\n  two\ntrigger: manual\nsteps:\n  - notify: {title: x}\n"
+    assert set_enabled(long, false)? == long.replace("  two\n", "  two\nenabled: false\n")
+}
+
+test "a trigger changes kind and back" {
+    let hand = set_trigger_manual(HAND)?
+    assert read_text(hand)?.trigger == .Manual && hand.contains("said aloud") && hand.contains("# ask")
+    assert read_text(set_trigger_schedule(hand, WEEKENDS, "7:00")?)?.plan() == Option.Some(Schedule { days: WEEKENDS, at: 25_200 })
+    // A schedule that is there keeps its comments.
+    assert set_trigger_schedule(HAND, 3, "10:00")? == HAND.replace("08:30", "10:00")
+}
+
+test "what cannot be done is refused with the reason" {
+    let hand = "title: M\ntrigger: manual\nsteps:\n  - notify: {title: x}\n"
+    let two = HAND.replace("  - save_note:", "  - run_agent: {agent: b, prompt: p.md}\n  - save_note:")
+    let flow = HAND.replace("  - run_agent:\n      # who\n      agent: claude   # for now\n      prompt: p.md\n", "  - run_agent: {agent: claude, prompt: p.md}\n")
+    let cases: Vec<(str, Field, str, str)> = [
+        (hand.clone(), .At, "08:00", "the hook is manual"), (hand.clone(), .Missed, "skip", "the hook is manual"), (hand.clone(), .Agent, "x", "no run_agent step"), (two, .Agent, "x", "2 run_agent steps"), (flow, .Agent, "x", "cannot be edited here")
+        (HAND.clone(), .At, "24:00", "not a time of day"), (HAND.clone(), .At, "8:5", "not a time of day"), (HAND.clone(), .Weekdays, "", "weekdays is empty"), (HAND.clone(), .Weekdays, "mon,xyz", "\"xyz\" is not a weekday")
+        (HAND.clone(), .Title, " ", "title is empty"), (HAND.clone(), .Title, "a\nb", "one line"), (HAND.clone(), .Enabled, "perhaps", "not true or false"), (HAND.clone(), .Missed, "soon", "neither skip nor"), (HAND.clone(), .Missed, "-1h", "is negative"), (HAND.clone(), .Agent, "a b", "not a valid agent id")
+        ("title: [", .Title, "x", "")
+    ]
+    for c in cases { match try set_field(c.0, c.1, c.2) { .Ok(_) => std.test.fail_msg("accepted ${c.2}"), .Err(e) => if !e.why.contains(c.3) { std.test.fail_msg("${c.2}: ${e.why}") } } }
+}
+
+test "a file that is broken, or would be, is not written" {
+    provide { World } {
+        let _ = world()?
+        put("/h/hooks/a.yaml", "title: [")?
+        assert (try edit_hook("/h/hooks/a.yaml", { _ => .Ok(HAND.clone()) })).is_err() && text_in("/h/hooks/a.yaml")? == "title: ["
+        put("/h/hooks/a.yaml", HAND)?
+        for bad in ["title: x\n", "${HAND}#${"x".repeat(MAX_BYTES)}"] { assert (try edit_hook("/h/hooks/a.yaml", { _ => .Ok(bad.clone()) })).is_err() }
+        assert text_in("/h/hooks/a.yaml")? == HAND && edit_hook("/h/hooks/a.yaml", { t => try set_title(t, "New") })?.title == "New"
+    }
+}
+
+test "a new hook is valid, off, and never replaces one" {
+    provide { World } {
+        let p = world()?
+        for kind in [Starter.Manual, Starter.Scheduled, Starter.Agent] {
+            let h = Hook.parse("x", new_hook("Weekly: review @SLUG@", kind))?
+            assert !h.enabled && h.title == "Weekly: review @SLUG@" && h.plan().is_some() == (kind != .Manual)
+        }
+        assert new_hook("Plan the day", .Agent).contains("prompt: plan-the-day.md") && Hook.parse("x", new_hook("ü\n ", .Manual))?.title == "ü"
+        assert create_hook(p.hooks(), "Weekly  Review!", .Scheduled)? == "/h/hooks/weekly-review.yaml"
+        put("/h/hooks/old.YAML", "broken [")?
+        for title in ["weekly review", "Old"] { match try create_hook(p.hooks(), title, .Manual) { .Err(.Exists { .. }) => (), _ => std.test.fail_msg(title) } }
+        assert text_in("/h/hooks/old.YAML")? == "broken [" && (try slug_of("üü!")).is_err() && slug_of("${"a".repeat(47)} b")? == "a".repeat(47)
+    }
+}
