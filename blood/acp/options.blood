@@ -1,0 +1,120 @@
+/// The models and efforts an agent offers, read from its ACP session options. Nothing is
+/// prompted for them, so no note text leaves the Mac.
+namespace sigil.acp
+
+/// The most models [[discover]] switches through to read each one's efforts. A larger catalog
+/// (OpenCode lists hundreds) shares one list.
+priv const PROBE_LIMIT: u64 = 8
+
+/// Modes that keep an agent from changing anything, the preferred one first.
+priv const READ_ONLY_MODES: [str; 4] = ["plan", "read_only", "readonly", "ask"]
+
+/// What an agent lets a run pick. Both lists are empty when it offers no choice.
+@derive(Eq, std.Json)
+pub struct AgentOptions {
+    /// In the agent's order.
+    pub models: Vec<ModelOption>
+    /// The efforts of an agent with no model choice, or shared by a large catalog.
+    pub efforts: Vec<Level> = []
+    pub read: Option<str> = .None
+}
+
+@derive(Eq, std.Json)
+pub struct ModelOption {
+    pub value: str
+    pub name: str
+    pub description: Option<str>
+    pub efforts: Vec<Level> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Level { pub value: str, pub name: str }
+
+/// The efforts a run with `model` can pick: that model's own, else the shared ones. A probed
+/// model with none takes none, since a probed catalog has no shared list.
+pub fn AgentOptions.efforts_for(o: AgentOptions, model: Option<str>) -> Vec<Level> {
+    if model is .Some(value) {
+        for m in o.models { if m.value == value { return if m.efforts.is_empty() { o.efforts.clone() } else { m.efforts.clone() } } }
+    }
+    if !o.efforts.is_empty() || o.models.is_empty() { o.efforts.clone() } else { o.models[0].efforts.clone() }
+}
+
+/// What [[discover]] last read for this agent.
+pub fn cached_options(p: sigil.Paths, agent: str) -> Option<AgentOptions> needs { std.sys.Fs } {
+    read_state(acp_file(p, "${agent}.options"))
+}
+
+priv fn save_options(p: sigil.Paths, agent: str, o: AgentOptions) needs { std.sys.Fs } fails { AgentTrouble } {
+    let path = acp_file(p, "${agent}.options")
+    make_state_dir(sigil.folder(path))?
+    sigil.write_over(path, std.json.encode_pretty(o)) catch { trouble => fail AgentTrouble.Store { trouble } }
+}
+
+/// One select in `configOptions`.
+@derive(Eq)
+priv struct Select { id: str, current: str, choices: Vec<ModelOption> }
+
+priv fn str_at(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+
+/// The select of a category or, for an agent that sets none, with the id the Claude adapter uses.
+priv fn select_in(options: std.json.Value, category: str, id: str) -> Option<Select> {
+    for (key, want) in [("category", category.clone()), ("id", id.clone())] {
+        for i in 0..list_len(options) {
+            let .Some(o) = options.at_view(i) else { continue }
+            if (str_at(o, key) ?? "") != want { continue }
+            if (str_at(o, "type") ?? "") != "select" { return .None }
+            let .Some(own) = str_at(o, "id") else { return .None }
+            let choices: Vec<ModelOption> = []
+            if o.get_view("options") is .Some(list) { flatten(list, mut choices) }
+            return .Some(Select { id: move own, current: str_at(o, "currentValue") ?? "", choices: move choices })
+        }
+    }
+    .None
+}
+
+priv fn list_len(v: std.json.Value) -> u64 { if v.is_array() { v.len() } else { 0 } }
+
+/// A select's choices in order, those inside groups too.
+priv fn flatten(list: std.json.Value, mut out: Vec<ModelOption>) {
+    for i in 0..list_len(list) {
+        let .Some(o) = list.at_view(i) else { continue }
+        if o.get_view("options") is .Some(inner) { flatten(inner, mut out); continue }
+        if str_at(o, "value") is .Some(value) && str_at(o, "name") is .Some(name) {
+            out.push(ModelOption { value: value.clone(), name: name.clone(), description: str_at(o, "description") })
+        }
+    }
+}
+
+priv fn effort_levels(options: std.json.Value) -> Vec<Level> {
+    match select_in(options, "thought_level", "effort") {
+        .Some(s) => [Level { value: c.value.clone(), name: c.name.clone() } for c in s.choices]
+        .None => []
+    }
+}
+
+/// The offered read-only mode Sigil prefers, or `.None` when there is none or it is `current`.
+priv fn read_only_among(offered: Vec<str>, current: str) -> Option<str> {
+    for want in READ_ONLY_MODES {
+        for mode in offered {
+            if std.text.eq_ignore_ascii_case(mode, want) { return if mode == current { .None } else { .Some(mode.clone()) } }
+        }
+    }
+    .None
+}
+
+/// The mode select's id and the read-only value to switch it to.
+priv fn read_only_mode(options: std.json.Value) -> Option<(str, str)> {
+    let .Some(s) = select_in(options, "mode", "mode") else { return .None }
+    let .Some(mode) = read_only_among([c.value.clone() for c in s.choices], s.current) else { return .None }
+    .Some((s.id.clone(), mode))
+}
+
+/// The same for the older `modes` field.
+priv fn legacy_read_only_mode(modes: std.json.Value) -> Option<str> {
+    let .Some(list) = modes.get_view("availableModes") else { return .None }
+    let offered: Vec<str> = []
+    for i in 0..list_len(list) { if list.at_view(i) is .Some(m) && str_at(m, "id") is .Some(id) { offered.push(id.clone()) } }
+    read_only_among(offered, str_at(modes, "currentModeId") ?? "")
+}

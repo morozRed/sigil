@@ -1,0 +1,124 @@
+namespace sigil.acp
+
+/// A scripted agent in the Perl every Mac has. It speaks ACP as its flags say and never leaves
+/// the machine.
+pub const FAKE_AGENT: str = r##"#!/usr/bin/perl
+use strict; use JSON::PP; $| = 1;
+my $json = JSON::PP->new->canonical->allow_nonref;
+my (%f, @reads);
+my %takes = map { $_ => 1 } qw(updates crash-after read burst record reply stop-reason models child exit);
+while (@ARGV) { my $k = shift @ARGV; $k =~ s/^--//; $f{$k} = $takes{$k} ? shift @ARGV : 1; }
+my ($model, $effort, $mode, $next) = ("default", "low", "build", 100);
+sub out { print $json->encode({ jsonrpc => "2.0", %{$_[0]} }), "\n"; }
+sub take {
+    my $line = <STDIN>; exit($f{exit} // 0) unless defined $line;
+    if ($f{record}) { open my $r, ">>", $f{record}; print $r $line; close $r; }
+    return $json->decode($line);
+}
+sub update { out({ method => "session/update", params => { sessionId => "s-$$", update => $_[0] } }); }
+sub chunk { update({ sessionUpdate => "agent_message_chunk", content => { type => "text", text => $_[0] } }); }
+sub answer {
+    my $id = shift;
+    while (1) { my $m = take(); return $m if !$m->{method} && $m->{id} == $id; }
+}
+sub asks {
+    my @said;
+    if ($f{read}) {
+        my $n = $f{burst} // 1; my @ids;
+        for (1..$n) { push @ids, $next; out({ id => $next++, method => "fs/read_text_file", params => { sessionId => "s-$$", path => $f{read} } }); }
+        for (@ids) { my $m = answer($_); push @said, $m->{error} ? "refused: $m->{error}{message}\n" : "read: $m->{result}{content}\n"; }
+    }
+    if ($f{permission}) {
+        out({ id => $next, method => "session/request_permission", params => { sessionId => "s-$$", toolCall => { toolCallId => "t9", title => "rm -rf notes" },
+            options => [{ optionId => "yes", name => "Yes", kind => "allow_once" }, { optionId => "no", name => "No", kind => "reject_once" }] } });
+        push @said, "permission: " . $json->encode(answer($next++)->{result}) . "\n";
+    }
+    if ($f{write}) {
+        for my $method ("fs/write_text_file", "terminal/create") {
+            out({ id => $next, method => $method, params => { sessionId => "s-$$", path => "/tmp/x", content => "x", command => "ls" } });
+            push @said, "$method: " . answer($next++)->{error}{code} . "\n";
+        }
+    }
+    return @said;
+}
+sub select_of { my ($id, $cat, $now, @v) = @_; return { id => $id, name => $id, category => $cat, type => "select", currentValue => $now, options => [map { { value => $_, name => ucfirst $_ } } @v] }; }
+sub options {
+    my @o;
+    if ($f{modes}) { push @o, select_of("mode", "mode", $mode, "build", "Plan"); }
+    if ($f{options}) {
+        my @m = $f{models} ? map { "m$_" } 0..$f{models} - 1 : qw(default fast deep);
+        push @o, select_of("model", "model", $model, @m);
+        push @o, select_of("effort", "thought_level", $effort, "low", "high") unless $model eq "fast";
+    }
+    return @o ? (configOptions => \@o) : ();
+}
+if ($f{child}) { my $pid = fork; if (!$pid) { $SIG{TERM} = "IGNORE"; close STDOUT; sleep 60; exit; } open my $c, ">", $f{child}; print $c "$$ $pid"; close $c; }
+$SIG{TERM} = "IGNORE" if $f{stubborn};
+print "warming up, not JSON\n";
+print STDERR "a secret token\n";
+while (1) {
+    my $m = take(); my ($id, $method) = ($m->{id}, $m->{method} // "");
+    if ($method eq "initialize") {
+        sleep 60 while $f{silent};
+        out({ id => $id, result => { protocolVersion => 1, agentInfo => { name => "fake", title => "Fake", version => "1.2" }, authMethods => [{ id => "login", name => "Login" }],
+            agentCapabilities => { promptCapabilities => { embeddedContext => $f{plain} ? JSON::PP::false : JSON::PP::true } } } });
+    } elsif ($method eq "session/new") {
+        if ($f{early}) { asks(); }
+        out({ id => $id, result => { sessionId => "s-$$", options(), $f{"legacy-modes"} ? (modes => { currentModeId => "default", availableModes => [{ id => "default", name => "D" }, { id => "plan", name => "P" }] }) : () } });
+    } elsif ($method eq "session/set_config_option" || $method eq "session/set_mode") {
+        my ($what, $v) = ($m->{params}{configId} // "legacy", $m->{params}{value});
+        if ($f{"refuse-mode"} && $what =~ /mode|legacy/ && $what ne "model") { out({ id => $id, error => { code => -32000, message => "not today" } }); next; }
+        $model = $v if $what eq "model"; $effort = $v if $what eq "effort"; $mode = $v if $what eq "mode";
+        out({ id => $id, result => { options() } });
+    } elsif ($method eq "session/prompt") {
+        if ($f{hang}) { chunk("thinking"); 1 while sleep 60; }
+        if ($f{wait}) { chunk("started"); while (1) { my $n = take(); last if ($n->{method} // "") eq "session/cancel"; } out({ id => $id, result => { stopReason => "cancelled" } }); next; }
+        if ($f{narrate}) { chunk("Let me look."); update({ sessionUpdate => "tool_call", toolCallId => "t1", title => "Glob" }); update({ sessionUpdate => "tool_call_update", toolCallId => "t1", status => "completed" }); }
+        chunk($_) for $f{early} ? () : asks();
+        my @chunks = defined $f{reply} ? ($f{reply}) : $f{updates} ? map { "$_ \n" } 0..$f{updates} - 1 : ("pong");
+        my $n = 0;
+        for (@chunks) { exit 3 if defined $f{"crash-after"} && $n++ == $f{"crash-after"}; chunk($_); }
+        out({ id => $id, result => { stopReason => $f{"stop-reason"} // "end_turn" } });
+    } elsif (defined $id) { out({ id => $id, error => { code => -32601, message => "no $method" } }); }
+}
+"##
+
+/// A Sigil home in a temporary folder with the fake agent beside it.
+pub struct Den { pub paths: sigil.Paths, pub script: str, pub root: str }
+
+pub fn den(root: str) -> Den needs { std.sys.Fs, std.sys.Env } fails { sigil.Trouble, std.sys.IoError } {
+    let real = std.sys.Fs.resolve(root)?
+    let paths = sigil.Paths.new(std.path.join(real, "home"), .None)
+    paths.ensure()?
+    let script = std.path.join(real, "fake-acp")
+    std.sys.Fs.write(script, std.bytes.of_str(FAKE_AGENT))?
+    set_mode(script, 0o755)?
+    Den { paths, script, root: real }
+}
+
+/// The fake as an agent called `mine`, with these flags.
+pub fn Den.launch(d: Den, flags: str) -> Launch { Launch { agent: "mine", command: d.script.clone(), args: [f.clone() for f in flags.split(" ") if !f.is_empty()] } }
+
+/// Settings whose only agent is the fake.
+pub fn Den.config(d: Den, args: Vec<str>) -> sigil.Config { sigil.Config { agents: [sigil.Agent { id: "mine", command: d.script.clone(), args: args.clone() }] } }
+
+/// Remembers what a run said, and stops it once it has heard `stop_at`.
+pub service Heard { fn all() -> str }
+pub layer Caller.Test(move stop_at: str): Caller, Heard {
+    let said: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
+    fn stopped() -> bool { !stop_at.is_empty() && said.with_mutex { mut s => s.contains(stop_at) } }
+    fn heard(e: Event) {
+        let line = match e { .Text { text } => text.clone(), .Did { activity } => "[${describe(activity)}]", .Warning { why } => "<${why}>" }
+        said.with_mutex { mut s => s.push(line) }
+    }
+    fn all() -> str { said.with_mutex { mut s => s.clone() } }
+}
+
+/// Whether a process is gone, or goes within a second.
+pub fn is_gone(pid: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..100u64 {
+        if (try std.sys.Process.kill(pid, 0)).is_err() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}

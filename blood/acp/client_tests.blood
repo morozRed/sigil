@@ -1,0 +1,247 @@
+namespace sigil.acp
+
+priv fn quiet() -> Shell { Shell.of([("PATH", "/usr/bin:/bin"), ("SIGIL_LOGIN_PATH", "off")]) }
+
+/// One turn of the fake with these flags, from a fresh home.
+priv struct Ran { f: Finished, heard: str, home: str }
+
+priv fn run(d: Den, l: Launch, a: Ask, stop_at: str = "") -> Ran needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { AgentTrouble } {
+    let shell = quiet()
+    provide { Caller.Test(stop_at.clone()) } {
+        let f = ask(d.paths, mut shell, l, a)?
+        Ran { f: move f, heard: Heard.all(), home: d.paths.home.clone() }
+    }
+}
+
+priv fn question(d: Den) -> Ask needs { std.sys.Fs } fails { AgentTrouble } { Ask.new("ping", d.paths.notes)? }
+
+priv fn reason_of(r: Ran) -> str {
+    match r.f.session.outcome { .Some(.Stopped { reason }) => reason.name(), .Some(.Failed { why }) => "failed: ${why}", .None => "none" }
+}
+
+priv fn methods(record: str) -> Vec<str> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let out: Vec<str> = []
+    for line in (sigil.read_file(record)? ?? "").lines() {
+        let .Ok(m) = (try std.json.Value.parse(line)) else { continue }
+        if str_at(m, "method") is .Some(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+test "a turn streams in order and is saved as a note" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let r = run(d, d.launch("--updates 300 --narrate"), question(d)?)?
+        let want = "Let me look."
+        for i in 0..300u64 { want.push("${i} \n") }
+        assert r.f.session.said.reply == want && r.heard == want.replace("look.0", "look.[Tool `Glob`, pending]0")
+        assert !r.f.session.said.final_message.contains("look") && r.f.session.said.final_message.starts_with("0 \n")
+        assert r.f.session.said.activity == [Activity.Tool { id: "t1", title: "Glob", status: .Some("completed") }]
+
+        let path = sigil.got(r.f.path.clone())?
+        assert path.contains("/notes/agents/20") && path.ends_with("/${r.f.session.session}.md")
+        let .Note { note } = sigil.read_note(path)?.parsed else { std.test.fail_msg("not a note"); return }
+        assert note.kind == .AgentSession && note.source == (.Agent { agent: "mine", session: r.f.session.session.clone() })
+        assert sigil.entry_text(note.extra, "stop_reason") == Option.Some("end_turn") && sigil.entry_text(note.extra, "cwd") == Option.Some(d.paths.notes.clone())
+        assert note.body.starts_with("## Prompt\n\nping\n\n## Reply\n\nLet me look.0 \n") && note.body.ends_with("## Activity\n\n- Tool `Glob`, completed\n")
+    }
+}
+
+test "every write, edit, command and outside read is refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let secret = std.path.join(d.root, "secret.txt")
+        sigil.write_over(secret, "keys")?
+        let r = run(d, d.launch("--permission --write --read ${secret}"), question(d)?)?
+        let said = r.f.session.said.reply
+        assert said.contains("refused: Sigil denied the read: it is outside notes/ and the session cwd")
+        assert said.contains(r#"permission: {"outcome":{"optionId":"no","outcome":"selected"}}"#)
+        assert said.contains("fs/write_text_file: -32601") && said.contains("terminal/create: -32601") && !said.contains("keys")
+        assert r.f.session.said.activity.any({ a => a is .Write { .. } }) && r.f.session.said.activity.any({ a => a == (.Permission { tool: "rm -rf notes", verdict: .Deny { why: NO_PERMISSION } }) })
+
+        // The same requests before the session starts are refused and kept too.
+        let early = run(d, d.launch("--early --permission --read ${secret}"), question(d)?)?
+        assert early.f.session.said.activity.len() == 2 && early.f.session.said.reply == "pong"
+    }
+}
+
+test "a burst of reads gets every answer, and a note is attached whole" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let note = std.path.join(d.paths.notes, "a b.md")
+        let big = "0123456789\n".repeat(60_000)
+        sigil.write_over(note, big)?
+        // Replies far larger than a pipe, all asked for before the agent reads one.
+        let r = run(d, d.launch("--burst 6 --read ${note.replace(" ", "?")}"), question(d)?)?
+        assert r.f.session.said.activity.len() == 6
+        let l = Launch { args: ["--burst", "6", "--read", note.clone()], ..d.launch("") }
+        let r = run(d, l, question(d)?)?
+        assert r.f.session.said.reply.len() == 6 * (big.len() + 7) + 4 && reason_of(r) == "end_turn"
+
+        let record = std.path.join(d.root, "sent")
+        let a = question(d)?
+        a.attach(Attached { id: .None, path: note.clone() })?
+        let _ = run(d, d.launch("--record ${record}"), a)?
+        let sent = sigil.got(sigil.read_file(record)?)?
+        assert sent.contains("a%20b.md") && sent.contains("text/markdown") && !sent.contains("_meta")
+        let _ = run(d, d.launch("--plain --record ${record}2"), a)?
+        assert sigil.got(sigil.read_file("${record}2")?)?.contains("The note at ${note}:")
+    }
+}
+
+test "a crash keeps the partial transcript and never quotes the agent's stderr" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let log = agent_log(d.paths, "mine")
+        sigil.make_dir(sigil.folder(log))?
+        sigil.write_over(log, "older\n")?
+        let l = d.launch("--updates 9 --crash-after 4")
+        let r = run(d, l, question(d)?)?
+        assert r.f.session.said.reply == "0 \n1 \n2 \n3 \n"
+        assert reason_of(r) == "failed: the agent ended with exit status: 3; its stderr is in ${log}"
+        assert sigil.got(sigil.read_file(sigil.got(r.f.path.clone())?)?)?.contains("error: ")
+        let kept = sigil.got(sigil.read_file(log)?)?
+        assert kept.starts_with("older\n== ") && kept.contains("a secret token") && std.sys.Fs.lstat(log)?.mode & 0o777u16 == 0o600
+        let shell = quiet()
+        let c = sigil.Config { agents: [sigil.Agent { id: "mine", command: l.command.clone(), args: l.args.clone() }] }
+        assert status(d.paths, mut shell, c, "mine") is .Failed { .. }
+        c.agents[0].args = []
+        assert status(d.paths, mut shell, c, "mine") == .Untried
+        let _ = run(d, d.launch(""), question(d)?)?
+        assert status(d.paths, mut shell, c, "mine") is .Worked { .. }
+    }
+}
+
+test "a stop cancels the turn, and an agent that ignores it loses its whole group" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let r = run(d, d.launch("--wait"), question(d)?, "started")?
+        assert reason_of(r) == "cancelled" && r.f.session.said.activity == [Activity.CancelSent] && !r.f.timed_out
+        assert !std.sys.Fs.exists(acp_file(d.paths, "mine"))?
+
+        let pids = std.path.join(d.root, "pids")
+        let began = std.sys.Clock.now()
+        let r = run(d, d.launch("--hang --stubborn --child ${pids}"), question(d)?, "thinking")?
+        assert std.sys.Clock.now() - began < 4_000_000_000
+        assert reason_of(r) == "cancelled" && r.f.session.said.activity == [Activity.CancelSent, Activity.Killed]
+        for pid in sigil.got(sigil.read_file(pids)?)?.split(" ") { assert is_gone(pid.parse_u64()?) }
+
+        // An agent that ends well can still leave a child behind.
+        let _ = run(d, d.launch("--child ${pids}"), question(d)?)?
+        for pid in sigil.got(sigil.read_file(pids)?)?.split(" ") { assert is_gone(pid.parse_u64()?) }
+
+        // A deadline is a stop too, also while a large prompt waits for an agent that reads nothing.
+        let a = Ask.new("x".repeat(1_000_000), d.paths.notes)?
+        a.timeout_ns = .Some(700_000_000)
+        let shell = quiet()
+        let l = Launch { command: "/bin/sleep", args: ["60"], ..d.launch("") }
+        provide { Caller.Alone } { assert (try ask(d.paths, mut shell, l, a)) is .Err(.Stopped { .. }) }
+    }
+}
+
+test "agents without Claude's switch enter their read-only mode before any prompt" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let record = std.path.join(d.root, "sent")
+        for (flags, method) in [("--modes", "session/set_config_option"), ("--legacy-modes", "session/set_mode")] {
+            sigil.remove_file(record)?
+            let _ = run(d, d.launch("${flags} --record ${record}"), question(d)?)?
+            assert methods(record)? == ["initialize", "session/new", method.clone(), "session/prompt"]
+            sigil.remove_file(record)?
+            let refused = try run(d, d.launch("${flags} --refuse-mode --record ${record}"), question(d)?)
+            let .Err(e) = refused else { std.test.fail_msg("ran"); return }
+            assert "${e}".contains("would not switch to its read-only") && "${e}".contains("not today")
+            assert !methods(record)?.contains("session/prompt")
+        }
+        for l in [Launch { agent: "claude", ..d.launch("--modes --record ${record}") }, Launch { args: ["--modes", "--record", record.clone(), "--claude-code-acp"], ..d.launch("") }] {
+            sigil.remove_file(record)?
+            let _ = run(d, l, question(d)?)?
+            assert methods(record)? == ["initialize", "session/new", "session/prompt"]
+            assert sigil.got(sigil.read_file(record)?)?.contains(r#""settingSources":[]"#)
+        }
+    }
+}
+
+test "a run picks its model and then an effort that model takes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let record = std.path.join(d.root, "sent")
+        let a = question(d)?
+        a.tuning = sigil.Tuning { model: .Some("deep"), effort: .Some("high") }
+        let _ = run(d, d.launch("--options --record ${record}"), a)?
+        assert methods(record)? == ["initialize", "session/new", "session/set_config_option", "session/set_config_option", "session/prompt"]
+        for (model, effort, why) in [("fast", "low", "no effort choice, so no effort \"low\""), ("huge", "low", "no model \"huge\"; pick another in Settings"), ("deep", "max", "no effort \"max\"")] {
+            a.tuning = sigil.Tuning { model: .Some(model.clone()), effort: .Some(effort.clone()) }
+            let .Err(e) = (try run(d, d.launch("--options"), a)) else { std.test.fail_msg("ran"); return }
+            assert "${e}".contains(why)
+        }
+        provide { Caller.Alone } {
+            let shell = quiet()
+            let o = discover(d.paths, mut shell, d.launch("--options"))?
+            assert [m.value.clone() for m in o.models] == ["default", "fast", "deep"]
+            assert o.efforts_for(.Some("fast")).is_empty() && o.efforts_for(.Some("deep")).len() == 2 && o.efforts_for(.None).len() == 2
+            assert cached_options(d.paths, "mine") == Option.Some(o.clone())
+            let many = discover(d.paths, mut shell, d.launch("--options --models 40"))?
+            assert many.models.len() == 40 && many.efforts.len() == 2 && many.efforts_for(.Some("m3")).len() == 2
+            assert discover(d.paths, mut shell, d.launch(""))?.models.is_empty()
+        }
+    }
+}
+
+test "a check says who answered, and gives up on a silent agent" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let shell = quiet()
+        let pids = std.path.join(d.root, "pids")
+        provide { Caller.Alone } {
+            let c = check(d.paths, mut shell, d.launch(""), 10)?
+            assert c.name == Option.Some("Fake") && c.version == Option.Some("1.2") && c.protocol.encode() == "1" && c.auth_methods == ["login"]
+            let .Err(e) = (try check(d.paths, mut shell, d.launch("--silent --child ${pids}"), 1)) else { std.test.fail_msg("answered"); return }
+            assert "${e}" == "agent mine: no answer to initialize within 1 s, so Sigil stopped it"
+            for pid in sigil.got(sigil.read_file(pids)?)?.split(" ") { assert is_gone(pid.parse_u64()?) }
+            let .Err(e) = (try check(d.paths, mut shell, Launch { command: "/usr/bin/false", ..d.launch("") }, 5)) else { std.test.fail_msg("answered"); return }
+            assert "${e}".contains("exit status: 1")
+        }
+    }
+}
+
+test "an unattended run stays in the notes and returns only the final message" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = den(t.path())?
+        let shell = quiet()
+        let notes = d.paths.notes.clone()
+        let cases: Vec<(Vec<str>, str, u64, str)> = [
+            (["--narrate", "--reply", "done"], notes.clone(), 9000, "done")
+            (["--narrate", "--reply", " "], notes.clone(), 9000, "the agent returned no final message")
+            (["--stop-reason", "refusal"], notes.clone(), 9000, "the agent stopped with refusal")
+            ([], d.root.clone(), 9000, "must be inside notes/")
+            (["--wait"], notes.clone(), 300, "the agent timed out")
+            (["--silent"], notes.clone(), 300, "the agent timed out")
+        ]
+        for c in cases {
+            let said = provide { Caller.Alone } {
+                match try ask_unattended(d.paths, mut shell, d.config(c.0), "mine", "go", c.1, c.2 * 1_000_000) { .Ok(s) => s.clone(), .Err(e) => "${e}" }
+            }
+            assert said.contains(c.3)
+        }
+        assert sigil.markdown_below(d.paths.notes)?.is_empty()
+    }
+}

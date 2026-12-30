@@ -1,0 +1,79 @@
+namespace sigil.summary
+
+test "text from the model shows on one line, cut at a word" {
+    assert short(" Ship\tthe\n plugin ", TITLE) == Option.Some("Ship the plugin") && short(" \u{7} ", TITLE).is_none()
+    assert short("Answer Priya about the retry policy today", 20) == Option.Some("Answer Priya about…")
+    let long = "ask the platform team which bucket policy covers the archive and whether retention needs a ticket first"
+    let next = short(long, NEXT) ?? ""
+    assert next.char_count() <= NEXT && next.len() > 40 && next.ends_with("…") && long[next.len() - "…".len()..].starts_with(" ")
+    assert short("приветствие", 5) == Option.Some("прив…")
+}
+
+test "a thread's dates are its notes, each once, and a full one keeps the user's own" {
+    let c = Cites.new(note("a", "2026-11-10T09:00:00Z"))
+    c.add(note("g", "2026-11-12T09:00:00Z"))
+    c.add(note("a", "2026-11-10T09:00:00Z"))
+    assert c.len() == 2 && c.since() == at("2026-11-10T09:00:00Z") && c.last() == at("2026-11-12T09:00:00Z")
+    let full = Cites.new(session_note("first", "2026-01-01T00:00:00Z"))
+    full.add(note("mine", "2026-01-02T00:00:00Z"))
+    for i in 0..60u64 { full.add(session_note("s${i}", "2026-03-${10 + i % 20}T00:00:00Z")) }
+    assert full.len() == MAX_CITES && full.has_capture() && full.since() == at("2026-01-01T00:00:00Z")
+}
+
+/// One thread on note a, one on a and b, each in its own stream.
+fn shared() -> State needs { std.sys.Clock } fails { sigil.Refused } {
+    let st = State {}
+    let _ = hear(mut st, r#"{"streams": [{"id": "~1", "name": "Alone", "cite": ["n1"]}, {"id": "~2", "name": "Shared", "gist": "both", "status": "parked", "cite": ["n2"]}],
+        "threads": [{"id": "+1", "title": "Only on a", "status": "doing", "with": "Noor", "stream": "~1", "due": "2026-11-13", "next": "ask", "cite": ["n1"]}, {"id": "+2", "title": "On a and b", "status": "dropped", "stream": "~2", "cite": ["n1", "n2"]}],
+        "now": "+1", "plan": {"day": "2026-11-10", "items": ["+1", "+2"]}}"#, [note("a", "2026-11-10T09:00:00Z"), note("b", "2026-11-10T10:00:00Z")])?
+    st
+}
+
+fn keys(all: Vec<NoteKey>) -> Set<NoteKey> {
+    let out = Set.new<NoteKey>()
+    for k in all { let _ = out.insert(k.clone()) }
+    out
+}
+
+test "a missing note takes along what rested on it alone" {
+    provide { std.sys.Clock.Fixed } {
+        let st = shared()?
+        let (a, b) = (note("a", "").key, note("b", "").key)
+        assert !prune_missing(mut st, keys([a.clone(), b.clone()])) && prune_missing(mut st, keys([b.clone()]))
+        assert [t.title.clone() for t in st.threads] == ["On a and b"] && st.threads[0].cites.len() == 1 && [x.name.clone() for x in st.streams] == ["Shared"]
+        assert st.focus.is_none() && sigil.got(st.plan.clone())?.items == [st.threads[0].id] && st.reduced.lookup(a).is_none() && st.reduced.lookup(b).is_some()
+        assert read_state(state_json(st)) == Option.Some(st)
+    }
+}
+
+test "the state file reads back, format 5 too, and anything unsound reads as none" {
+    provide { std.sys.Clock.Fixed } {
+        let st = shared()?
+        let text = state_json(st)
+        assert read_state(text) == Option.Some(st) && text.contains("\"format\": 6")
+        let older = read_state(text.replace("\"format\": 6", "\"format\": 5").replace("\"status\": \"parked\"", "\"was\": \"parked\""))
+        assert sigil.got(older)?.streams.all({ x => !x.parked })
+        for (old, new) in [
+            ("\"format\": 6", "\"format\": 4"), ("\"title\": \"Only on a\"", "\"title\": \"two\\nlines\""), ("\"title\": \"Only on a\"", "\"title\": \"\""), ("\"next\": \"ask\"", "\"next\": \"two\\nlines\"")
+            ("\"next_thread\": 3", "\"next_thread\": 2"), ("\"due\": \"2026-11-13\"", "\"due\": \"soon\"")
+        ] {
+            let broken = text.replace(old, new)
+            assert broken != text && read_state(broken).is_none()
+        }
+        assert read_state("format: 5\nlines: []\n").is_none() && read_state("").is_none()
+        // A next step saved before the cap loads cut.
+        let wordy = std.text.join(Vec.filled(20, "words"), " ")
+        let cut_next = sigil.got(read_state(text.replace("\"next\": \"ask\"", "\"next\": \"${wordy}\"")))?.threads[0].next.clone() ?? ""
+        assert cut_next.ends_with("…") && cut_next.char_count() <= NEXT
+    }
+}
+
+test "the state file the Rust app writes reads" {
+    provide { std.sys.Clock.Fixed } {
+        let st = sigil.got(read_state(r#"{"format": 6, "updated": "2026-11-13T09:30:00Z", "reduced": [{"key": {"id": "01KA0000000000000000000001"}, "stamp": "2026-11-13T09:00:00.123456789Z"}],
+            "attempted": null, "next_thread": 4, "next_stream": 2, "focus": null, "plan": null, "streams": [{"id": 1, "name": "Relay", "gist": null, "status": "parked"}],
+            "threads": [{"id": 1, "title": "Deploy", "status": {"done": {"on": "2026-11-13", "by": "agent"}}, "with": {"person": "Noor"}, "stream": 1, "next": null, "due": "2026-11-14",
+            "cites": [{"key": {"path": "a.md"}, "at": "2026-11-13T09:00:00Z", "author": "user"}]}]}"#))?
+        assert st.threads[0].status == Status.Done { on: day("2026-11-13")?, by: .Agent } && st.threads[0].ball == Ball.Person { name: "Noor" } && st.streams[0].parked && st.reduced.len() == 1
+    }
+}

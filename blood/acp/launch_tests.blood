@@ -1,0 +1,120 @@
+namespace sigil.acp
+
+priv fn program(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, name)
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\nprintf '%s\\n' \"$$*\"\n"))?
+    set_mode(path, 0o755)?
+    path
+}
+
+priv fn agent(command: str) -> sigil.KnownAgent { sigil.KnownAgent { agent: sigil.Agent { id: "mine", command: command.clone(), args: ["--flag"] }, label: "mine" } }
+
+priv fn why(f: Fence, path: str) -> str needs { std.sys.Fs } { match try f.read(path) { .Ok(s) => "ok ${s}", .Err(e) => e.why.clone() } }
+
+test "reads stay inside the notes and the cwd, wherever a path really leads" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let root = std.sys.Fs.resolve(t.path())?
+        let (notes, cwd, out) = ("${root}/notes", "${root}/cwd", "${root}/notes-other")
+        for d in [notes.clone(), cwd.clone(), out.clone()] { sigil.make_dir(d)? }
+        for (path, text) in [("${notes}/a.md", "note"), ("${cwd}/seed.txt", "seed"), ("${out}/s", "secret")] { sigil.write_over(path, text)? }
+        std.sys.Fs.symlink("${out}/s", "${notes}/link")?
+        std.sys.Fs.symlink(out, "${notes}/dir")?
+        std.sys.Fs.symlink("${notes}/a.md", "${out}/back")?
+        std.sys.Fs.write("${notes}/raw", [0xffu8, 0xfe])?
+        sigil.write_over("${notes}/big", "x".repeat(READ_CAP + 1))?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["${notes}/fifo"], ..std.sys.command("/usr/bin/mkfifo") })?
+
+        let both = Fence.new(.NotesAndCwd, notes, cwd)
+        assert why(both, "${notes}/a.md") == "ok note" && why(both, "${cwd}/seed.txt") == "ok seed" && why(both, "${cwd}/../notes/a.md") == "ok note" && why(both, "${out}/back") == "ok note"
+        for path in ["${out}/s", "${notes}/link", "${notes}/dir/s", "${notes}/../notes-other/s", "/etc/hosts"] { assert why(both, path) == "it is outside notes/ and the session cwd" }
+        assert why(both, "notes/a.md") == "the path is not absolute" && why(both, "${notes}/gone").starts_with("it cannot be resolved: ")
+        assert why(both, "${notes}/fifo") == "it is not a regular file" && why(both, notes) == "it is not a regular file"
+        assert why(both, "${notes}/big") == "it is larger than 4 MB" && why(both, "${notes}/raw") == "it is not UTF-8 text"
+        let only = Fence.new(.NotesOnly, notes, cwd)
+        assert why(only, "${notes}/a.md") == "ok note" && why(only, "${cwd}/seed.txt") == "it is outside notes/"
+    }
+}
+
+test "a command is found on the profile's PATH, the process's, then the login shell's" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let root = std.sys.Fs.resolve(t.path())?
+        let found = program(root, "shim-agent")?
+        // A login shell that greets, and counts how often it is asked.
+        let zsh = "${root}/shell"
+        std.sys.Fs.write(zsh, std.bytes.of_str("#!/bin/sh\necho x >> '${root}/asked'\necho welcome\nPATH='${root}' ; eval \"$$4\"\n"))?
+        set_mode(zsh, 0o755)?
+        let shell = Shell.of([("PATH", "/usr/bin:/bin"), ("SHELL", zsh.clone())])
+        let l = launch(mut shell, agent("shim-agent"))?
+        assert l.command == found && l.args == ["--flag"] && l.env == [("PATH", root.clone())]
+        // The answer is kept, and a path or a pinned PATH never asks.
+        let pinned = agent("shim-agent")
+        pinned.agent.env = [sigil.EnvVar { name: "PATH", value: .Plain { v: "/nowhere" } }]
+        for (k, said) in [(agent("no-such-agent"), "it is not on PATH or your login shell's PATH"), (agent("/nowhere/x"), "no such file"), (pinned, "it is not on PATH"), (agent("/etc/hosts"), "it is not an executable file")] {
+            let .Err(e) = (try launch(mut shell, k)) else { std.test.fail_msg("found"); return }
+            assert "${e}" == "agent mine: cannot run its command ${k.agent.command}: ${said}"
+        }
+        assert sigil.read_file("${root}/asked")? == Option.Some("x\n")
+        let off = Shell.of([("PATH", "/usr/bin"), ("SHELL", zsh.clone()), ("SIGIL_LOGIN_PATH", "off")])
+        assert (try launch(mut off, agent("shim-agent"))).is_err()
+
+        // What an adapter needs installed is looked for too.
+        let needy = agent("/bin/sh")
+        needy.needs_program = .Some("shim-agent")
+        assert launch(mut shell, needy)?.env == [("PATH", root.clone())]
+        needy.needs_program = .Some("no-such-pi")
+        assert (try launch(mut shell, needy)).is_err()
+    }
+}
+
+test "a login shell that hangs is given up on" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let sh = "${t.path()}/shell"
+        std.sys.Fs.write(sh, std.bytes.of_str("#!/bin/sh\necho $$$$ > '${t.path()}/pid'\nsleep 60\n"))?
+        set_mode(sh, 0o755)?
+        let began = std.sys.Clock.now()
+        let shell = Shell.of([("SHELL", sh.clone())])
+        assert login_path(mut shell).is_none() && std.sys.Clock.now() - began < 5_000_000_000
+        assert is_gone(sigil.got(sigil.read_file("${t.path()}/pid")?)?.trim().parse_u64()?)
+    }
+}
+
+test "pi gets a wrapper with read-only tools unless the profile picks its own" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let bin = "${std.sys.Fs.resolve(t.path())?}/bin's"
+        sigil.make_dir(bin)?
+        let _ = program(bin, "pi")?
+        let d = den(t.path())?
+        let shell = Shell.of([("PATH", bin.clone())])
+        let l = Launch { agent: "pi", command: "/usr/bin/npx", args: ["--yes", "pi-acp@0.0.35"] }
+        let script = sigil.got(pi_wrapper(d.paths, mut shell, l)?)?
+        assert std.sys.Fs.lstat(script)?.mode & 0o777u16 == 0o700
+        let out = std.sys.Process.run(std.sys.Command { args: ["--mode", "rpc"], ..std.sys.command(script) })?
+        assert out.stdout == "${PI_FLAGS} --mode rpc\n"
+        l.env = [("PI_ACP_PI_COMMAND", "/custom/pi")]
+        assert pi_wrapper(d.paths, mut shell, l)?.is_none() && pi_wrapper(d.paths, mut shell, d.launch(""))?.is_none()
+    }
+}
+
+test "a secret reads back however security prints it" {
+    assert read_secret("password: \"abc\"d\"\n") == Option.Some("abc\"d") && read_secret("password: \"0x41\"") == Option.Some("0x41")
+    assert read_secret("password: 0x70C3A4  \"p\\303\\244\"\n") == Option.Some("pä") && read_secret("password: 0xFF  \"\\377\"\n").is_none()
+}
+
+test "the login path is what stands between the marks" {
+    assert between_marks("hello\n__SIGIL_PATH__/a:/b__SIGIL_PATH__bye") == Option.Some("/a:/b")
+    for s in ["", "__SIGIL_PATH__", "__SIGIL_PATH____SIGIL_PATH__", "/a:/b"] { assert between_marks(s).is_none() }
+}
+
+test "a read can ask for some lines" {
+    let text = "one\ntwo\nthree\nfour"
+    let cases: Vec<(Option<u64>, Option<u64>, str)> = [(.None, .None, text.clone()), (.Some(2), .Some(2), "two\nthree\n"), (.Some(0), .Some(1), "one\n"), (.Some(4), .None, "four"), (.Some(9), .None, ""), (.None, .Some(0), "")]
+    for c in cases { assert some_lines(text, c.0, c.1) == c.2 }
+}

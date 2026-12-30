@@ -1,0 +1,96 @@
+namespace sigil.summary
+
+/// Friday evening.
+priv const NOW: str = "2026-11-20T20:00:00Z"
+
+fn names(rows: Vec<StreamRow>) -> Vec<str> { [r.name.clone() for r in rows] }
+fn titles(rows: Vec<ThreadRow>) -> Vec<str> { [r.title.clone() for r in rows] }
+
+test "a thread rests after seven quiet days, and one only an agent tells of leaves after two" {
+    provide { std.sys.Clock.Fixed } {
+        let st = State {}
+        let _ = hear(mut st, opens("Pricing page copy"), [note("a", "2026-11-12T09:00:00Z")])?
+        let _ = hear(mut st, opens("Northwind invoice export"), [note("b", "2026-11-13T09:00:00Z")])?
+        let _ = hear(mut st, opens("Session chore"), [session_note("c", "2026-11-18T20:00:01Z")])?
+        let b = brief_of(st, at(NOW), [])
+        assert names(b.streams) == ["Northwind invoice export"] && titles(b.resting) == ["Session chore", "Pricing page copy"]
+        // A resting thread carries no day count to feel bad about.
+        assert b.resting[1].meta.is_empty() && !b.resting[0].yours
+        let later = brief_of(st, at("2026-11-20T20:00:01Z"), [])
+        assert titles(later.resting) == ["Pricing page copy"] && !later.headline.contains("agent")
+    }
+}
+
+test "what landed shows for a week, newest first, and what was dropped never does" {
+    provide { std.sys.Clock.Fixed } {
+        let st = State {}
+        for (title, when) in [("Older done", "2026-11-13T09:00:00Z"), ("Router race fixed", "2026-11-14T09:00:00Z"), ("Retry policy answered", "2026-11-19T09:00:00Z"), ("Draft restore fixed", "2026-11-20T09:00:00Z"), ("Old idea", "2026-11-20T10:00:00Z")] {
+            let _ = hear(mut st, opens(title), [note("open", "2026-11-10T09:00:00Z")])?
+            let id = st.threads[st.threads.len() - 1].id
+            let how = if title == "Old idea" { "dropped" } else { "done" }
+            let _ = hear(mut st, "{\"threads\": [{\"id\": \"${id}\", \"status\": \"${how}\", \"cite\": [\"n1\"]}]}", [note(title, when)])?
+        }
+        let b = brief_of(st, at(NOW), [])
+        assert [(x.title.clone(), x.when.clone()) for x in b.landed] == [("Draft restore fixed", "today"), ("Retry policy answered", "yesterday"), ("Router race fixed", "Sat")]
+        assert !b.to_text().contains("Old idea") && !b.to_text().contains("Older done")
+    }
+}
+
+test "streams say who has the ball, and the arrows walk through the open one" {
+    provide { std.sys.Clock.Fixed } {
+        let st = State {}
+        let _ = hear(mut st, r#"{"streams": [{"id": "~1", "name": "Reporting speed-up", "gist": "Prep the shadow test", "cite": ["n1"]}, {"id": "~2", "name": "Integrations", "gist": "CSV in review", "cite": ["n1"]}, {"id": "~3", "name": "Codebase cleanup", "cite": ["n1"]}],
+            "threads": [{"id": "+1", "title": "Shadow testing", "status": "open", "with": "you", "stream": "~1", "due": "2026-11-20", "cite": ["n1"]}, {"id": "+2", "title": "CSV import", "status": "open", "with": "Noor", "stream": "~2", "cite": ["n1"]},
+            {"id": "+3", "title": "Mappers refactor", "status": "open", "with": "you", "stream": "~2", "cite": ["n1"]}, {"id": "+4", "title": "Tests review", "status": "open", "with": "agent", "stream": "~3", "cite": ["n1"]},
+            {"id": "+5", "title": "Auth cleanup", "status": "open", "with": "agent", "stream": "~3", "cite": ["n1"]}]}"#, [note("day", "2026-11-20T18:00:00Z")])?
+        let b = brief_of(st, at(NOW), [])
+        assert b.headline == "Fri evening · 1 due · 2 with agents"
+        assert [(r.name.clone(), r.meta.clone(), r.yours) for r in b.streams] == [("Reporting speed-up", "due today", true), ("Integrations", "Noor · you", true), ("Codebase cleanup", "2 agents", false)]
+        assert b.pickable(.None, false) == [SummaryPick.Stream { id: s(1) }, .Stream { id: s(2) }, .Stream { id: s(3) }]
+        let open = b.pickable(.Some(s(2)), false)
+        assert open.len() == 5 && open[2] == SummaryPick.Thread { id: t(3) }
+    }
+}
+
+test "a parked stream leaves the active ones with all its threads" {
+    provide { std.sys.Clock.Fixed } {
+        let st = three_streams()?
+        let _ = hear(mut st, r#"{"streams": [{"id": "s2", "status": "parked", "cite": ["n1"]}]}"#, [note("pause", "2026-11-12T09:00:00Z")])?
+        let b = brief_of(st, at("2026-11-30T09:00:00Z"), [])
+        assert b.streams.is_empty() && names(b.parked) == ["Beta"] && titles(b.parked[0].threads) == ["B work"] && b.resting.len() == 2 && !b.is_empty()
+        assert b.has_stream(s(2)) && b.parent_stream(t(2)) == Option.Some(s(2)) && sigil.got(b.thread(t(2)))?.title == "B work" && b.to_text().contains("Parked: Beta\n")
+        assert !b.pickable(.None, false).contains(SummaryPick.Stream { id: s(2) })
+        let open = b.pickable(.Some(s(2)), true)
+        assert open.slice(open.len() - 2, open.len()) == [SummaryPick.Stream { id: s(2) }, .Thread { id: t(2) }]
+    }
+}
+
+test "the text, the header and the links from notes to streams" {
+    provide { std.sys.Clock.Fixed } {
+        let st = State {}
+        let _ = hear(mut st, r#"{"streams": [{"id": "~1", "name": "Plugin", "cite": ["n1"]}], "threads": [{"id": "+1", "title": "Benchmark the plugin", "status": "open", "stream": "~1", "cite": ["n1"]}, {"id": "+2", "title": "Router race fixed", "status": "done", "cite": ["n1"]}]}"#, [note("a", "2026-11-20T09:00:00Z")])?
+        let p = publish(st, at(NOW), ["claude-code in northwind"])
+        let text = p.brief.to_text()
+        assert text.starts_with("Fri evening · 1 landed this week") && text.contains("Waiting\n  claude-code in northwind is waiting on you.\n") && text.contains("Plugin · you\n") && text.contains("Landed: Router race fixed · today")
+        assert p.as_of == Option.Some("09:00") && p.note_streams.lookup(note("a", "").key) == Option.Some("Plugin")
+        assert !p.pending(note("a", "").key, at("2026-11-20T09:00:00Z")) && p.pending(note("a", "").key, at("2026-11-20T09:30:00Z")) && p.pending(note("b", "").key, at(NOW))
+        assert publish(st, at("2026-11-23T09:00:00Z"), []).panel_date == Option.Some("20 Nov 2026 · 09:00") && brief_of(State {}, at(NOW), []).to_text().ends_with("Nothing open.\n")
+    }
+}
+
+test "a due day is said gently" {
+    let today = day("2026-11-20")?
+    for (due, said) in [("2026-11-20", "due today"), ("2026-11-21", "due tomorrow"), ("2026-11-24", "due Tue"), ("2026-12-04", "due 4 Dec"), ("2026-11-19", "from Thu"), ("2026-11-10", "from 10 Nov")] { assert when_due(day(due)?, today) == said }
+}
+
+test "the hooks say when they run next" {
+    assert [l.text.clone() for l in hook_lines([("Morning brief", "08:30", .None), ("Changelog", "18:00", .Some("tomorrow"))])] == ["Morning brief at 8:30.", "Changelog at 18:00 tomorrow."]
+    assert [l.text.clone() for l in hook_lines([])] == ["No hooks scheduled."]
+}
+
+test "a time reads with an offset, without one, or as a date" {
+    provide { std.sys.Clock.Fixed } {
+        for (text, same) in [("2026-11-13 09:00", "2026-11-13T09:00:00Z"), ("2026-11-13T19:00", "2026-11-13T19:00:00Z"), ("2026-11-13T19:00:05+02:00", "2026-11-13T17:00:05Z"), ("2026-11-13", "2026-11-13T00:00:00Z"), (" 2026-11-13T19:00+01:00[Europe/Berlin] ", "2026-11-13T18:00:00Z")] { assert parse_now(text)? == at(same) }
+        for bad in ["yesterday-ish", "", "2026-13-01", "2026-11-13 9:00", "2026-11-13T25:00", "2026-11-13T19:00 tomorrow", "2026-11-1é 19:00"] { assert (try parse_now(bad)).is_err() }
+    }
+}

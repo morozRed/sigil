@@ -1,0 +1,71 @@
+/// What an agent may read. Sigil only answers what the agent asks over the protocol, so this is
+/// not a sandbox: an agent that reads through its own tools never asks.
+namespace sigil.acp
+
+/// The most an agent may read in one `fs/read_text_file`.
+pub const READ_CAP: u64 = 4_194_304
+
+@derive(Eq)
+pub enum Verdict { Allow, Deny { why: str } }
+
+pub const NO_PERMISSION: str = "Sigil runs agents read-only and refuses every permission request"
+
+/// The folders one run may read, resolved once.
+pub struct Fence { priv rule: sigil.Policy, priv roots: Vec<str> }
+
+pub fn Fence.new(rule: sigil.Policy, notes: str, cwd: str) -> Fence needs { std.sys.Fs } {
+    let wanted: Vec<str> = if rule == .NotesOnly { [notes.clone()] } else { [notes.clone(), cwd.clone()] }
+    let roots: Vec<str> = []
+    for dir in wanted { if (try std.sys.Fs.resolve(dir)) is .Ok(real) { roots.push(real.clone()) } }
+    Fence { rule, roots: move roots }
+}
+
+/// Whether `path` is `dir` or below it. Both are resolved.
+pub fn is_inside(path: str, dir: str) -> bool {
+    path == dir || dir == "/" || (path.starts_with(dir) && path.byte(dir.len()) == '/')
+}
+
+priv fn Fence.holds(f: Fence, real: str) fails { sigil.Refused } {
+    for root in f.roots { if is_inside(real, root) { return } }
+    fail sigil.Refused { why: if f.rule == .NotesOnly { "it is outside notes/" } else { "it is outside notes/ and the session cwd" } }
+}
+
+/// The text of a regular file inside the roots, or why it is refused.
+pub fn Fence.read(f: Fence, path: str) -> str needs { std.sys.Fs } fails { sigil.Refused } {
+    if !path.starts_with("/") { fail sigil.Refused { why: "the path is not absolute" } }
+    let real = resolved(path)?
+    f.holds(real)?
+    // Opening a FIFO this way returns at once instead of waiting for a writer.
+    let fd = std.sys.Fs.open(real, .ReadNonBlockNoFollow) catch { e => fail sigil.Refused { why: "it cannot be opened: ${e.kind.message()}" } }
+    defer std.sys.Fs.close_quiet(move fd)
+    let opened = std.sys.Fs.stat_fd(fd) catch { e => fail unreadable(e) }
+    if !(opened.kind is .File) { fail sigil.Refused { why: "it is not a regular file" } }
+    // A folder on the path may have become a symlink since it was resolved, so the check that
+    // counts is on the open file: it must still be what stands at a resolved path in the roots.
+    let again = resolved(path)?
+    f.holds(again)?
+    let there = std.sys.Fs.lstat(again) catch { e => fail unreadable(e) }
+    if there.inode != opened.inode || there.inode_hi != opened.inode_hi || there.dev != opened.dev {
+        fail sigil.Refused { why: "it changed while it was opened" }
+    }
+    if opened.len > READ_CAP { fail too_big() }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, READ_CAP) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail too_big()
+        std.sys.IoError { kind, .. } => fail sigil.Refused { why: "it cannot be read: ${kind.message()}" }
+    }
+    bytes.to_str() catch { std.Malformed { .. } => fail sigil.Refused { why: "it is not UTF-8 text" } }
+}
+
+/// `resolve` accepts a missing last part, and a missing file must be refused here.
+priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { sigil.Refused } {
+    let real: Result<str, std.sys.IoError> = try {
+        let real = std.sys.Fs.resolve(path)?
+        if !std.sys.Fs.exists(real)? { fail std.sys.io(.NotFound, path) }
+        real
+    }
+    match real { .Ok(real) => real.clone(), .Err(e) => fail sigil.Refused { why: "it cannot be resolved: ${e.kind.message()}" } }
+}
+
+priv fn unreadable(e: std.sys.IoError) -> sigil.Refused { sigil.Refused { why: "it cannot be read: ${e.kind.message()}" } }
+
+priv fn too_big() -> sigil.Refused { sigil.Refused { why: "it is larger than ${READ_CAP / 1_048_576} MB" } }

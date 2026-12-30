@@ -1,0 +1,73 @@
+/// Whether an agent can work: is its command found, and how did its last real run end.
+///
+/// The client records an outcome at the end of every check and every ask. It is stored with a
+/// fingerprint of the profile, so an old failure stops showing once the user edits the profile.
+namespace sigil.acp
+
+@derive(Eq)
+pub enum AgentStatus {
+    /// No such agent, or its command is not found. The reason says which.
+    NotFound { why: str },
+    /// Found, but never run with this profile.
+    Untried,
+    Worked { at: std.time.Timestamp },
+    /// `why` is one short line.
+    Failed { at: std.time.Timestamp, why: str },
+}
+
+@derive(std.Json)
+priv struct Recorded { fingerprint: str, at: str, failure: Option<str> }
+
+priv fn acp_file(p: sigil.Paths, name: str) -> str { std.path.join(p.state, "acp/${name}.json") }
+
+/// A search of `PATH` and one small read. On a missing bare command it may start the login shell,
+/// so call it off the UI thread.
+pub fn status(p: sigil.Paths, mut shell: Shell, c: sigil.Config, id: str) -> AgentStatus needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(known) = c.agent(id) else { return .NotFound { why: "no agent ${id}" } }
+    let command = match try locate_known(mut shell, known) {
+        .Ok(found) => found.command.clone()
+        .Err(e) => return .NotFound { why: first_line("${e}") }
+    }
+    let last: Option<Recorded> = read_state(acp_file(p, id))
+    let .Some(r) = last else { return .Untried }
+    let .Ok(at) = (try std.time.parse_rfc3339(r.at)) else { return .Untried }
+    if r.fingerprint != fingerprint(id, command, known.agent.args) { return .Untried }
+    match r.failure { .None => .Worked { at }, .Some(why) => .Failed { at, why: why.clone() } }
+}
+
+/// A cached file, or nothing when it is missing or unreadable: every one of these can be made again.
+priv fn read_state<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    let .Ok(.Some(text)) = (try sigil.read_file(path)) else { return .None }
+    (try std.json.decode<T>(text)).ok()
+}
+
+/// A failed write is ignored: the run's own result is what callers see.
+priv fn record(p: sigil.Paths, l: Launch, failure: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let r = Recorded {
+        fingerprint: fingerprint(l.agent, l.command, l.args)
+        at: std.time.format_rfc3339(std.sys.Clock.wall())
+        failure: match failure { .Some(why) => .Some(first_line(why)), .None => .None }
+    }
+    let path = acp_file(p, l.agent)
+    let kept: Result<(), sigil.Trouble> = try {
+        sigil.make_dir(sigil.folder(path))?
+        sigil.write_over(path, std.json.encode(r))?
+    }
+    let _ = kept
+}
+
+/// FNV-1a over what decides which program runs. The policy is left out because an unattended run
+/// overrides it.
+@overflow(wrap)
+priv fn fingerprint(id: str, command: str, args: Vec<str>) -> str {
+    let hash: u64 = 0xcbf29ce484222325
+    let parts: Vec<str> = [id.clone(), command.clone()]
+    for a in args { parts.push(a.clone()) }
+    for part in parts {
+        for b in std.bytes.of_str(part) { hash = (hash ^ b.to_u64()) * 0x100000001b3 }
+        hash = hash * 0x100000001b3
+    }
+    let out = ""
+    for i in 0..16u64 { out.push_byte("0123456789abcdef".byte((hash >> (60 - i * 4)) & 15)) }
+    out
+}

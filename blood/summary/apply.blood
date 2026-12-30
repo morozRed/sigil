@@ -1,0 +1,96 @@
+/// How a checked reply changes the state.
+namespace sigil.summary
+
+/// Applies a reply that lands at `at`, and records the notes its batch read. A [[Delta]] is
+/// already checked against what the prompt showed, so this cannot fail. Ids come from the state's
+/// counters and cites count each note once, so a replay over the same notes repeats exactly.
+priv fn apply(mut s: State, d: Delta, at: std.time.Timestamp) {
+    for n in d.read { s.reduced.insert(n.cite.key.clone(), n.stamp) }
+    let new_streams = Map.new<u64, StreamId>()
+    for op in d.streams { apply_stream(mut s, op, mut new_streams) }
+    let went = Map.new<StreamId, StreamId>()
+    for m in d.merges {
+        let .Some(into) = stream_id(m.into, new_streams, went) else { continue }
+        merge(mut s, m.from, into, mut went)
+    }
+    let opened = Map.new<u64, ThreadId>()
+    for op in d.ops { apply_op(mut s, op, new_streams, went, mut opened) }
+    let id_of = Map.new<Handle, ThreadId>()
+    for t in s.threads { id_of.insert(Handle.Old { id: t.id }, t.id) }
+    for (key, id) in opened.entries() { id_of.insert(Handle.New { key }, id) }
+    match d.focus {
+        .Keep => ()
+        .Clear => s.focus = .None
+        .Set { v } => if id_of.lookup(v) is .Some(thread) { s.focus = .Some(Focus { thread, on: d.day }) }
+    }
+    match d.plan {
+        .Keep => ()
+        .Clear => s.plan = .None
+        .Set { v } => {
+            let items: Vec<ThreadId> = []
+            for h in v.items { if id_of.lookup(h) is .Some(id) { if !items.contains(id) { items.push(id) } } }
+            s.plan = .Some(Plan { day: v.day, items })
+        }
+    }
+    s.updated = .Some(at)
+}
+
+priv fn apply_stream(mut s: State, op: StreamOp, mut made: Map<u64, StreamId>) {
+    match op.stream {
+        .New { key } => {
+            let id = StreamId { n: s.next_stream }
+            s.next_stream += 1
+            made.insert(key, id)
+            s.streams.push(Stream { id, name: op.name.clone() ?? "", gist: changed(op.gist, .None), parked: op.parked ?? false })
+        }
+        .Old { id } => {
+            let .Some(i) = s.streams.find_index({ x => x.id == id }) else { return }
+            let old = s.streams[i].clone()
+            s.streams[i] = Stream { id, name: op.name.clone() ?? old.name, gist: changed(op.gist, old.gist), parked: op.parked ?? old.parked }
+        }
+    }
+}
+
+/// The stream a handle names now, following the merges so far. A merge never targets a stream
+/// already folded away, so this ends.
+priv fn stream_id(h: StreamHandle, made: Map<u64, StreamId>, went: Map<StreamId, StreamId>) -> Option<StreamId> {
+    let found = match h { .Old { id } => Option<StreamId>.Some(id), .New { key } => made.lookup(key) }
+    let .Some(id) = found else { return .None }
+    while went.lookup(id) is .Some(next) { id = next }
+    .Some(id)
+}
+
+/// Folds `from` into `into`, threads and all.
+priv fn merge(mut s: State, from: StreamId, into: StreamId, mut went: Map<StreamId, StreamId>) {
+    if from == into || s.stream(from).is_none() || s.stream(into).is_none() { return }
+    for i in 0..s.threads.len() { if s.threads[i].stream == Option.Some(from) { s.threads[i].stream = .Some(into) } }
+    s.streams.retain({ x => x.id != from })
+    went.insert(from, into)
+}
+
+priv fn apply_op(mut s: State, op: Op, made: Map<u64, StreamId>, went: Map<StreamId, StreamId>, mut opened: Map<u64, ThreadId>) {
+    let at = match op.thread {
+        .Old { id } => s.threads.find_index({ t => t.id == id }) ?? return
+        .New { key } => {
+            let id = ThreadId { n: s.next_thread }
+            s.next_thread += 1
+            opened.insert(key, id)
+            s.threads.push(Thread { id, title: "", status: .Open, cites: op.cites.clone() })
+            s.threads.len() - 1
+        }
+    }
+    let t = s.threads[at].clone()
+    if op.title is .Some(title) { t.title = title.clone() }
+    if op.status is .Some(status) { t.status = status }
+    if op.ball is .Some(ball) { t.ball = ball.clone() }
+    t.next = changed(op.next, t.next)
+    t.due = changed(op.due, t.due)
+    for cite in op.cites.all() { t.cites.add(cite) }
+    match op.stream {
+        .Keep => ()
+        .Clear => t.stream = .None
+        // A thread only sessions speak for never joins a stream of the user's.
+        .Set { v } => if t.cites.has_capture() && stream_id(v, made, went) is .Some(id) { if s.stream(id).is_some() { t.stream = .Some(id) } }
+    }
+    s.threads[at] = move t
+}

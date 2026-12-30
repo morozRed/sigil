@@ -1,0 +1,95 @@
+/// The environment agents start in, and the `PATH` a terminal has.
+///
+/// The app and launchd hooks start with `/usr/bin:/bin:/usr/sbin:/sbin`, so `npx`, `claude` and
+/// every `*-acp` program are invisible to them. Sigil asks the user's login shell, only when a
+/// bare command is not on the `PATH` it already has, and never writes the answer down.
+namespace sigil.acp
+
+/// An rc file that waits on a terminal must not hang a hook or the panel's worker.
+priv const PROBE_NS: u64 = 3_000_000_000
+/// A newly installed tool is found within a minute, and a missing one starts no shell per look.
+priv const REPROBE_NS: u64 = 60_000_000_000
+priv const MARK: str = "__SIGIL_PATH__"
+
+/// A snapshot of the process's variables, which a thread cannot read itself. Keep one for as long
+/// as you ask about agents: it remembers what the login shell said.
+pub struct Shell { priv vars: Vec<(str, str)>, priv asked: Option<Asked> = .None }
+
+priv struct Asked { at: u64, path: Option<str> }
+
+pub fn Shell.here() -> Shell needs { std.sys.Env } { Shell { vars: std.sys.Env.vars() } }
+
+pub fn Shell.of(move vars: Vec<(str, str)>) -> Shell { Shell { vars: move vars } }
+
+pub fn Shell.get(s: Shell, name: str) -> Option<str> {
+    for v in s.vars { if v.0 == name { return .Some(v.1.clone()) } }
+    .None
+}
+
+/// The variables with `more` put over them, as a child process takes them.
+priv fn child_env(s: Shell, more: Vec<(str, str)>) -> Vec<str> {
+    let out = ["${v.0}=${v.1}" for v in s.vars if !more.any({ m => m.0 == v.0 })]
+    for m in more { out.push("${m.0}=${m.1}") }
+    out
+}
+
+/// The login shell's `PATH`. `.None` when `$SHELL` is unset, the shell failed or took too long, or
+/// `SIGIL_LOGIN_PATH=off` says never to start one.
+priv fn login_path(mut s: Shell) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    if (s.get("SIGIL_LOGIN_PATH") ?? "") == "off" { return .None }
+    let now = std.sys.Clock.now()
+    if s.asked is .Some(Asked { at, path }) && now - at < REPROBE_NS { return path.clone() }
+    let path: Option<str> = match s.get("SHELL") {
+        .Some(program) => match try probe(program, child_env(s, [("TERM", "dumb")])) { .Ok(said) => between_marks(said), .Err(_) => .None }
+        .None => .None
+    }
+    s.asked = .Some(Asked { at: now, path: path.clone() })
+    path
+}
+
+/// `-i` because mise, asdf and nvm usually start in `.zshrc`, which a login-only shell skips. The
+/// marks strip whatever such a file prints.
+priv fn probe(program: str, move env: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stderr: .Null, ..std.sys.SpawnOptions.piped() }
+    let command = std.sys.Command { args: ["-l", "-i", "-c", "printf '${MARK}%s${MARK}' \"$$PATH\""], env: .Some(move env), ..std.sys.command(program) }
+    let child = std.sys.spawn_io(command, options)?
+    // The shell may leave children that hold the pipe, or never exit.
+    defer std.sys.IoChild.abort(move child)
+    let deadline = std.sys.Clock.now() + PROBE_NS
+    let said = std.bytes.Bytes.new()
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.io(.TimedOut, program) }
+        if child.read_stdout_within(mut said, deadline - now)? == 0 { break }
+    }
+    said.into_str_lossy()
+}
+
+/// The text between the first two marks, when there is any.
+priv fn between_marks(said: str) -> Option<str> {
+    let parts = said.split(MARK)
+    if parts.len() < 3 || parts[1].is_empty() { .None } else { .Some(parts[1].clone()) }
+}
+
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(std.sys.Fs.resolve(path) ?? return false) ?? return false
+    st.kind is .File && st.mode & 0o111u16 != 0
+}
+
+/// `command` on `search`, a `PATH`. One with a folder in its name is taken as it is.
+priv fn find_program(command: str, search: str) -> str needs { std.sys.Fs } fails { sigil.Refused } {
+    if command.contains("/") {
+        if is_program(command) { return command.clone() }
+        fail sigil.Refused { why: if std.sys.Fs.exists(command) ?? false { "it is not an executable file" } else { "no such file" } }
+    }
+    for dir in search.split(":") {
+        let path = std.path.join(if dir.is_empty() { "." } else { dir }, command)
+        if is_program(path) { return path }
+    }
+    fail sigil.Refused { why: "it is not on PATH" }
+}
+
+/// Whether a command runs as the profile's own `PATH`, or the process's, finds it.
+pub fn Shell.has(s: Shell, a: sigil.Agent) -> bool needs { std.sys.Fs } {
+    (try find_program(a.command, own_path(a) ?? s.get("PATH") ?? "")).is_ok()
+}
