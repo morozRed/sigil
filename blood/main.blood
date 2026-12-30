@@ -11,6 +11,7 @@ usage: sigil [COMMAND]
   show        Print a note
   rm          Move notes to the Trash
   summary     Print where things stand across all notes
+  projects    List and change your projects and focuses
   ask         Ask an agent, read-only, and keep the transcript
   agents      List, check and change the agents, and track their sessions
   sessions    List the Claude Code and Codex sessions
@@ -39,6 +40,7 @@ pub fn main() -> u8 needs { std.sys.Threads } {
             "rm" => sigil.index.rm(args)
             "index" => sigil.index.index(args)
             "summary" => sigil.summary.summary_command(args, waiting_now())
+            "projects" => projects_command(args)
             "ask" => sigil.acp.ask_command(args)
             "agents" if !args.is_empty() && args[0] == "track" => sigil.agents.track(args.slice(1, args.len()))
             "agents" => sigil.acp.agents_command(args)

@@ -35,6 +35,20 @@ impl Show for AgentTrouble {
     }
 }
 
+/// The trouble in words for the panel, which has one line and a reader who never typed a command.
+pub fn AgentTrouble.plain(t: AgentTrouble, k: sigil.KnownAgent) -> str {
+    match t {
+        .Command { command, reason, .. } => {
+            if command.contains("/") { return "${k.label} can’t start: ${command}: ${reason}" }
+            if command == "npx" { return "${k.label} needs Node.js, which isn’t installed" }
+            if k.built_in { "${k.label} isn’t installed on this Mac" } else { "${k.label} needs ${command}, which isn’t installed" }
+        }
+        .Secret { name, reason, .. } => "${k.label} can’t read ${name}: ${reason}"
+        .Agent { reason, .. } | .Stopped { reason, .. } => "${k.label}: ${reason}"
+        _ => "${t}"
+    }
+}
+
 /// The first line that says something. Enough of an error for one row of a list.
 priv fn first_line(text: str) -> str {
     for line in text.lines() { if !line.trim().is_empty() { return line.trim() } }

@@ -20,7 +20,12 @@ Ignore a session that says nothing of the work, such as a greeting, an error or 
 "##
 
 /// What a new `context.md` starts with, for the user to fill in.
-pub const CONTEXT_STARTER: str = "# About me\n\n- Role:\n- Team:\n- Projects & streams:\n"
+pub const CONTEXT_STARTER: str = "# About me\n\n- Role:\n- Team:\n- People I work with:\n"
+
+/// What it started with before projects had files of their own.
+priv const OLD_STARTER: str = "# About me\n\n- Role:\n- Team:\n- Projects & streams:\n"
+
+priv fn is_starter(text: str) -> bool { text == CONTEXT_STARTER.trim() || text == OLD_STARTER.trim() }
 
 priv const MAX_PROMPT_FILE: u64 = 6_000
 /// `context.md` stays short, since it goes with every prompt.
@@ -30,15 +35,18 @@ priv fn prompt_file(p: sigil.Paths) -> str { std.path.join(p.prompts(), "summary
 
 priv fn read_prompt(p: sigil.Paths) -> str needs { std.sys.Fs } fails { sigil.Trouble } { read_head(prompt_file(p), MAX_PROMPT_FILE)? ?? DEFAULT_PROMPT.clone() }
 
-/// What the user says of themselves in `context.md`: people, projects, preferred streams.
+/// What the user says of themselves in `context.md`, and the projects they named.
 priv fn read_about(p: sigil.Paths) -> Option<str> needs { std.sys.Fs } fails { sigil.Trouble } {
     let text = (read_head(p.context(), MAX_CONTEXT)? ?? "").trim()
+    let projects = sigil.projects_text(sigil.load_projects(p)?.all)
+    if !projects.is_empty() { text = if text.is_empty() || is_starter(text) { projects } else { "${text}\n\n${projects}" } }
     if text.is_empty() { .None } else { .Some(text) }
 }
 
-/// `context.md` tells the agent nothing yet: it is missing, blank or still the starter.
-priv fn is_context_blank(p: sigil.Paths) -> bool needs { std.sys.Fs } {
-    match try read_about(p) { .Ok(.Some(text)) => text == CONTEXT_STARTER.trim(), .Ok(.None) => true, .Err(_) => false }
+/// The agent knows nothing of the user yet: no project is named, and `context.md` is missing, blank or
+/// still the starter.
+pub fn is_context_blank(p: sigil.Paths) -> bool needs { std.sys.Fs } {
+    match try read_about(p) { .Ok(.Some(text)) => is_starter(text), .Ok(.None) => true, .Err(_) => false }
 }
 
 /// Says so when `prompts/today.md`, the old place for the user's prompt, is there and

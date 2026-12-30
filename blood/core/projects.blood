@@ -1,0 +1,238 @@
+/// The user's projects and focuses: one Markdown file each under `projects/`, so a person can read
+/// and edit them. The frontmatter holds what Sigil uses, and the body is theirs.
+///
+/// ```text
+/// ---
+/// name: Relay
+/// status: focus
+/// about: Exports that never lose a row
+/// folder: ~/code/relay
+/// ---
+/// ```
+namespace sigil
+
+/// How much of the user's attention a project has now.
+@derive(Copy, Eq)
+pub enum Standing {
+    Focus
+    Active
+    Parked
+    /// Sigil suggested it and the user said no, so it is never suggested again. It shows nowhere.
+    Ignored
+}
+
+pub fn Standing.name(s: Standing) -> str { match s { .Focus => "focus", .Active => "active", .Parked => "parked", .Ignored => "ignored" } }
+
+priv fn Standing.order(s: Standing) -> u64 { match s { .Focus => 0, .Active => 1, .Parked => 2, .Ignored => 3 } }
+
+pub fn Standing.read(s: str) -> Standing fails { Refused } {
+    match s.trim().lower() {
+        "focus" => .Focus
+        "active" => .Active
+        "parked" => .Parked
+        "ignored" => .Ignored
+        _ => fail Refused { why: "status \"${s}\" is not focus, active or parked" }
+    }
+}
+
+@derive(Eq)
+pub struct Project {
+    pub path: str
+    pub name: str
+    pub standing: Standing = .Active
+    pub about: str = ""
+    /// Where its code lives, as the user wrote it. A session in there belongs to the project.
+    pub folder: str = ""
+    /// What else the user wrote in the file.
+    pub body: str = ""
+}
+
+/// The parts of a project that the panel and `sigil projects set` can change.
+@derive(Copy, Eq)
+pub enum ProjectField { About, Status, Folder, Name }
+
+pub const PROJECT_FIELDS: [ProjectField; 4] = [.About, .Status, .Folder, .Name]
+
+pub fn ProjectField.key(f: ProjectField) -> str { match f { .About => "about", .Status => "status", .Folder => "folder", .Name => "name" } }
+pub fn ProjectField.title(f: ProjectField) -> str { match f { .About => "What it is", .Status => "Status", .Folder => "Folder", .Name => "Name" } }
+pub fn ProjectField.of(f: ProjectField, p: Project) -> str { match f { .About => p.about.clone(), .Status => p.standing.name(), .Folder => p.folder.clone(), .Name => p.name.clone() } }
+
+pub fn ProjectField.read(s: str) -> ProjectField fails { Refused } {
+    for f in PROJECT_FIELDS { if f.key() == s.trim().lower() { return f } }
+    fail Refused { why: "\"${s}\" is not a project field; choose one of ${std.text.join([f.key() for f in PROJECT_FIELDS], ", ")}" }
+}
+
+const MAX_PROJECT: u64 = 65_536
+const MAX_NAME: u64 = 60
+
+/// Reads one file. One without frontmatter is a project named after the file. A key Sigil does not
+/// know is left for the user.
+pub fn Project.parse(path: str, text: str) -> Project fails { Refused } {
+    let stem = leaf(path)
+    if stem.ends_with(".md") { stem = stem[..stem.len() - 3].clone() }
+    let .Some(cut) = split_note(text)? else { return Project { path: path.clone(), name: stem, body: text.trim().clone() } }
+    let head = read_entries(cut.head)?
+    let name = (entry_text(head, "name") ?? "").trim().clone()
+    Project {
+        path: path.clone(), name: if name.is_empty() { stem } else { name }
+        standing: match entry_text(head, "status") { .Some(s) => Standing.read(s)?, .None => .Active }
+        about: (entry_text(head, "about") ?? "").trim().clone(), folder: (entry_text(head, "folder") ?? "").trim().clone(), body: cut.body.trim().clone()
+    }
+}
+
+pub struct Projects {
+    /// The ones in focus first, then active, parked and ignored, each by name.
+    pub all: Vec<Project> = []
+    /// Files that do not read as a project, with the reason.
+    pub damaged: Vec<(str, str)> = []
+}
+
+pub fn load_projects(p: Paths) -> Projects needs { std.sys.Fs } fails { Trouble } {
+    let out = Projects {}
+    for e in list_dir(p.projects())? {
+        if !visible_markdown(e.name) { continue }
+        let path = std.path.join(p.projects(), e.name)
+        let one: Result<Option<Project>, str> = try {
+            .Ok(match read_regular(path, MAX_PROJECT)? { .Some(text) => Option<Project>.Some(Project.parse(path, text)?), .None => .None })
+        } catch { Refused { why } => .Err(why), e => .Err("${e}") }
+        match one { .Ok(.Some(x)) => out.all.push(x.clone()), .Ok(.None) => (), .Err(why) => out.damaged.push((path, why.clone())) }
+    }
+    out.all.sort_by({ (a: Project, b: Project) -> Ordering => match a.standing.order().cmp(b.standing.order()) { .Equal => a.name.lower().cmp(b.name.lower()), o => o } })
+    out
+}
+
+/// One line of plain text, or a refusal.
+priv fn one_line(raw: str, what: str) -> str fails { Refused } {
+    let text = raw.trim().clone()
+    if has_control(text) { fail Refused { why: "${what} must be one line of plain text" } }
+    text
+}
+
+/// The file's text with one field changed. The rest of the file stays as it is.
+pub fn set_project(text: str, f: ProjectField, typed: str) -> str fails { Refused } {
+    let value = one_line(typed, "the ${f.key()}")?
+    // A file the user wrote without frontmatter gets its first.
+    let whole = if split_note(text)? is .Some(_) { text.clone() } else { "---\nstatus: active\n---\n${text}" }
+    let old = Project.parse("", whole)?
+    let want = old.clone()
+    match f {
+        .About => want.about = value.clone()
+        .Folder => want.folder = value.clone()
+        .Name => { if value.is_empty() { fail Refused { why: "a project needs a name" } }; if value.char_count() > MAX_NAME { fail Refused { why: "a name has at most ${MAX_NAME} characters" } }; want.name = value.clone() }
+        .Status => { want.standing = Standing.read(value)?; value = want.standing.name() }
+    }
+    if want == old && whole == text { return text.clone() }
+    let .Some(cut) = split_note(whole)? else { fail Refused { why: "the file has no frontmatter" } }
+    if cut.head_at != 4 { fail Refused { why: "carriage returns are not supported" } }
+    let known = entry(read_entries(cut.head)?, f.key()).is_some()
+    let head = if value.is_empty() { if known { remove_key(cut.head, [f.key()])? } else { cut.head.clone() } } else { set_scalar(cut.head, [f.key()], quote_scalar(value))? }
+    let new = "---\n${head}---\n${cut.body}"
+    if Project.parse("", new)? != want { fail Refused { why: "the edit would change more than the ${f.key()}" } }
+    new
+}
+
+pub fn edit_project(path: str, f: ProjectField, value: str) needs { std.sys.Fs } fails { Trouble } {
+    let text = read_regular(path, MAX_PROJECT)? ?? fail Trouble.Io { path: path.clone(), why: "no such file" }
+    let new = set_project(text, f, value) catch { Refused { why } => fail Trouble.Config { path: path.clone(), why } }
+    // Through a link, so a file kept elsewhere stays one.
+    let real = std.sys.Fs.resolve(path) catch { e => fail trouble(e, path) }
+    if new != text { write_over(real, new)? }
+}
+
+/// The name of a new project's file. A name with no Latin letters or digits gets a plain one.
+priv fn project_stem(name: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(name.lower()) {
+        if std.text.is_ascii_alnum(b) { out.push(std.text.from_scalar(b.to_u32())) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    out = out[..std.num.min(out.len(), 48)].clone()
+    while out.ends_with("-") { out = out[..out.len() - 1].clone() }
+    if out.is_empty() { "project" } else { out }
+}
+
+/// Makes a project and returns its file. A name that is taken is refused, unless that project was
+/// ignored, which then comes back.
+pub fn add_project(p: Paths, name: str, standing: Standing, about: str = "", folder: str = "") -> str needs { std.sys.Fs } fails { Trouble } {
+    let dir = p.projects()
+    let text = try {
+        let new = "---\nstatus: ${standing.name()}\n---\n"
+        for (f, v) in [(ProjectField.Name, name.clone()), (.About, about.clone()), (.Folder, folder.clone())] { if f == .Name || !v.trim().is_empty() { new = set_project(new, f, v)? } }
+        new
+    } catch { Refused { why } => fail Trouble.Config { path: dir, why } }
+    for x in load_projects(p)?.all {
+        if x.name.lower() != name.trim().lower() { continue }
+        if x.standing != .Ignored { fail Trouble.Config { path: x.path.clone(), why: "${x.name} is there already" } }
+        edit_project(x.path, .Status, standing.name())?
+        if !folder.trim().is_empty() { edit_project(x.path, .Folder, folder)? }
+        if !about.trim().is_empty() { edit_project(x.path, .About, about)? }
+        return x.path.clone()
+    }
+    make_dir(dir)?
+    let stem = project_stem(name)
+    for n in 1..1000u64 {
+        let path = std.path.join(dir, if n == 1 { "${stem}.md" } else { "${stem}-${n}.md" })
+        if write_new(path, "new-project", text)? { return path }
+    }
+    fail Trouble.Io { path: dir, why: "has no free name for ${stem}" }
+}
+
+// Which project something belongs to.
+
+/// A folder as an absolute path, without a slash at the end.
+pub fn full_folder(folder: str, user: str) -> str {
+    let out = if folder == "~" { user.clone() } else if folder.starts_with("~/") { std.path.join(user, folder[2..].clone()) } else { folder.clone() }
+    while out.len() > 1 && out.ends_with("/") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+/// `path` with the user's own folder written as `~`.
+pub fn short_folder(path: str, user: str) -> str { if !user.is_empty() && path.starts_with("${user}/") { "~${path[user.len()..]}" } else { path.clone() } }
+
+/// Whether `dir` is the project's folder or inside it.
+pub fn Project.holds(x: Project, dir: str, user: str) -> bool {
+    if x.folder.is_empty() || dir.is_empty() { return false }
+    let own = full_folder(x.folder, user)
+    dir == own || dir.starts_with("${own}/")
+}
+
+/// The first project the words name, the ones in focus before others.
+pub fn named_in(all: Vec<Project>, words: str) -> Option<str> {
+    let text = words.lower()
+    for x in all { if x.standing != .Ignored && has_word(text, x.name.lower()) { return .Some(x.name.clone()) } }
+    .None
+}
+
+/// The repository a folder is in. A worktree counts as the repository it was made from. None
+/// outside of one.
+pub fn repository_of(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at = full_folder(dir, "")
+    for _ in 0..32u64 {
+        if at == "/" || !at.starts_with("/") { return .None }
+        let git = std.path.join(at, ".git")
+        let kind = try { Option<std.sys.FileKind>.Some(std.sys.Fs.stat(git)?.kind) } catch { std.sys.IoError { .. } => .None }
+        if kind is .Some(k) {
+            if k == .Dir { return .Some(at) }
+            let link = (read_regular(git, 4096) ?? .None) ?? ""
+            let mark = link.find("/.git/worktrees/") catch { std.NotFound { .. } => return .Some(at) }
+            return if link.starts_with("gitdir: /") { .Some(link[8..mark].clone()) } else { .Some(at) }
+        }
+        at = folder(at)
+    }
+    .None
+}
+
+/// What the Summary's agent reads of the projects, or nothing when there are none. Folders stay out.
+pub fn projects_text(all: Vec<Project>) -> str {
+    let out = ""
+    for x in all {
+        if x.standing == .Ignored { continue }
+        out.push("- ${x.name} (${match x.standing { .Focus => "in focus", .Active => "active", _ => "parked" }})")
+        if !x.about.is_empty() { out.push(": ${x.about}") }
+        out.push("\n")
+        let more = std.text.join(x.body.split_whitespace(), " ")
+        if !more.is_empty() { out.push("  ${if more.len() > 400 { "${more[..more.floor_char_boundary(400)]}…" } else { more }}\n") }
+        if out.len() > 6_000 { break }
+    }
+    if out.is_empty() { return "" }
+    "## Projects the user named\nName a stream exactly like the project its notes are about, and never open a second stream for one. A project's status is the user's own: \"in focus\" is what matters most to them now, and \"parked\" is set aside. Being in focus alone says nothing about what they did or do next.\n${out}"
+}

@@ -1,0 +1,33 @@
+namespace sigil.summary
+
+test "the prompt names the user's projects, and only a named one or a filled context.md ends the asking" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let p = home()?
+        for (text, blank) in [("", true), (CONTEXT_STARTER, true), (OLD_STARTER, true), ("- Role: engineer\n", false)] {
+            std.sys.Fs.write(p.context(), std.bytes.of_str(text))?
+            assert is_context_blank(p) == blank
+        }
+        let _ = sigil.add_project(p, "Atlas", .Ignored)?
+        assert read_about(p)? == Option.Some("- Role: engineer")
+        let _ = sigil.add_project(p, "Relay", .Focus, "Exports that never lose a row", "~/code/relay")?
+        let about = read_about(p)? ?? ""
+        assert about.starts_with("- Role: engineer\n\n## Projects") && about.contains("- Relay (in focus): Exports that never lose a row\n") && !about.contains("Atlas") && !about.contains("~/code")
+        std.sys.Fs.write(p.context(), std.bytes.of_str(CONTEXT_STARTER))?
+        assert !is_context_blank(p) && (read_about(p)? ?? "").starts_with("## Projects")
+    }
+}
+
+test "a project's status decides where its stream shows, and the saved state keeps its own" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "Relay and Atlas and Beacon.")?
+        let reply = r#"{"streams": [{"id": "~1", "name": "Relay", "cite": ["n1"]}, {"id": "~2", "name": "Atlas", "cite": ["n1"]}, {"id": "~3", "name": "Beacon", "status": "parked", "cite": ["n1"]}], "threads": [{"id": "+1", "title": "Retry", "status": "open", "stream": "~1", "cite": ["n1"]}, {"id": "+2", "title": "Maps", "status": "open", "stream": "~2", "cite": ["n1"]}, {"id": "+3", "title": "Lamp", "status": "open", "stream": "~3", "cite": ["n1"]}]}"#
+        let now = at("2026-11-12T12:00:00Z")
+        let ran = run(p, now, .Advance { throttle: .None }, [], { _prompt => .Some(.Ok(reply.clone())) }, { _p => () })?
+        assert [r.name.clone() for r in ran.published.brief.streams] == ["Relay", "Atlas"] && ran.published.brief.parked[0].name == "Beacon"
+        for (name, s) in [("relay", sigil.Standing.Parked), ("Atlas", .Active), ("beacon", .Focus)] { let _ = sigil.add_project(p, name, s)? }
+        let b = cached(p, now, [])?.published.brief
+        assert [r.name.clone() for r in b.streams] == ["Beacon", "Atlas"] && [r.name.clone() for r in b.parked] == ["Relay"]
+        assert [x.parked for x in state_in(p)?.streams] == [false, false, true]
+    }
+}

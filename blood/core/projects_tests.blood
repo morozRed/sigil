@@ -1,0 +1,57 @@
+namespace sigil
+
+priv const RELAY: str = "---\n# mine\nname: Relay\nstatus: focus # for now\nstack: rust\n---\nNo row is ever lost.\n"
+
+priv fn to(f: ProjectField, v: str) -> Result<str, Refused> { try set_project(RELAY, f, v) }
+
+test "a field changes in place and the rest of the file stays" {
+    assert to(.Status, "Parked") == Result<str, Refused>.Ok(RELAY.replace("focus #", "parked #"))
+    let text = set_project(RELAY, .About, "Exports: safe ones")?
+    let p = Project.parse("/p/relay.md", text)?
+    assert p.about == "Exports: safe ones" && p.standing == .Focus && p.body == "No row is ever lost." && text.contains("# mine\n") && text.contains("stack: rust\n")
+    assert set_project(text, .About, "")? == RELAY
+    assert to(.Status, "soon").is_err() && to(.Name, " ").is_err() && to(.About, "a\nb").is_err()
+}
+
+test "a file without frontmatter is a project, and an edit gives it some" {
+    let p = Project.parse("/p/garden.md", "Grow beans.\n")?
+    assert p.name == "garden" && p.standing == .Active && p.body == "Grow beans."
+    let text = set_project("Grow beans.\n", .Status, "focus")?
+    assert text == "---\nstatus: focus\n---\nGrow beans.\n"
+}
+
+test "projects are made, listed in order and never twice" {
+    provide { std.sys.MemFs() } {
+        let p = Paths { home: "/h", notes: "/h/notes", state: "/h/state" }
+        assert load_projects(p)?.all.is_empty()
+        let a = add_project(p, "Relay", .Active, "", "~/code/relay")?
+        let _ = add_project(p, "Atlas", .Parked)?
+        let b = add_project(p, "Сад", .Focus)?
+        assert a == "/h/projects/relay.md" && b == "/h/projects/project.md"
+        assert [x.name.clone() for x in load_projects(p)?.all] == ["Сад", "Relay", "Atlas"]
+        assert (try add_project(p, "relay", .Focus)).is_err()
+        edit_project(a, .Status, "ignored")?
+        assert add_project(p, "relay", .Focus)? == a && load_projects(p)?.all[0].name == "Relay"
+        std.sys.Fs.write("/h/projects/bad.md", std.bytes.of_str("---\nstatus: maybe\n---\n"))?
+        assert load_projects(p)?.damaged.len() == 1 && load_projects(p)?.all.len() == 3
+    }
+}
+
+test "a session belongs to the project whose folder it is in" {
+    let p = Project { path: "", name: "Relay", folder: "~/code/relay/" }
+    assert p.holds("/u/me/code/relay", "/u/me") && p.holds("/u/me/code/relay/api", "/u/me") && !p.holds("/u/me/code/relay-two", "/u/me")
+    assert !(Project { path: "", name: "Relay" }).holds("/", "/u/me") && short_folder("/u/me/code", "/u/me") == "~/code"
+    provide { std.sys.MemFs() } {
+        for d in ["/r/.git", "/w/deep"] { make_dir(d)? }
+        std.sys.Fs.write("/w/.git", std.bytes.of_str("gitdir: /r/.git/worktrees/w\n"))?
+        assert repository_of("/r") == Option.Some("/r") && repository_of("/w/deep") == Option.Some("/r") && repository_of("/elsewhere") is .None
+    }
+}
+
+test "words name a project only as a whole word, and an ignored one is never named" {
+    let all: Vec<Project> = [Project { path: "", name: "Relay", standing: .Focus }, Project { path: "", name: "Atlas", standing: .Ignored }]
+    assert named_in(all, "fixed the relay retry") == Option.Some("Relay")
+    assert named_in(all, "relays and atlas") is .None
+    let text = projects_text(all)
+    assert text.contains("- Relay (in focus)\n") && !text.contains("Atlas") && projects_text([]) == ""
+}

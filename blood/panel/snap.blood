@@ -43,7 +43,7 @@ pub fn snap(path: str, mut p: Panel, ms: u64) -> bool needs { ui.WindowHost, std
 /// Whether a job only reads, so a snapshot may run it.
 priv fn only_reads(j: Job) -> bool {
     match j {
-        .ReadNote { .. } | .ReadDay { .. } | .Find { .. } | .ReadThoughts | .ReadOriginals { .. } | .CheckConfig { .. } | .ReadTracking | .ReadAgents { .. } | .ReadHooks | .ReadSessions => true
+        .ReadNote { .. } | .ReadDay { .. } | .Find { .. } | .ReadThoughts | .ReadOriginals { .. } | .CheckConfig { .. } | .ReadTracking | .ReadAgents { .. } | .ReadHooks | .ReadSessions | .ReadProjects => true
         _ => false
     }
 }

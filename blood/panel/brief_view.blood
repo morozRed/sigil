@@ -32,6 +32,7 @@ priv fn block(on: bool, radius: f32 = 7.0) -> ui.Style {
 }
 
 pub fn draw_brief(p: Panel, mut v: ui.View<Msg>) {
+    draw_focus(p, mut v)
     if p.reading_now() { draw_reading(p, mut v); return }
     if p.brief.projects { v.row("back", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => quiet_button(mut v, "thoughts", "‹  Back to thoughts", .Read { act: .Projects { on: false } }) } }
     if p.summary_on() && p.brief.today.failed() { v.row("failed", ui.Box { pad: ui.Insets { bottom: 5.0 } }) { mut v => quiet_button(mut v, "status", "Summary couldn’t refresh · Settings", .Show { tab: .Settings }) } }
@@ -47,7 +48,6 @@ pub fn draw_brief(p: Panel, mut v: ui.View<Msg>) {
         draw_headline(mut v, "Where things stand", as_of ?? "")
         if !p.brief.today.failed() { empty_note(mut v, if p.brief.shown.is_some() { "Nothing open" } else if p.brief.today.busy() { "Reading…" } else { "Nothing yet" }) }
     }
-    if p.brief.today.context_blank() { v.row("context", ui.Box { pad: ui.Insets { top: 6.0 } }) { mut v => quiet_button(mut v, "hint", "Add your projects in context.md for sharper streams", .Read { act: .Context }) } }
 }
 
 priv fn draw_headline(mut v: ui.View<Msg>, words: str, as_of: str) {

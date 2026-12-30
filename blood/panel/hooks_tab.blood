@@ -206,7 +206,7 @@ pub fn draw_hooks(p: Panel, mut v: ui.View<Msg>) {
 }
 
 /// A field of the open hook, under its title, or the row that starts a new one.
-priv fn draw_small(mut v: ui.View<Msg>, key: str, left: str, right: str, picked: bool, inset: f32) {
+pub fn draw_small(mut v: ui.View<Msg>, key: str, left: str, right: str, picked: bool, inset: f32) {
     let shade = v.style(row_fill(picked))
     let words = v.style(type_style(14.5, 20.0, if inset > 0.0 { INK_3 } else { INK_2 }))
     let value = v.style(ui.Style { text_align: .Some(.Right), ..type_style(14.5, 20.0, INK_3) })

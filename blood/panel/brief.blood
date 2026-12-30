@@ -38,7 +38,6 @@ pub enum ReadDo {
     Cut
     Activity
     Recover
-    Context
 }
 
 /// The Summary reads this long after the last changed note, so a burst of lines is one run.
@@ -264,7 +263,6 @@ pub fn Panel.read_do(mut p: Panel, move act: ReadDo) needs { std.sys.Clock, std.
         .Cut => p.cut_or_tie()
         .Activity => if p.history is .Some(h) { p.history = .Some(History { sessions_open: !h.sessions_open, ..h.clone() }) }
         .Recover => p.recover_follow_up()
-        .Context => if !p.holds() { p.out.push(.OpenContext) }
     }
 }
 
@@ -325,10 +323,10 @@ pub fn Panel.brief_foot(p: Panel, mut out: Vec<(str, str, Option<Press>)>) -> bo
     }
 }
 
-/// The stream a note fed, at the right of its row in the list.
+/// The stream a note fed, or the project it names, at the right of its row in the list.
 pub fn Panel.stream_of(p: Panel, r: NoteRow) -> str {
-    let .Some(s) = p.brief.shown else { return "" }
-    if r.id is .Some(id) { s.note_streams.lookup(.Id { id: id.clone() }) ?? "" } else { "" }
+    if p.brief.shown is .Some(s) { if r.id is .Some(id) { if s.note_streams.lookup(.Id { id: id.clone() }) is .Some(name) { return name.clone() } } }
+    named_in(p.proj.all, r.text) ?? ""
 }
 
 /// The sessions are in after a summon, so the Summary can name the agents that wait.

@@ -21,6 +21,8 @@ pub struct Session {
     pub detail: str
     /// The line it adds to the Summary.
     pub said: Vec<(str, Tone)>
+    /// The repository it works in, or its folder outside of one.
+    pub dir: str = ""
 }
 
 pub struct Sessions {
@@ -134,7 +136,7 @@ pub fn read_sessions(p: Paths, mut found: NotesFound) -> Vec<Session> needs { st
         }
         if search { entry.1 = sigil.agents.find_session_note(p, l, true) ?? .None }
         kept.push(entry.clone())
-        out.push(session_of(l, now, entry.1))
+        out.push(Session { dir: repository_of(l.cwd) ?? l.cwd.clone(), ..session_of(l, now, entry.1) })
     }
     found.at = kept
     let sorted: Vec<Session> = []

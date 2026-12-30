@@ -149,6 +149,8 @@ priv fn draw_tail(p: Panel, mut v: ui.View<Msg>) {
     v.row("hint", ui.Box { w: .Hug, gap: 3.6 }) { mut v =>
         v.text_box("save", if p.intent.is_some() { "↵ save as" } else { "↵ save" }, .Hug, .Hug, plain)
         if p.intent is .Some(i) { v.text_box("intent", i.name(), .Hug, .Hug, strong) }
+        if p.edit.text.is_empty() { return }
+        if named_in(p.proj.all, p.edit.text) is .Some(name) { v.text_box("project", "· ${name}", .Hug, .Hug, strong) }
     }
 }
 
@@ -158,7 +160,13 @@ priv fn draw_below(p: Panel, mut v: ui.View<Msg>) {
     draw_tabs(p, mut v)
     let clip = v.style(ui.Style { clip_children: true })
     v.col("clip", ui.Box { h: .Fill, style: clip }) { mut v =>
-        v.col("body", ui.Box { min_h: 120.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 26.0 } }) { mut v => draw_body(p, mut v) }
+        v.col("body", ui.Box { min_h: 120.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 26.0 } }) { mut v =>
+            if p.long_problem() is .Some(why) {
+                let words = v.style(type_style(13.0, 18.0, ORANGE))
+                v.row("problem", ui.Box { pad: ui.Insets { left: PICK_PAD, right: PICK_PAD, bottom: 12.0 } }) { mut v => v.text_box("why", why, .Fill, .Hug, words) }
+            }
+            draw_body(p, mut v)
+        }
     }
     hairline(mut v, "foot-line")
     draw_foot(p, mut v)
@@ -166,9 +174,9 @@ priv fn draw_below(p: Panel, mut v: ui.View<Msg>) {
 
 priv fn draw_tabs(p: Panel, mut v: ui.View<Msg>) {
     v.row("tabs", ui.Box { h: .Fixed { pt: TABS_ROW }, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 4.0, right: 16.0 } }) { mut v =>
-        for t in [Tab.Notes, .Agents, .Hooks] { draw_tab(p, mut v, t) }
+        for t in [Tab.Notes, .Projects, .Agents, .Hooks] { draw_tab(p, mut v, t) }
         v.space()
-        if p.tab != .Settings && p.mode != .Searching { draw_sides(p, mut v) }
+        if p.tab != .Settings && p.tab != .Projects && p.mode != .Searching { draw_sides(p, mut v) }
         draw_tab(p, mut v, .Settings)
     }
 }

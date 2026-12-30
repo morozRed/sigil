@@ -35,6 +35,7 @@ All paths are inside [`blood/`](blood/).
 | Work on files, off the UI thread | [`panel/jobs.blood`](blood/panel/jobs.blood) names each job, [`panel/lanes.blood`](blood/panel/lanes.blood) runs them on threads. |
 | Look, type and motion | The [summon mockup](docs/design/summon.html), then [`panel/look.blood`](blood/panel/look.blood), [`panel/view.blood`](blood/panel/view.blood), [`panel/opening.blood`](blood/panel/opening.blood) and [`panel/spin.blood`](blood/panel/spin.blood) |
 | The tabs | [`panel/notes.blood`](blood/panel/notes.blood), [`agents_tab.blood`](blood/panel/agents_tab.blood), [`hooks_tab.blood`](blood/panel/hooks_tab.blood), [`settings.blood`](blood/panel/settings.blood) |
+| Projects and focuses | [`core/projects.blood`](blood/core/projects.blood) reads and edits the files, [`panel/projects.blood`](blood/panel/projects.blood) is the tab, [`cli/projects.blood`](blood/cli/projects.blood) the command |
 | Reading list, histories and project summaries in the panel | [`panel/reading.blood`](blood/panel/reading.blood), [`links.blood`](blood/panel/links.blood), [`history.blood`](blood/panel/history.blood), [`brief.blood`](blood/panel/brief.blood), [`brief_view.blood`](blood/panel/brief_view.blood) |
 | Full-text search, its index and the Trash | [`index/`](blood/index/) |
 | Hooks, schedules and run records | [`hooks/`](blood/hooks/) |

@@ -1,0 +1,140 @@
+namespace sigil
+
+/// The Settings or Projects tab with nothing typed.
+priv fn on_tab(t: Tab) -> Panel needs { std.sys.Clock, std.sys.Random, ui.WindowHost } fails { Trouble } {
+    let p = Panel.new(.None)?
+    p.now = 1_000_000_000
+    p.step(.Toggle)
+    p.keys = true
+    p.step(.Show { tab: t })
+    p.out.clear()
+    p
+}
+
+priv fn tap(mut p: Panel, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } { p.step(.Key { press: Press { key, mods } }) }
+
+priv fn jobs_of(mut p: Panel) -> Vec<Job> {
+    let got: Vec<Job> = []
+    for d in move std.mem.take(mut p.out) { if move d is .Work { job } { got.push(move job) } }
+    got
+}
+
+priv fn row_ids(p: Panel) -> Vec<str> { [r.id.clone() for r in p.set_rows() if r.pickable()] }
+
+test "picking an agent asks in the list before anything is sent, and one Enter there saves it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = on_tab(.Settings)?
+        assert row_ids(p)[0] == "set-summary.agent" && !row_ids(p).contains("set-summary.model")
+        tap(mut p, .Enter)
+        assert p.mode is .Choosing { .. }
+        tap(mut p, .Enter)
+        assert p.mode is .Confirming { value, .. } && value == "claude" && row_ids(p) == ["consent-0", "consent-1"] && p.set_highlight() == Option.Some("consent-0")
+        assert jobs_of(mut p).is_empty()
+        // Down goes to Cancel, which sends and saves nothing.
+        tap(mut p, .Down)
+        tap(mut p, .Enter)
+        assert p.mode == .Capture && jobs_of(mut p).is_empty() && p.config.now.summary.agent.is_none()
+        tap(mut p, .Enter)
+        tap(mut p, .Enter)
+        // A click answers like Enter.
+        p.step(.Set { id: "consent-0" })
+        assert jobs_of(mut p).any({ j => j is .EditConfig { edit: .Values { set } } && set[0].1 == Option.Some("claude") && set[1].1.is_none() })
+    }
+}
+
+test "typing at the consent step withdraws it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = on_tab(.Settings)?
+        tap(mut p, .Enter)
+        tap(mut p, .Enter)
+        p.step(.Text { text: "x" })
+        tap(mut p, .Enter)
+        assert !jobs_of(mut p).any({ j => j is .EditConfig { .. } })
+    }
+}
+
+test "a missing agent is refused, and the model changes without picking the agent again" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = on_tab(.Settings)?
+        p.set.states = [AgentState { id: "claude", status: .NotFound { why: "Claude Code needs Node.js, which isn’t installed" } }, AgentState { id: "opencode", status: .NotFound { why: "none" } }, AgentState { id: "gemini", status: .NotFound { why: "none" } }, AgentState { id: "pi", status: .NotFound { why: "none" } }]
+        tap(mut p, .Enter)
+        tap(mut p, .Enter)
+        assert p.mode is .Choosing { .. } && p.note() == ("Claude Code needs Node.js, which isn’t installed", true) && p.long_problem().is_none()
+        tap(mut p, .Escape)
+        let c = p.config.now.clone()
+        c.summary = SummaryConfig { agent: .Some("claude"), model: .Some("opus"), effort: .Some("max") }
+        p.adopt(c)
+        p.set.options = [("claude", sigil.acp.AgentOptions { models: [
+            sigil.acp.ModelOption { value: "opus", name: "Opus", description: .None, efforts: [sigil.acp.Level { value: "max", name: "Max" }] }
+            sigil.acp.ModelOption { value: "haiku", name: "Haiku", description: .None, efforts: [sigil.acp.Level { value: "low", name: "Low" }] }
+        ] })]
+        assert row_ids(p)[1] == "set-summary.model"
+        p.step(.Set { id: "set-summary.model" })
+        assert p.set.at == 1
+        tap(mut p, .Down)
+        p.out.clear()
+        tap(mut p, .Enter)
+        // Haiku does not take the effort that was set, so it goes back to the default.
+        assert jobs_of(mut p).any({ j => j is .EditConfig { edit: .Values { set } } && set[1].1 == Option.Some("haiku") && set[2].1.is_none() })
+    }
+}
+
+test "chords show as macOS writes them" { assert chord_words("cmd+shift+space") == "⌘⇧Space" && chord_words("ctrl+alt+k") == "⌃⌥K" }
+
+priv fn proj(name: str, s: Standing) -> Project { Project { path: "/p/${name}.md", name: name.clone(), standing: s } }
+
+test "a noticed project is added, put in focus or dismissed, and a known one is not noticed" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = on_tab(.Projects)?
+        let worked = [WorkedIn { name: "relay", folder: "~/code/relay", sessions: 2 }, WorkedIn { name: "atlas-app", folder: "~/code/atlas-app", sessions: 1 }].to_vec()
+        let atlas = Project { folder: "~/code/atlas-app", ..proj("Atlas", .Parked) }
+        p.step(.Did { done: .ProjectsRead { read: ProjectsTab { all: [atlas.clone()], worked: worked.clone(), user: "/u/me", loaded: true } } })
+        assert [n.name.clone() for n in p.noticed()] == ["relay"]
+        tap(mut p, .Down)
+        assert p.picked_project() is .Some(i) && i.id == "noticed-relay"
+        for (key, mods, want) in [(ui.KeyIn.Enter, ui.Mods {}, Standing.Active), (.Space, ui.Mods {}, .Focus), (.Backspace, ui.Mods { cmd: true }, .Ignored)] {
+            tap(mut p, key, mods)
+            assert jobs_of(mut p).any({ j => j is .AddProject { name, standing, folder, .. } && name == "relay" && standing == want && folder == "~/code/relay" })
+        }
+        assert p.edit.text == ""
+        p.step(.Did { done: .ProjectsRead { read: ProjectsTab { all: [atlas, proj("Relay", .Ignored)], worked, user: "/u/me", loaded: true } } })
+        assert p.noticed().is_empty() && p.projects_in(.Ignored) == ["Relay"] && !p.proj.none()
+    }
+}
+
+test "a new project opens on what it is, and its fields never touch the capture" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = on_tab(.Projects)?
+        p.step(.Did { done: .ProjectsRead { read: ProjectsTab { loaded: true } } })
+        tap(mut p, .Enter)
+        assert p.mode is .Editing { target: .NewProject }
+        p.step(.Text { text: "Relay" })
+        tap(mut p, .Enter)
+        assert p.saving && jobs_of(mut p).any({ j => j is .AddProject { name, standing: .Focus, open: true, .. } && name == "Relay" })
+        p.step(.Did { done: .ProjectSaved { said: "Added Relay", made: .Some(("/p/Relay.md", true)) } })
+        assert p.mode == .Capture && jobs_of(mut p).any({ j => j is .ReadProjects })
+        p.step(.Did { done: .ProjectsRead { read: ProjectsTab { all: [proj("Relay", .Focus)], loaded: true } } })
+        assert p.proj.picked == Option.Some("/p/Relay.md·about") && p.proj.open.is_some()
+        tap(mut p, .Enter)
+        p.step(.Text { text: "Exports" })
+        tap(mut p, .Enter)
+        assert jobs_of(mut p).any({ j => j is .SetProject { field: .About, value, .. } && value == "Exports" }) && p.edit.text == ""
+        // A refused edit stays open with its reason.
+        p.step(.Did { done: .Refused { why: "no such file" } })
+        assert p.mode is .Editing { .. } && p.problem == "no such file" && p.value.text == "Exports"
+        tap(mut p, .Escape)
+        p.step(.Text { text: "fixed relay retry" })
+        assert named_in(p.proj.all, p.edit.text) == Option.Some("Relay")
+    }
+}
+
+test "a refusal too long for the field is shown whole below it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = on_tab(.Settings)?
+        let why = "Gemini CLI: the agent ended with exit code 41; its stderr is in ~/.sigil/state/logs/acp-gemini.log"
+        p.step(.Did { done: .AgentChecked { agent: "gemini", label: "Gemini CLI", options: .Err(why.clone()) } })
+        assert p.note().0.ends_with("…") && p.long_problem() == Option.Some(why)
+        tap(mut p, .Enter)
+        assert p.long_problem().is_none()
+    }
+}

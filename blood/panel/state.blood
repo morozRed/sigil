@@ -2,8 +2,8 @@
 /// outside it goes on `out`, which `panel/host.blood` runs. Nothing here waits for a disk.
 namespace sigil
 
-@derive(Copy, Eq, Show) pub enum Tab { Notes, Agents, Hooks, Settings }
-pub const TABS: [Tab; 4] = [.Notes, .Agents, .Hooks, .Settings]
+@derive(Copy, Eq, Show) pub enum Tab { Notes, Projects, Agents, Hooks, Settings }
+pub const TABS: [Tab; 5] = [.Notes, .Projects, .Agents, .Hooks, .Settings]
 @derive(Copy, Eq, Show) pub enum Side { Summary, List }
 
 /// What the value being edited is for.
@@ -15,6 +15,8 @@ pub enum Target {
     AddAgent
     HookField { path: str, field: str, title: str }
     NewHook
+    ProjectField { path: str, field: ProjectField }
+    NewProject
     Note { path: str }
 }
 
@@ -75,6 +77,7 @@ pub enum Msg {
     /// A row of the Settings list was clicked.
     Set { id: str }
     Hook { id: str }
+    Project { id: str }
     Session { key: str, open: bool }
     Read { act: ReadDo }
     Star
@@ -161,6 +164,7 @@ pub struct Panel {
     pub notes: Notes = Notes {}
     pub search: Search = Search {}
     pub agents: Sessions = Sessions {}
+    pub proj: ProjectsTab = ProjectsTab {}
     pub hook: HooksTab = HooksTab {}
     pub set: SettingsTab = SettingsTab {}
     pub config: Held = Held {}
@@ -351,6 +355,7 @@ priv fn Panel.summon(mut p: Panel) needs { ui.WindowHost } {
     p.read_notes()
     p.work(.ReadThoughts)
     p.brief.summoned = true
+    p.work(.ReadProjects)
     p.work(.ReadSessions)
     p.work(.CheckConfig { seen: p.config.stamp })
     if p.set.tracking.is_none() && p.tab != .Settings { p.work(.ReadTracking) }
@@ -542,7 +547,7 @@ priv fn Panel.done(mut p: Panel, move done: Done) needs { ui.WindowHost, std.sys
             p.out.push(.Say { why: "note edit not saved: ${why}" })
             // The text comes back for another try, unless the field already holds something else.
             if (p.mode == .Capture || p.mode == .Searching) && p.edit.text.is_empty() { p.start_edit(.Note { path }, body) }
-            p.problem = short_reason(why)
+            p.problem = first_text(why)
             p.settle()
         }
         .Trashed { from, to } => {
@@ -554,7 +559,7 @@ priv fn Panel.done(mut p: Panel, move done: Done) needs { ui.WindowHost, std.sys
             p.changed_notes()
         }
         .Restored { .. } => { p.say("Restored"); p.changed_notes() }
-        .TrashFailed { path, why } => { p.out.push(.Say { why: "${path}: ${why}" }); p.problem = short_reason(why); p.changed_notes() }
+        .TrashFailed { path, why } => { p.out.push(.Say { why: "${path}: ${why}" }); p.problem = first_text(why); p.changed_notes() }
         .NoteRead { path, body } => { p.start_edit(.Note { path }, body.trim_end()); p.settle() }
         .NoteForeign { path } => p.out.push(.Open { path })
         .NoteGone { path, why } => { p.out.push(.Say { why: "${path}: ${why}" }); p.forget_note(path); p.changed_notes() }
@@ -585,7 +590,7 @@ priv fn Panel.done(mut p: Panel, move done: Done) needs { ui.WindowHost, std.sys
             p.set.checking = [x.clone() for x in p.set.checking if x != agent]
             match options {
                 .Ok(_) => { p.land_options(agent, options); p.problem = ""; p.say("${label} ready") }
-                .Err(why) => { p.out.push(.Say { why: "check of ${agent}: ${why}" }); p.toast = .None; p.problem = short_reason(why) }
+                .Err(why) => { p.out.push(.Say { why: "check of ${agent}: ${why}" }); p.toast = .None; p.problem = first_text(why) }
             }
             p.work(.ReadAgents { config: p.config.now.clone() })
         }
@@ -598,6 +603,8 @@ priv fn Panel.done(mut p: Panel, move done: Done) needs { ui.WindowHost, std.sys
             if sync { p.work(.SyncHooks) }
             p.work(.ReadHooks)
         }
+        .ProjectsRead { read } => p.land_projects(move read)
+        .ProjectSaved { said, made } => { p.project_saved(said, made); p.settle() }
         .HookRan { id } => { p.hook.running = [x.clone() for x in p.hook.running if x != id]; p.work(.ReadHooks); p.changed_notes() }
         .SessionsRead { rows } => { p.agents.title = sessions_title(rows); p.agents.rows = move rows; p.agents.loaded = true; p.sessions_in() }
         .FrontApp { context } => { p.context = context.clone(); if p.edit.blank() { p.draft.context = context } }
@@ -671,6 +678,7 @@ pub fn Panel.step(mut p: Panel, move msg: Msg) needs { std.sys.Clock, std.sys.Ra
         .Note { path, act } => { p.press_note(path, act); p.settle() }
         .Set { id } => { p.press_set(id); p.settle() }
         .Hook { id } => { p.press_hook(id); p.settle() }
+        .Project { id } => { p.press_project(id); p.settle() }
         .Session { key, open } => { p.press_session(key, open); p.settle() }
         .Read { act } => { p.read_do(move act); p.settle() }
         .Star => { p.press_star(); p.settle() }

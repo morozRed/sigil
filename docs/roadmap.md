@@ -9,7 +9,8 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
 ```text
 ~/.sigil/
   config.yaml          hotkey, notes folder override, agent profiles (keys stay in Keychain)
-  context.md           who you are, your people and streams, added to every Summary prompt
+  context.md           who you are and the people you work with, added to every Summary prompt
+  projects/<name>.md   your projects and focuses, added to every Summary prompt
   hooks/<id>.yaml      hooks
   prompts/<name>.md    prompt templates
   notes/               the source of truth
@@ -23,7 +24,7 @@ Notes are Markdown files with a small YAML header. Everything lives under one fo
   .gitignore           ignores state/
 ```
 
-- `context.md` is yours, like `config.yaml`. While it is blank the Summary shows a hint to fill it in, and Settings has "Open context.md".
+- `context.md` is yours, like `config.yaml`. Settings opens it from "About you". While you have named no projects, Notes asks what you are working on.
 - `state/summary/` is a cache. Deleting it, or `sigil summary --rebuild`, replays every note.
 - Search runs on SQLite FTS5, the same shape QMD uses. The files stay the truth.
 - Every note carries `schema: 1`, so a future format change can migrate safely.
@@ -122,8 +123,11 @@ Verified on macOS with the Metal panel tests (`panel_tree`, `panel_settings`, `p
 - Agent sessions that say nothing of the work are filtered out. A thread only agent sessions mention stays out of your streams, and leaves the Summary after 48 h without activity.
 - Saving, editing or removing a note refreshes the Summary after a 20 s debounce.
 - The star or `⌘R` reads only the new notes. `⇧` with a press on the star, or `⌘⇧R`, rebuilds from every note.
-- A blank `context.md` shows a hint.
 - `sigil summary --json` prints it for other programs, `--no-refresh` prints the saved state without asking the agent, and `sigil search --stream <name>` lists the notes a stream cites.
+
+**Projects.** The Projects tab (⌘2) and `sigil projects` hold what you work on, one Markdown file each, in focus, active or parked. Agents, Hooks and Settings moved to ⌘3, ⌘4 and ⌘5. Focus comes first in the Summary and parked work is set aside. The tab suggests repositories from recent agent sessions and streams from the Summary.
+
+**Settings by task.** Settings groups rows under Summary, Coding sessions and Sigil. Choosing a Summary agent confirms in the list, and model and effort have their own rows.
 
 **Built-in agents.** Sigil knows these without an `agents:` entry, and starts each one restricted to reading:
 

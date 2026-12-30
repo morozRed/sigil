@@ -38,13 +38,13 @@ sigil rm notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 # => trashed ~/.sigil/notes/inbox/2026/12/20261201T174153Z-8ZM875.md
 ```
 
-**Contents:** [Getting started](#getting-started) · [Panel & shortcuts](#panel--shortcuts) · [Summary & streams](#summary--streams) · [Agents & hooks](#agents--hooks) · [Settings & storage](#settings--storage) · [Beta status & known limits](#beta-status--known-limits) · [License](#license)
+**Contents:** [Getting started](#getting-started) · [Panel & shortcuts](#panel--shortcuts) · [Projects & focus](#projects--focus) · [Summary & streams](#summary--streams) · [Agents & hooks](#agents--hooks) · [Settings & storage](#settings--storage) · [Beta status & known limits](#beta-status--known-limits) · [License](#license)
 
 ---
 
 ## Getting started
 
-The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.2.0) is for Apple silicon Macs running macOS 15 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
+The [beta download](https://github.com/morozRed/sigil/releases/tag/v0.2.1) is for Apple silicon Macs running macOS 15 or later. Unzip it and move `Sigil Notes.app` to `~/Applications`. The app is ad hoc signed and has no Apple notarization, so Gatekeeper may block it. The source install below also sets up the `sigil` command.
 
 **To build from source you need an Apple silicon Mac with macOS 15 or later, [Blood](https://github.com/anomalyco/blood) and the Xcode Command Line Tools.**
 
@@ -140,7 +140,7 @@ The **List** opens on the three most recent days with notes. The arrows let you 
 
 ### Tabs
 
-- **Jump:** `⌘1` Notes, `⌘2` Agents, `⌘3` Hooks, `⌘4` Settings.
+- **Jump:** `⌘1` Notes, `⌘2` Projects, `⌘3` Agents, `⌘4` Hooks, `⌘5` Settings.
 - **Cycle:** `Tab`. **Settings from anywhere:** `⌘,`.
 
 ### CLI equivalents
@@ -156,6 +156,31 @@ The **List** opens on the three most recent days with notes. The arrows let you 
 **Narrow a search** with `--kind`, `--since`, `--until` or `--stream`. Add `--json` for programs or `--timing` for query timings.
 
 ---
+
+## Projects & focus
+
+**Tell Sigil what you work on** in the Projects tab (`⌘2`). It suggests repositories your coding agents worked in lately and streams the Summary found, and you can add your own. Each project is in focus, active or parked:
+
+- **In focus** comes first in Summary, and shows on the Focus line above your notes.
+- **Parked** is set aside in Summary.
+- **A folder** ties coding-agent sessions to the project, so its row says when an agent is running or waiting on you.
+
+While you type a line that names a project, its name appears beside the save hint.
+
+| In the Projects tab | Keys |
+| --- | --- |
+| **Open details, or add a suggestion** | `Enter` |
+| **Put in focus or take out** | `Space` |
+| **Open the project's file** | `⌘E` |
+| **Move to Trash, or dismiss a suggestion** | `⌘⌫` |
+
+```sh
+sigil projects                               # list; --json for programs
+sigil projects add "Relay" --status focus --about "Export service" --folder ~/code/relay
+sigil projects set "Relay" status parked     # focus, active, parked or ignored
+```
+
+Each project is a Markdown file in `~/.sigil/projects/`. Write more below its frontmatter if the agent should know it. **With a Summary agent on, names, descriptions and that text go to its provider with your notes.** Folder paths don't.
 
 ## Continue a thought
 
@@ -178,7 +203,7 @@ If you haven’t chosen an agent, clicking the star opens **Settings → Summary
 - **Streams** group work by project or area. Click a stream to see its threads and the time of each thread’s latest note. Click a thread for its next step and sources.
 - **Earlier thoughts** lists quiet work vertically. Search for a thread title with `⌘F` to find its latest capture. Summary shows the last update, the number of newer notes and a link to Settings after a failed refresh.
 - **Your words win:** captures outrank agent session notes. A session never reopens a thread you closed, and session-only work stays out of your streams.
-- **Context:** describe yourself, your people and streams in `~/.sigil/context.md`.
+- **Context:** list your work in the [Projects tab](#projects--focus). Describe yourself and the people you work with in `~/.sigil/context.md`.
 - **Instructions:** put your own prompt instructions in `~/.sigil/prompts/summary.md`.
 - **Hints:** the agent also sees each capture's app and whether it reads as done, a todo or a question.
 
@@ -271,7 +296,7 @@ sigil hooks disable evening-wrap
 
 ## Settings & storage
 
-**Change settings in the panel** with `⌘4` or `⌘,`. Pick a row and press `Enter`. Naming a provider for Summary takes a second `Enter`.
+**Change settings in the panel** with `⌘5` or `⌘,`. Pick a row and press `Enter`. Choosing a Summary agent asks once more, in the list, before any note is sent. Under **Coding sessions**, `Enter` turns tracking on or off.
 
 **Or use the CLI:**
 
@@ -292,6 +317,7 @@ sigil config unset summary.agent
 ~/.sigil/
   config.yaml          hotkey, notes folder, agent profiles (secrets stay in Keychain)
   context.md           who you are, added to every Summary prompt
+  projects/<name>.md   what you work on, added to every Summary prompt
   hooks/<id>.yaml      hooks
   prompts/<name>.md    prompt templates
   notes/               your notes, the source of truth
@@ -312,6 +338,7 @@ sigil config unset summary.agent
 
 **Sigil is an experiment.** The note format, settings, CLI and panel can change without notice or a migration path.
 
+- **New in 0.2.1:** a [Projects tab](#projects--focus), Settings grouped by task, and clearer agent errors. Agents, Hooks and Settings moved to `⌘3`, `⌘4` and `⌘5`.
 - **New in 0.2.0:** Sigil was rewritten from Rust to Blood. Notes, settings and hooks from earlier versions keep working. Tags are gone: `#words` stay plain text, and `tags:` in older notes is left as it was.
 - **Very first keys can miss:** keys typed in the first few milliseconds can land in the previous app.
 - **`sigil://` links** no longer reach the app from other programs.
