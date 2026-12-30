@@ -1,0 +1,111 @@
+namespace sigil.summary
+
+/// Runs `sigil summary` in `home`, as if it were noon on 13 November 2026 in UTC.
+fn tell(home: str, args: Vec<str>) -> sigil.acp.Told needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { std.Malformed } {
+    let vars: Vec<(str, str)> = [("SIGIL_HOME", home.clone()), ("HOME", home.clone()), ("PATH", "/usr/bin:/bin"), ("SIGIL_LOGIN_PATH", "off"), ("SIGIL_NOW", "2026-11-13T12:00:00Z")]
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.Stdio.Capture, std.sys.Clock.Utc } {
+        let code = summary_command(args)
+        sigil.acp.Told { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+priv const REPLY: str = r#"{"threads": [{"id": "+1", "title": "Call the bank", "status": "done", "cite": ["n2"]}, {"id": "+2", "title": "Ship the relay", "status": "open", "cite": ["n1"]}], "plan": {"day": "2026-11-13", "items": ["+1", "+2"]}}"#
+
+fn three_notes(p: sigil.Paths) needs { std.sys.Fs } fails { sigil.Trouble, sigil.Refused, std.sys.IoError } {
+    let _ = put_capture(p, 1, "2026-11-12T22:27:00Z", "For tomorrow: call the bank, then ship the relay.")?
+    let _ = put_capture(p, 2, "2026-11-13T08:30:00Z", "Called the bank.")?
+    let _ = put_capture(p, 3, "2026-11-13T10:00:00Z", "Shipped the relay.")?
+}
+
+/// Names the fake agent, which always answers `reply`, as the one that writes the Summary.
+fn use_fake(d: sigil.acp.Den, reply: str, more: str = "") needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(d.paths.config(), std.bytes.of_str("agents:\n  - id: fake\n    command: ${d.script}\n    args: [${more}\"--reply\", ${std.json.encode(reply)}]\nsummary:\n  agent: fake\n"))?
+}
+
+test "summary asks for an agent, refuses mixed flags and shows its prompt without sending it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        let home = d.paths.home.clone()
+        three_notes(d.paths)?
+        let prompt = tell(home, ["--at", "2026-11-13 09:00", "--context-only"])?.out
+        assert prompt.contains("# Clock\nFri 13 Nov 2026 09:00, local.") && prompt.contains("[n1] Thu 12 Nov 22:27 captured: For tomorrow: call the bank, then ship the relay.\n[n2] Fri 13 Nov 08:30 captured: Called the bank.\n") && !prompt.contains("Shipped")
+        assert tell(home, ["--context-only"])?.out.contains("[n3] Fri 13 Nov 10:00 captured: Shipped the relay.\n")
+        let none = tell(home, [])?
+        assert none.code == 1 && none.out.is_empty() && none.err == "sigil summary: no summary agent is set; `sigil config set summary.agent <id> --yes` picks one\n"
+        assert tell(home, ["--at", "yesterday-ish", "--context-only"])?.code == 1
+        for flags in [["--rebuild", "--at", "2026-11-13 09:00"].to_vec(), ["--no-refresh", "--rebuild"].to_vec(), ["--no-refresh", "--context-only"].to_vec(), ["--no-refresh", "--at", "2026-11-13 09:00"].to_vec(), ["--json", "--context-only"].to_vec()] {
+            let r = tell(home, flags)?
+            assert r.code == 2 && r.out.is_empty()
+        }
+        assert !sigil.there(std.path.join(d.paths.state, "summary"))?
+
+        let prompts = d.paths.prompts()
+        sigil.make_dir(prompts)?
+        std.sys.Fs.write("${prompts}/today.md", std.bytes.of_str("Track tersely.\n"))?
+        assert tell(home, ["--context-only"])?.err.contains("today.md is no longer read")
+        std.sys.Fs.rename("${prompts}/today.md", "${prompts}/summary.md")?
+        let own = tell(home, ["--context-only"])?
+        assert own.err.is_empty() && own.out.starts_with("Track tersely.")
+    }
+}
+
+test "summary replays a past time, rebuilds the same state twice and then has nothing to read" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        let home = d.paths.home.clone()
+        three_notes(d.paths)?
+        use_fake(d, REPLY)?
+        let past = tell(home, ["--at", "2026-11-13 09:00"])?
+        assert past.code == 0 && past.out.contains("Ship the relay · you\n") && past.out.contains("Landed: Call the bank · today\n") && !sigil.there(std.path.join(d.paths.state, "summary"))?
+        let said = "Fri afternoon · 1 landed this week\n\nShip the relay · you\n\nLanded: Call the bank · today\n"
+        assert tell(home, ["--rebuild"])? == sigil.acp.Told { code: 0, out: said.clone(), err: "" }
+        let once = sigil.read_file(summary_file(d.paths, "state.json"))?
+        assert tell(home, ["--rebuild"])?.out == said && sigil.read_file(summary_file(d.paths, "state.json"))? == once && tell(home, [])?.out == said
+        assert tell(home, ["--context-only"])? == sigil.acp.Told { code: 0, out: "", err: "sigil summary: no new notes to read\n" }
+        // Reply items the prompt never showed are counted, and an agent that fails is an error.
+        let _ = put_capture(d.paths, 4, "2026-11-13T11:00:00Z", "One more.")?
+        assert tell(home, [])?.err == "sigil summary: left out 1 reply items that named no new note or no thread it was shown\n"
+        let _ = put_capture(d.paths, 5, "2026-11-13T11:30:00Z", "And one.")?
+        use_fake(d, "", "\"--crash-after\", \"0\", ")?
+        let failed = tell(home, [])?
+        assert failed.code == 1 && failed.out.is_empty() && failed.err.starts_with("sigil summary: ")
+    }
+}
+
+test "summary --json names every stream and thread, and --no-refresh writes nothing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        let (p, home) = (d.paths.clone(), d.paths.home.clone())
+        for i in 1..4u64 { let _ = put_capture(p, i, "2026-11-13T09:00:00Z", "note ${i}")? }
+        provide { std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+            let _ = answer(p, "2026-11-13T09:30:00Z", r#"{"streams": [{"id": "~1", "name": "Relay", "gist": "deploy next", "cite": ["n1"]}, {"id": "~2", "name": "Relay v1", "status": "parked", "cite": ["n3"]}],
+                "threads": [{"id": "+1", "title": "Deploy the relay", "status": "open", "stream": "~1", "due": "2026-11-14", "cite": ["n1", "n2"]}, {"id": "+2", "title": "Retire the old relay", "status": "open", "stream": "~2", "cite": ["n3"]}]}"#)?
+        }
+        std.sys.Fs.remove(summary_file(p, "lock"))?
+        let before = sigil.read_file(summary_file(p, "state.json"))?
+        let text = tell(home, ["--no-refresh"])?.out
+        assert text.contains("Relay · due tomorrow\n  deploy next\n") && text.contains("Parked: Relay v1\n")
+        let out = tell(home, ["--json", "--no-refresh"])?.out
+        let v = std.json.Value.parse(out)?
+        assert text_at(v, "as_of") == Option.Some("09:30") && text_at(v, "updated") == Option.Some("2026-11-13T09:30:00Z")
+        for key in ["headline", "waiting", "streams", "parked", "landed", "resting"] { assert v.get_view(key).is_some() }
+        let relay = items_at(v, "streams")[0].clone()
+        for (key, want) in [("id", "s1"), ("name", "Relay"), ("gist", "deploy next"), ("status", "active"), ("meta", "due tomorrow")] { assert text_at(relay, key) == Option.Some(want.clone()) }
+        let th = items_at(relay, "threads")[0].clone()
+        for (key, want) in [("id", "t1"), ("title", "Deploy the relay"), ("status", "open"), ("with", "you"), ("due", "2026-11-14"), ("meta", "due tomorrow"), ("detail", "2 notes · Fri")] { assert text_at(th, key) == Option.Some(want.clone()) }
+        assert items_at(th, "cites").len() == 2 && text_at(items_at(th, "cites")[0], "author") == Option.Some("user") && text_at(sigil.got(th.get_view("latest_capture"))?.to_owned(), "id").is_some()
+        let parked = items_at(v, "parked")[0].clone()
+        // Nothing there is `null`, never a key left out.
+        assert text_at(parked, "status") == Option.Some("parked") && out.contains("\"due\": null") && text_at(items_at(parked, "threads")[0], "id") == Option.Some("t2")
+
+        std.sys.Fs.remove("${p.notes}/inbox/${id(3)?}.md")?
+        assert !tell(home, ["--no-refresh"])?.out.contains("Relay v1")
+        assert sigil.read_file(summary_file(p, "state.json"))? == before && !sigil.there(summary_file(p, "lock"))?
+    }
+}

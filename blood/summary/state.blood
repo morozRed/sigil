@@ -1,0 +1,391 @@
+/// The Summary's running state: the work streams and threads the notes describe, who has the ball
+/// on each thread, what the user is on, and the plan for a day. It is a cache of the notes, so
+/// replaying every note rebuilds it.
+namespace sigil.summary
+
+/// The shape `state.json` has. Format 6 adds each stream's status, which a format 5 file reads as
+/// active. A file with any other one loads as empty, which rebuilds it.
+priv const FORMAT: u64 = 6
+priv const COMPATIBLE: u64 = 5
+/// A thread keeps its first note and its newest ones, so `since` holds and the file stays small.
+priv const MAX_CITES: u64 = 48
+
+/// The longest each text of the model's may be, in characters.
+priv const TITLE: u64 = 100
+priv const NAME: u64 = 32
+priv const GIST: u64 = 90
+/// A few words that fit on the line a picked thread opens to, never a paragraph.
+priv const NEXT: u64 = 60
+priv const PERSON: u64 = 40
+
+/// Only [[State]] mints these, so the model can name an existing thread but never invent one.
+@derive(Copy, Eq, Ord, Hash)
+pub struct ThreadId { pub n: u64 }
+impl Show for ThreadId { fn show(id: Self, mut s: str) { s.push("t${id.n}") } }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct StreamId { pub n: u64 }
+impl Show for StreamId { fn show(id: Self, mut s: str) { s.push("s${id.n}") } }
+
+/// `12` in `t12` for the mark `t`. Digits only, and small enough for the Rust app's ids.
+priv fn numbered(text: str, mark: str) -> Option<u64> {
+    let t = text.trim()
+    if !t.starts_with(mark) { return .None }
+    let digits = t[mark.len()..]
+    if digits.is_empty() || digits.len() > 9 || !std.bytes.of_str(digits).all({ b => std.text.is_ascii_digit(b) }) { return .None }
+    (try digits.parse_u64()).ok()
+}
+
+/// A project or area that holds related threads. The gist comes only from the user's captures.
+@derive(Eq)
+pub struct Stream { pub id: StreamId, pub name: str, pub gist: Option<str> = .None, pub parked: bool = false }
+
+/// Who acts next on a thread: the user, coding agents, or a named person.
+@derive(Eq)
+pub enum Ball { You, Agent, Person { name: str } }
+
+pub fn Ball.label(b: Ball) -> str { match b { .You => "you", .Agent => "agent", .Person { name } => name.clone() } }
+
+/// Who wrote a note. The user's captures outrank a coding agent's session notes: a session's last
+/// message is a snapshot of the agent's turn, not what the user did or does next.
+@derive(Copy, Eq, Ord)
+pub enum Author { Agent, User }
+
+/// A closed thread carries the local date of the note that closed it and who wrote that note.
+@derive(Copy, Eq)
+pub enum Status { Open, Doing, Done { on: std.time.Date, by: Author }, Dropped { on: std.time.Date, by: Author } }
+
+pub fn Status.live(s: Status) -> bool { s.closed_on().is_none() }
+pub fn Status.name(s: Status) -> str { match s { .Open => "open", .Doing => "doing", .Done { .. } => "done", .Dropped { .. } => "dropped" } }
+pub fn Status.closed_on(s: Status) -> Option<std.time.Date> { match s { .Open | .Doing => .None, .Done { on, .. } | .Dropped { on, .. } => .Some(on) } }
+/// The user closed it, so only another capture of theirs reopens it.
+pub fn Status.closed_by_user(s: Status) -> bool { match s { .Open | .Doing => false, .Done { by, .. } | .Dropped { by, .. } => by == .User } }
+
+/// A stable pointer to a note. The prompt's `n3` labels belong to one batch and are never kept.
+@derive(Eq, Hash)
+pub enum NoteKey {
+    Id { id: sigil.NoteId },
+    /// Relative to the notes folder, for a file without Sigil frontmatter.
+    Path { path: str },
+}
+
+/// Ids before paths, each in text order, which for ids is the order they were made.
+priv fn key_order(a: NoteKey, b: NoteKey) -> Ordering {
+    match (a, b) {
+        (.Id { id: x }, .Id { id: y }) => x.text.cmp(y.text)
+        (.Path { path: x }, .Path { path: y }) => x.cmp(y)
+        (.Id { .. }, .Path { .. }) => .Less
+        (.Path { .. }, .Id { .. }) => .Greater
+    }
+}
+
+/// `at` is when the note counts as activity: a capture when it was made, a session when it changed.
+@derive(Eq)
+pub struct NoteRef { pub key: NoteKey, pub at: std.time.Timestamp, pub author: Author }
+
+/// The notes a thread rests on: never empty, one entry per note, oldest first. `since` and `last`
+/// come from here, so a thread's dates are exactly its evidence.
+@derive(Eq)
+pub struct Cites { priv refs: Vec<NoteRef> }
+
+pub fn Cites.new(first: NoteRef) -> Cites { Cites { refs: [first.clone()] } }
+
+priv fn cites_of(refs: Vec<NoteRef>) -> Option<Cites> {
+    if refs.is_empty() { return .None }
+    let c = Cites.new(refs[0])
+    for r in refs { c.add(r) }
+    .Some(c)
+}
+
+/// Past `MAX_CITES` the oldest session note after the first goes, else the oldest note after the
+/// first, so a thread the user wrote about keeps a capture.
+pub fn Cites.add(mut c: Cites, cite: NoteRef) {
+    match c.refs.find_index({ r => r.key == cite.key }) {
+        .Some(i) => c.refs[i].at = std.num.max(c.refs[i].at, cite.at)
+        .None => c.refs.push(cite.clone())
+    }
+    c.refs.sort_by({ a, b => match a.at.cmp(b.at) { .Equal => key_order(a.key, b.key), o => o } })
+    if c.refs.len() > MAX_CITES {
+        let gone = 1u64
+        for i in 1..c.refs.len() { if c.refs[i].author == .Agent { gone = i; break } }
+        let _ = c.refs.try_remove(gone)
+    }
+}
+
+pub fn Cites.all(c: Cites) -> Vec<NoteRef> { c.refs.clone() }
+pub fn Cites.len(c: Cites) -> u64 { c.refs.len() }
+pub fn Cites.since(c: Cites) -> std.time.Timestamp { c.refs[0].at }
+pub fn Cites.last(c: Cites) -> std.time.Timestamp { c.refs[c.refs.len() - 1].at }
+pub fn Cites.has(c: Cites, key: NoteKey) -> bool { c.refs.any({ r => r.key == key }) }
+/// The user's own notes, oldest first. A thread without one is only the agents' account of the work.
+pub fn Cites.captures(c: Cites) -> Vec<NoteRef> { [r.clone() for r in c.refs if r.author == .User] }
+pub fn Cites.has_capture(c: Cites) -> bool { c.refs.any({ r => r.author == .User }) }
+
+@derive(Eq)
+pub struct Thread {
+    pub id: ThreadId
+    pub title: str
+    pub status: Status
+    pub ball: Ball = .You
+    pub stream: Option<StreamId> = .None
+    pub next: Option<str> = .None
+    /// The model works it out from the note's own date, so a "tomorrow" written yesterday is today.
+    pub due: Option<std.time.Date> = .None
+    pub cites: Cites
+}
+
+/// What the user is on, set on a day and hidden once that day has passed.
+@derive(Copy, Eq)
+pub struct Focus { pub thread: ThreadId, pub on: std.time.Date }
+
+/// The plan for a day. Its items are threads, so an item's tick is its thread's status.
+@derive(Eq)
+pub struct Plan { pub day: std.time.Date, pub items: Vec<ThreadId> }
+
+@derive(Eq)
+pub struct State {
+    /// When a batch last landed. `.None` tells "never reduced" from "reduced, nothing open".
+    pub updated: Option<std.time.Timestamp> = .None
+    /// The version of each note that was read, by its stamp: a capture's `created` or later
+    /// `edited`, a session's file time. A note is new until this exact version is read, however old
+    /// its stamp, so a note copied in with a past date is read too.
+    pub reduced: Map<NoteKey, std.time.Timestamp> = Map.new<NoteKey, std.time.Timestamp>()
+    /// When a run last started asking the agent, for the refresh throttle.
+    pub attempted: Option<std.time.Timestamp> = .None
+    pub next_thread: u64 = 1
+    pub next_stream: u64 = 1
+    pub focus: Option<Focus> = .None
+    pub plan: Option<Plan> = .None
+    /// Sorted by id.
+    pub streams: Vec<Stream> = []
+    /// Sorted by id. Closed threads stay for history; the view decides what shows.
+    pub threads: Vec<Thread> = []
+}
+
+pub fn State.stream(s: State, id: StreamId) -> Option<Stream> { s.streams.find({ x => x.id == id }) }
+pub fn State.thread(s: State, id: ThreadId) -> Option<Thread> { s.threads.find({ x => x.id == id }) }
+priv fn stream_of(s: State, t: Thread) -> Option<Stream> { match t.stream { .Some(id) => s.stream(id), .None => .None } }
+
+/// The threads that cite a note.
+priv fn citing(s: State, key: NoteKey) -> Vec<ThreadId> { [t.id for t in s.threads if t.cites.has(key)] }
+
+/// Records a version of a note as read. True when that changed anything.
+priv fn mark_read(mut s: State, key: NoteKey, stamp: std.time.Timestamp) -> bool {
+    if s.reduced.lookup(key) == Option.Some(stamp) { return false }
+    s.reduced.insert(key.clone(), stamp)
+    true
+}
+
+/// Forgets the notes that were read and are no longer `present`: their cites, the threads that
+/// rested on them alone, and the streams those threads leave empty. A note that comes back, as an
+/// undone delete does, is new again. True when anything changed. A cite of a note that was never
+/// read stays, since nothing says it was ever here.
+priv fn prune_missing(mut s: State, present: Set<NoteKey>) -> bool {
+    let gone = Set.new<NoteKey>()
+    for k in s.reduced.keys() { if !present.contains(k) { let _ = gone.insert(k.clone()) } }
+    if gone.is_empty() { return false }
+    s.reduced.retain({ k, _at => present.contains(k) })
+    let kept: Vec<Thread> = []
+    let emptied: Vec<StreamId> = []
+    for t in s.threads {
+        let left = [r.clone() for r in t.cites.refs if !gone.contains(r.key)]
+        if !left.is_empty() { kept.push(Thread { cites: Cites { refs: left }, ..t.clone() }) }
+        else if t.stream is .Some(id) { emptied.push(id) }
+    }
+    s.streams = [x.clone() for x in s.streams if !emptied.contains(x.id) || kept.any({ t => t.stream == Option.Some(x.id) })]
+    if s.focus is .Some(f) { if !kept.any({ t => t.id == f.thread }) { s.focus = .None } }
+    if s.plan is .Some(p) { s.plan = .Some(Plan { day: p.day, items: [id for id in p.items if kept.any({ t => t.id == id })] }) }
+    s.threads = move kept
+    true
+}
+
+/// Text from the model made fit to show: one line, no control characters, at most `cap`
+/// characters, cut at a word with "…" when longer. `.None` when nothing is left.
+priv fn short(raw: str, cap: u64) -> Option<str> {
+    let text = clean_line(raw)
+    if text.is_empty() { return .None }
+    if text.char_count() <= cap { return .Some(text) }
+    let limit = 0u64
+    let seen = 0u64
+    for c in text.chars() {
+        if seen == cap - 1 { break }
+        limit += std.text.from_scalar(c).len()
+        seen += 1
+    }
+    let cut = text[..limit].rfind(" ") ?? limit
+    if cut == 0 { cut = limit }
+    let end = text.rskip_bytes(cut, { b => b == ' ' || b == ',' || b == ';' || b == ':' || b == '.' || b == '-' })
+    .Some("${text[..end]}…")
+}
+
+/// One line, with control characters and runs of whitespace made single spaces.
+priv fn clean_line(raw: str) -> str {
+    let spaced = ""
+    for c in raw.chars() { let u: u32 = c; if u < 32 || (u >= 127 && u < 160) { spaced.push(" ") } else { spaced.push_char(c) } }
+    std.text.join(spaced.split_whitespace(), " ")
+}
+
+// `state.json`, as the Rust app writes it.
+
+@derive(std.Json)
+priv struct VersionFile { key: std.json.Value, stamp: str }
+@derive(std.Json)
+priv struct FocusFile { thread: u64, on: str }
+@derive(std.Json)
+priv struct PlanFile { day: str, items: Vec<u64> }
+@derive(std.Json)
+priv struct StreamFile { id: u64, name: str, gist: Option<str>, status: str = "active" }
+@derive(std.Json)
+priv struct CiteFile { key: std.json.Value, at: str, author: str }
+@derive(std.Json)
+priv struct ThreadFile {
+    id: u64
+    title: str
+    status: std.json.Value
+    @std.Json(rename: "with") ball: std.json.Value = std.json.Value.Null
+    stream: Option<u64>
+    next: Option<str>
+    due: Option<str>
+    cites: Vec<CiteFile>
+}
+@derive(std.Json)
+priv struct StateFile {
+    format: u64
+    updated: Option<str>
+    reduced: Vec<VersionFile>
+    attempted: Option<str>
+    next_thread: u64
+    next_stream: u64 = 1
+    focus: Option<FocusFile>
+    plan: Option<PlanFile>
+    streams: Vec<StreamFile> = []
+    threads: Vec<ThreadFile>
+}
+
+priv fn stamp_text(at: Option<std.time.Timestamp>) -> Option<str> { match at { .Some(t) => .Some(std.time.format_rfc3339(t)), .None => .None } }
+priv fn text_json(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+priv fn one_field(key: str, v: std.json.Value) -> std.json.Value { let o = std.json.object(); o.push(key, v); o.finish() }
+
+priv fn key_json(k: NoteKey) -> std.json.Value { match k { .Id { id } => one_field("id", text_json(id.text)), .Path { path } => one_field("path", text_json(path)) } }
+priv fn author_name(a: Author) -> str { match a { .User => "user", .Agent => "agent" } }
+priv fn ball_json(b: Ball) -> std.json.Value { match b { .Person { name } => one_field("person", text_json(name)), _ => text_json(b.label()) } }
+
+priv fn cites_json(c: Cites) -> Vec<CiteFile> { [CiteFile { key: key_json(r.key), at: std.time.format_rfc3339(r.at), author: author_name(r.author) } for r in c.refs] }
+
+priv fn status_json(s: Status) -> std.json.Value {
+    match s {
+        .Open | .Doing => text_json(s.name())
+        .Done { on, by } | .Dropped { on, by } => {
+            let o = std.json.object()
+            o.push("on", text_json(std.time.format_date(on)))
+            o.push("by", text_json(author_name(by)))
+            one_field(s.name(), o.finish())
+        }
+    }
+}
+
+priv fn state_json(s: State) -> str {
+    let reduced = s.reduced.entries()
+    reduced.sort_by({ a, b => key_order(a.0, b.0) })
+    std.json.encode_pretty(StateFile {
+        format: FORMAT
+        updated: stamp_text(s.updated)
+        reduced: [VersionFile { key: key_json(v.0), stamp: std.time.format_rfc3339(v.1) } for v in reduced]
+        attempted: stamp_text(s.attempted)
+        next_thread: s.next_thread
+        next_stream: s.next_stream
+        focus: match s.focus { .Some(f) => .Some(FocusFile { thread: f.thread.n, on: std.time.format_date(f.on) }), .None => .None }
+        plan: match s.plan { .Some(p) => .Some(PlanFile { day: std.time.format_date(p.day), items: [id.n for id in p.items] }), .None => .None }
+        streams: [StreamFile { id: x.id.n, name: x.name.clone(), gist: x.gist.clone(), status: if x.parked { "parked" } else { "active" } } for x in s.streams]
+        threads: [ThreadFile {
+            id: t.id.n, title: t.title.clone(), status: status_json(t.status), ball: ball_json(t.ball)
+            stream: match t.stream { .Some(id) => .Some(id.n), .None => .None }
+            next: t.next.clone(), due: match t.due { .Some(d) => .Some(std.time.format_date(d)), .None => .None }
+            cites: cites_json(t.cites)
+        } for t in s.threads]
+    })
+}
+
+/// Reads `state.json`. Another format, a parse failure or a broken invariant is `.None`, and the
+/// caller starts empty: that is the version-mismatch rebuild.
+priv fn read_state(text: str) -> Option<State> {
+    let read: Result<State, sigil.Refused> = try { state_from(std.json.decode<StateFile>(text) catch { std.json.Bad { .. } => refuse("not the file's shape")? })? }
+    match read { .Ok(s) => if is_sound(s) { .Some(s.clone()) } else { .None }, .Err(_) => .None }
+}
+
+priv fn refuse<T>(why: str) -> T fails { sigil.Refused } { fail sigil.Refused { why: why.clone() } }
+priv fn stamp_from(s: str) -> std.time.Timestamp fails { sigil.Refused } { std.time.parse_rfc3339(s) catch { std.Malformed { .. } => refuse(s)? } }
+priv fn date_from(s: str) -> std.time.Date fails { sigil.Refused } { std.time.parse_date(s) catch { std.Malformed { .. } => refuse(s)? } }
+priv fn maybe_stamp(s: Option<str>) -> Option<std.time.Timestamp> fails { sigil.Refused } { match s { .Some(t) => .Some(stamp_from(t)?), .None => .None } }
+priv fn author_from(s: str) -> Author fails { sigil.Refused } { match s { "user" => .User, "agent" => .Agent, _ => refuse(s)? } }
+
+/// A saved line must already be one clean line. One longer than the cap, saved under a looser
+/// one, is cut the way a new one is, so a lower cap needs no rebuild.
+priv fn line_from(s: str, cap: u64) -> str fails { sigil.Refused } {
+    let .Some(line) = short(s, cap) else { return refuse(s)? }
+    if clean_line(s) != s { refuse<()>(s)? }
+    line
+}
+priv fn maybe_line(s: Option<str>, cap: u64) -> Option<str> fails { sigil.Refused } { match s { .Some(t) => .Some(line_from(t, cap)?), .None => .None } }
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+
+priv fn key_from(v: std.json.Value) -> NoteKey fails { sigil.Refused } {
+    if text_at(v, "id") is .Some(id) { return .Id { id: sigil.NoteId.read(id)? } }
+    .Path { path: text_at(v, "path") ?? refuse("a cite without a note")? }
+}
+
+priv fn ball_from(v: std.json.Value) -> Ball fails { sigil.Refused } {
+    if text_at(v, "person") is .Some(name) { return .Person { name: line_from(name, PERSON)? } }
+    if v.is_null() { return .You }
+    match v.as_str() ?? "" { "you" => .You, "agent" => .Agent, _ => refuse("${v}")? }
+}
+
+priv fn status_from(v: std.json.Value) -> Status fails { sigil.Refused } {
+    match v.as_str() ?? "" { "open" => return .Open, "doing" => return .Doing, _ => () }
+    for kind in ["done", "dropped"] {
+        let .Some(c) = v.get_view(kind) else { continue }
+        let on = date_from(text_at(c, "on") ?? "")?
+        let by = author_from(text_at(c, "by") ?? "")?
+        return if kind == "done" { .Done { on, by } } else { .Dropped { on, by } }
+    }
+    refuse("${v}")?
+}
+
+priv fn state_from(f: StateFile) -> State fails { sigil.Refused } {
+    if f.format != FORMAT && f.format != COMPATIBLE { refuse<()>("another format")? }
+    let s = State { updated: maybe_stamp(f.updated)?, attempted: maybe_stamp(f.attempted)?, next_thread: f.next_thread, next_stream: f.next_stream }
+    for v in f.reduced { s.reduced.insert(key_from(v.key)?, stamp_from(v.stamp)?) }
+    if f.focus is .Some(x) { s.focus = .Some(Focus { thread: ThreadId { n: x.thread }, on: date_from(x.on)? }) }
+    if f.plan is .Some(p) { s.plan = .Some(Plan { day: date_from(p.day)?, items: [ThreadId { n } for n in p.items] }) }
+    for x in f.streams {
+        if x.status != "active" && x.status != "parked" { refuse<()>(x.status)? }
+        s.streams.push(Stream { id: StreamId { n: x.id }, name: line_from(x.name, NAME)?, gist: maybe_line(x.gist, GIST)?, parked: x.status == "parked" })
+    }
+    for t in f.threads {
+        let refs: Vec<NoteRef> = []
+        for c in t.cites { refs.push(NoteRef { key: key_from(c.key)?, at: stamp_from(c.at)?, author: author_from(c.author)? }) }
+        s.threads.push(Thread {
+            id: ThreadId { n: t.id }, title: line_from(t.title, TITLE)?, status: status_from(t.status)?, ball: ball_from(t.ball)?
+            stream: match t.stream { .Some(n) => .Some(StreamId { n }), .None => .None }
+            next: maybe_line(t.next, NEXT)?
+            due: match t.due { .Some(d) => .Some(date_from(d)?), .None => .None }
+            cites: cites_of(refs) ?? refuse("a thread cites at least one note")?
+        })
+    }
+    s
+}
+
+/// Ids rise and were minted, and everything named exists.
+priv fn is_sound(s: State) -> bool {
+    for i in 0..s.threads.len() {
+        let t = s.threads[i]
+        if t.id.n >= s.next_thread || (i > 0 && s.threads[i - 1].id >= t.id) || (t.stream.is_some() && stream_of(s, t).is_none()) { return false }
+    }
+    for i in 0..s.streams.len() {
+        if s.streams[i].id.n >= s.next_stream || (i > 0 && s.streams[i - 1].id >= s.streams[i].id) { return false }
+    }
+    if s.focus is .Some(f) { if s.thread(f.thread).is_none() { return false } }
+    if s.plan is .Some(p) { return p.items.all({ id => s.thread(id).is_some() }) }
+    true
+}

@@ -1,0 +1,392 @@
+/// What the Summary shows: a calm briefing built from the running state at a given time.
+///
+/// Open work is grouped into streams with a short gist and a ball saying who acts next (`you`,
+/// `agent` or a person). Landed work stays visible, past due dates carry over as `from Fri`, and
+/// quiet threads rest without guilt.
+namespace sigil.summary
+
+/// An open thread with no activity for longer than this moves to Resting.
+priv const QUIET_AFTER_DAYS: i64 = 7
+/// Landed shows today and this many days before it.
+priv const LANDED_DAYS: i64 = 6
+priv const MAX_LANDED: u64 = 8
+/// A thread only agent sessions speak for leaves the briefing this long after the last of them.
+priv const AGENT_ONLY_SECONDS: i64 = 48 * 3600
+priv const SECOND: i64 = 1_000_000_000
+
+/// Which item is picked in the Summary.
+@derive(Eq)
+pub enum SummaryPick { Thought { id: sigil.NoteId }, Projects, Stream { id: StreamId }, Thread { id: ThreadId } }
+
+/// One thread: inside an open stream, on its own, or resting.
+@derive(Eq)
+pub struct ThreadRow {
+    pub id: ThreadId
+    pub title: str
+    /// "due today", "from Fri", "Noor", "agent", "you".
+    pub meta: str
+    /// The ball is with the user.
+    pub yours: bool
+    /// What a pick opens: the next step and the span of its notes.
+    pub detail: str
+    /// The newest capture behind this thread, to edit or show.
+    pub latest: Option<NoteRef>
+}
+
+/// A stream with its threads, or one thread that belongs to none.
+@derive(Eq)
+pub struct StreamRow {
+    pub stream: Option<StreamId> = .None
+    /// The thread itself, when this row is one.
+    pub alone: Option<ThreadRow> = .None
+    pub name: str
+    pub gist: str
+    pub meta: str
+    pub yours: bool
+    pub threads: Vec<ThreadRow> = []
+}
+
+pub fn StreamRow.pick(r: StreamRow) -> SummaryPick {
+    if r.stream is .Some(id) { return .Stream { id } }
+    match r.alone { .Some(t) => .Thread { id: t.id }, .None => .Projects }
+}
+
+@derive(Eq)
+pub struct LandedItem { pub title: str, pub when: str }
+
+/// The briefing the panel and `sigil summary` show.
+@derive(Eq)
+pub struct Brief {
+    pub headline: str = ""
+    /// Each agent waiting on the user, as "tool in project".
+    pub waiting: Vec<str> = []
+    pub streams: Vec<StreamRow> = []
+    /// Streams set aside, with every live thread of theirs.
+    pub parked: Vec<StreamRow> = []
+    pub landed: Vec<LandedItem> = []
+    pub resting: Vec<ThreadRow> = []
+}
+
+/// A thread's own notes, apart from the model's description of it.
+@derive(Eq)
+pub struct Sources {
+    pub title: str
+    pub stream: Option<StreamId>
+    pub parked: bool
+    pub live: bool
+    pub notes: Vec<sigil.NoteId>
+    /// When each agent session behind it changed.
+    pub sessions: Vec<std.time.Timestamp>
+}
+
+@derive(Eq)
+pub struct Published {
+    pub brief: Brief
+    /// When a run last brought the state up to date: "16:05", or "Tue 16:05" on an earlier day.
+    pub as_of: Option<str>
+    /// The same with the date, for the panel's header.
+    pub panel_date: Option<str>
+    /// The same moment, so the panel knows a run that started after a close it showed.
+    pub updated: Option<std.time.Timestamp>
+    pub sources: Map<ThreadId, Sources>
+    /// The thread each capture fed, an open one before a closed one.
+    pub by_original: Map<sigil.NoteId, ThreadId>
+    /// The stream each cited note fed.
+    pub note_streams: Map<NoteKey, str>
+    priv reduced: Map<NoteKey, std.time.Timestamp>
+}
+
+/// Whether the Summary still has to read this version of a note.
+pub fn Published.pending(p: Published, key: NoteKey, stamp: std.time.Timestamp) -> bool { p.reduced.lookup(key) != Option.Some(stamp) }
+
+priv fn publish(s: State, now: std.time.Timestamp, waiting: Vec<str>) -> Published needs { std.sys.Clock } {
+    let sources = Map.new<ThreadId, Sources>()
+    let by_original = Map.new<sigil.NoteId, ThreadId>()
+    let note_streams = Map.new<NoteKey, str>()
+    for t in s.threads {
+        let stream = stream_of(s, t)
+        let src = Sources { title: t.title.clone(), stream: t.stream, parked: if stream is .Some(x) { x.parked } else { false }, live: t.status.live(), notes: [], sessions: [] }
+        for c in t.cites.all() {
+            if stream is .Some(x) { if !note_streams.contains(c.key) { note_streams.insert(c.key.clone(), x.name.clone()) } }
+            if c.author == .Agent { src.sessions.push(c.at); continue }
+            let .Id { id } = c.key else { continue }
+            src.notes.push(id.clone())
+            if t.status.live() || !by_original.contains(id) { by_original.insert(id.clone(), t.id) }
+        }
+        sources.insert(t.id, move src)
+    }
+    let as_of: Option<str> = .None
+    let panel_date: Option<str> = .None
+    if s.updated is .Some(at) {
+        let l = local(at)
+        let clock = std.time.format_civil(l, "%H:%M")
+        let today = l.date == local_day(now)
+        as_of = .Some(if today { clock.clone() } else { "${weekday(l.date)} ${clock}" })
+        panel_date = .Some(if today { clock.clone() } else { "${day_month(l.date)} ${std.time.format_civil(l, "%Y")} · ${clock}" })
+    }
+    Published { brief: brief_of(s, now, waiting), as_of, panel_date, updated: s.updated, sources, by_original, note_streams, reduced: s.reduced.clone() }
+}
+
+/// Where a row goes, first to last. What the user is on, planned or owes comes first.
+@derive(Copy, Eq, Ord)
+priv struct Rank {
+    later: bool
+    not_yours: bool
+    not_doing: bool
+    due: i64
+    /// The other way round, so the one heard from last comes first.
+    quiet: i64
+    tie: u64
+}
+
+/// What today asks of the threads.
+priv struct DayAsks { day: std.time.Date, focus: Option<ThreadId>, plan: Vec<ThreadId> }
+
+priv fn DayAsks.wants(d: DayAsks, t: Thread) -> bool {
+    d.focus == Option.Some(t.id) || d.plan.contains(t.id) || (t.cites.has_capture() && (if t.due is .Some(due) { due <= d.day } else { false }))
+}
+priv fn is_yours(t: Thread) -> bool { t.cites.has_capture() && t.ball == .You }
+priv fn is_agents(t: Thread) -> bool { !t.cites.has_capture() || t.ball == .Agent }
+priv fn due_rank(due: Option<std.time.Date>) -> i64 { match due { .Some(d) => std.time.days_from_civil(d), .None => std.i64.MAX } }
+priv fn rank_of(d: DayAsks, t: Thread) -> Rank {
+    Rank { later: !d.wants(t), not_yours: !is_yours(t), not_doing: t.status != .Doing, due: due_rank(t.due), quiet: -t.cites.last().ns, tie: t.id.n }
+}
+
+/// A stream ranks as its best thread does in each column, whoever that is.
+priv fn stream_rank(d: DayAsks, id: StreamId, members: Vec<Thread>) -> Rank {
+    let r = Rank { later: true, not_yours: true, not_doing: false, due: std.i64.MAX, quiet: std.i64.MAX, tie: id.n }
+    for t in members {
+        let one = rank_of(d, t)
+        r.later = r.later && one.later
+        r.not_yours = r.not_yours && one.not_yours
+        r.due = std.num.min(r.due, one.due)
+        r.quiet = std.num.min(r.quiet, one.quiet)
+    }
+    r
+}
+
+pub fn brief_of(s: State, now: std.time.Timestamp, waiting: Vec<str>) -> Brief needs { std.sys.Clock } {
+    let today = local_day(now)
+    let d = DayAsks {
+        day: today
+        focus: if s.focus is .Some(f) && f.on == today { .Some(f.thread) } else { .None }
+        plan: if s.plan is .Some(p) && p.day >= today { p.items.clone() } else { [] }
+    }
+    let quiet_from = std.time.add_days(today, -QUIET_AFTER_DAYS)
+
+    let done: Vec<(std.time.Date, Thread)> = []
+    let grouped = Map.new<StreamId, Vec<Thread>>()
+    let parked = Map.new<StreamId, Vec<Thread>>()
+    let alone: Vec<Thread> = []
+    let resting: Vec<Thread> = []
+    let due = 0u64
+    let agents = 0u64
+    for t in s.threads {
+        let users = t.cites.has_capture()
+        if t.status is .Done { on, .. } { if users && on >= std.time.add_days(today, -LANDED_DAYS) && on <= today { done.push((on, t.clone())) } }
+        if !t.status.live() { continue }
+        if !users && (now.ns - t.cites.last().ns) / SECOND >= AGENT_ONLY_SECONDS { continue }
+        let stream = stream_of(s, t)
+        if stream is .Some(x) { if x.parked { parked.push_entry(x.id, t.clone()); continue } }
+        if users && (if t.due is .Some(day) { day <= today } else { false }) { due += 1 }
+        if is_agents(t) { agents += 1 }
+        let recent = local_day(t.cites.last()) >= quiet_from || d.focus == Option.Some(t.id) || d.plan.contains(t.id)
+        if !recent { if users { resting.push(t.clone()) } }
+        else if stream is .Some(x) { grouped.push_entry(x.id, t.clone()) }
+        else if users { alone.push(t.clone()) }
+        else { resting.push(t.clone()) }
+    }
+
+    done.sort_by({ a, b => match b.0.cmp(a.0) { .Equal => b.1.id.cmp(a.1.id), o => o } })
+    let landed = [LandedItem { title: x.1.title.clone(), when: when_landed(x.0, today) } for x in done.slice(0, std.num.min(done.len(), MAX_LANDED))]
+
+    let ranked: Vec<(Rank, StreamRow)> = []
+    for (id, members) in grouped.entries() { if s.stream(id) is .Some(x) { ranked.push((stream_rank(d, id, members), stream_row(d, x, members))) } }
+    for t in alone {
+        let row = thread_row(t, today)
+        // After every stream it ties with.
+        let rank = Rank { not_doing: false, tie: t.id.n + 1_000_000_000_000, ..rank_of(d, t) }
+        ranked.push((rank, StreamRow { name: t.title.clone(), gist: t.next.clone() ?? "", meta: row.meta.clone(), yours: row.yours, alone: .Some(row) }))
+    }
+    ranked.sort_by({ a, b => a.0.cmp(b.0) })
+
+    let aside: Vec<(Rank, StreamRow)> = []
+    for (id, members) in parked.entries() {
+        if s.stream(id) is .Some(x) { aside.push((Rank { later: false, not_yours: false, due: 0, ..stream_rank(d, id, members) }, stream_row(d, x, members))) }
+    }
+    aside.sort_by({ a, b => a.0.cmp(b.0) })
+
+    resting.sort_by({ a, b => match b.cites.last().cmp(a.cites.last()) { .Equal => a.id.cmp(b.id), o => o } })
+    let rest = [ThreadRow { meta: if t.cites.has_capture() { "" } else { "agent" }, yours: false, ..thread_row(t, today) } for t in resting]
+    Brief {
+        headline: headline_of(now, done.len(), due, agents, ranked.len(), !waiting.is_empty())
+        waiting: waiting.clone(), streams: [x.1.clone() for x in ranked], parked: [x.1.clone() for x in aside], landed, resting: rest
+    }
+}
+
+priv fn stream_row(d: DayAsks, x: Stream, members: Vec<Thread>) -> StreamRow needs { std.sys.Clock } {
+    let sorted = members.clone()
+    sorted.sort_by({ a, b => rank_of(d, a).cmp(rank_of(d, b)) })
+    let gist = match x.gist {
+        .Some(g) => g.clone()
+        .None => {
+            let next = [t.next.clone() ?? "" for t in sorted if t.next.is_some()]
+            if next.is_empty() { std.text.join([t.title.clone() for t in sorted.slice(0, std.num.min(sorted.len(), 2))], " · ") } else { next[0].clone() }
+        }
+    }
+    StreamRow { stream: .Some(x.id), name: x.name.clone(), gist, meta: stream_meta(sorted, d.day), yours: sorted.any({ t => is_yours(t) }), threads: [thread_row(t, d.day) for t in sorted] }
+}
+
+/// The earliest due day, else who has the ball: a person and you, or only agents.
+priv fn stream_meta(members: Vec<Thread>, today: std.time.Date) -> str {
+    let due = std.i64.MAX
+    let first: Option<std.time.Date> = .None
+    let person: Option<str> = .None
+    let you = false
+    let agents = 0u64
+    for t in members {
+        if t.cites.has_capture() && due_rank(t.due) < due { due = due_rank(t.due); first = t.due }
+        if is_agents(t) { agents += 1; continue }
+        match t.ball { .Person { name } => if person.is_none() { person = .Some(name.clone()) }, _ => you = true }
+    }
+    if first is .Some(day) { return when_due(day, today) }
+    let parts: Vec<str> = []
+    if person is .Some(name) { parts.push(name.clone()) }
+    if you { parts.push("you") }
+    if parts.is_empty() && agents > 0 { parts.push(if agents == 1 { "agent" } else { "${agents} agents" }) }
+    std.text.join(parts, " · ")
+}
+
+priv fn thread_row(t: Thread, today: std.time.Date) -> ThreadRow needs { std.sys.Clock } {
+    let yours = is_yours(t)
+    let ball = if is_agents(t) { "agent" } else { t.ball.label() }
+    let meta = ball.clone()
+    if t.due is .Some(day) { if t.cites.has_capture() { meta = if yours { when_due(day, today) } else { "${when_due(day, today)} · ${ball}" } } }
+    let mine = t.cites.captures()
+    ThreadRow {
+        id: t.id, title: t.title.clone(), meta, yours
+        detail: "${if t.next is .Some(next) { "next: ${next} · " } else { "" }}${note_span(mine, t.cites.len() - mine.len())}"
+        latest: if mine.is_empty() { .None } else { .Some(mine[mine.len() - 1].clone()) }
+    }
+}
+
+/// `2 notes · Mon–Wed · 1 session`
+priv fn note_span(mine: Vec<NoteRef>, sessions: u64) -> str needs { std.sys.Clock } {
+    let activity = if sessions == 1 { "1 session" } else { "${sessions} sessions" }
+    if mine.is_empty() { return activity }
+    let first = local_day(mine[0].at)
+    let last = local_day(mine[mine.len() - 1].at)
+    let days = if first == last { weekday(first) } else { "${weekday(first)}–${weekday(last)}" }
+    "${mine.len()} ${if mine.len() == 1 { "note" } else { "notes" }} · ${days}${if sessions == 0 { "" } else { " · ${activity}" }}"
+}
+
+priv fn headline_of(now: std.time.Timestamp, landed: u64, due: u64, agents: u64, active: u64, waits: bool) -> str needs { std.sys.Clock } {
+    let l = local(now)
+    let hour = l.time.hour.to_u64()
+    let part = if hour >= 5 && hour < 12 { "morning" } else if hour >= 12 && hour < 17 { "afternoon" } else if hour >= 17 && hour < 22 { "evening" } else { "night" }
+    let parts: Vec<str> = ["${weekday(l.date)} ${part}"]
+    if landed > 0 { parts.push("${landed} landed this week") }
+    if due > 0 { parts.push("${due} due") }
+    if agents > 0 { parts.push("${agents} with agents") }
+    if parts.len() == 1 { if active > 0 { parts.push("${active} active") } else if waits { parts.push("waiting on you") } }
+    std.text.join(parts, " · ")
+}
+
+priv fn when_landed(on: std.time.Date, today: std.time.Date) -> str { match days_between(on, today) { 0 => "today", 1 => "yesterday", _ => weekday(on) } }
+
+/// A due day said gently: "due today", "due Fri" within the week, "due 4 Dec" past it, and "from
+/// Fri" or "from 12 Nov" once it has passed, never "overdue".
+pub fn when_due(due: std.time.Date, today: std.time.Date) -> str {
+    let days = days_between(today, due)
+    let day = if days > -7 && days < 7 { weekday(due) } else { day_month(due) }
+    if days < 0 { "from ${day}" } else if days == 0 { "due today" } else if days == 1 { "due tomorrow" } else { "due ${day}" }
+}
+
+pub fn Brief.is_empty(b: Brief) -> bool { b.waiting.is_empty() && b.streams.is_empty() && b.parked.is_empty() && b.landed.is_empty() && b.resting.is_empty() }
+
+/// Every row that can be picked, in display order, with the threads of the open stream and, while
+/// Parked is open, the parked streams.
+pub fn Brief.pickable(b: Brief, open: Option<StreamId>, parked_open: bool) -> Vec<SummaryPick> {
+    let out: Vec<SummaryPick> = []
+    push_picks(mut out, b.streams, open)
+    for t in b.resting { out.push(.Thread { id: t.id }) }
+    if parked_open { push_picks(mut out, b.parked, open) }
+    out
+}
+
+priv fn push_picks(mut out: Vec<SummaryPick>, rows: Vec<StreamRow>, open: Option<StreamId>) {
+    for r in rows {
+        out.push(r.pick())
+        if r.stream.is_some() && r.stream == open { for t in r.threads { out.push(.Thread { id: t.id }) } }
+    }
+}
+
+/// Any live thread's row.
+pub fn Brief.thread(b: Brief, id: ThreadId) -> Option<ThreadRow> {
+    for rows in [b.streams.clone(), b.parked.clone()] {
+        for r in rows {
+            if r.alone is .Some(t) { if t.id == id { return .Some(t.clone()) } }
+            if r.threads.find({ t => t.id == id }) is .Some(t) { return .Some(t.clone()) }
+        }
+    }
+    b.resting.find({ t => t.id == id })
+}
+
+/// The stream that holds a thread, if one does.
+pub fn Brief.parent_stream(b: Brief, id: ThreadId) -> Option<StreamId> {
+    for rows in [b.streams.clone(), b.parked.clone()] { for r in rows { if r.threads.any({ t => t.id == id }) { return r.stream } } }
+    .None
+}
+
+pub fn Brief.has_stream(b: Brief, id: StreamId) -> bool { b.streams.any({ r => r.stream == Option.Some(id) }) || b.parked.any({ r => r.stream == Option.Some(id) }) }
+
+/// What `sigil summary` prints.
+pub fn Brief.to_text(b: Brief) -> str {
+    if b.is_empty() { return "Nothing open.\n" }
+    let parts: Vec<str> = []
+    if !b.headline.is_empty() { parts.push("${b.headline}\n") }
+    if !b.waiting.is_empty() { parts.push("Waiting\n${std.text.join(["  ${name} is waiting on you.\n" for name in b.waiting], "")}") }
+    if !b.streams.is_empty() { parts.push(std.text.join([stream_text(r) for r in b.streams], "")) }
+    if !b.parked.is_empty() { parts.push("Parked: ${std.text.join([r.name.clone() for r in b.parked], " · ")}\n") }
+    let last = ""
+    if !b.landed.is_empty() { last.push("Landed: ${std.text.join(["${x.title} · ${x.when}" for x in b.landed], " · ")}\n") }
+    if !b.resting.is_empty() { last.push("Resting: ${std.text.join([t.title.clone() for t in b.resting], " · ")}\n") }
+    if !last.is_empty() { parts.push(last) }
+    std.text.join(parts, "\n")
+}
+
+priv fn stream_text(r: StreamRow) -> str {
+    let out = if r.meta.is_empty() { "${r.name}\n" } else { "${r.name} · ${r.meta}\n" }
+    if !r.gist.is_empty() { out.push("  ${r.gist}\n") }
+    for t in r.threads { out.push("  - ${t.title}${if t.meta.is_empty() { "" } else { " (${t.meta})" }}\n${if t.detail.is_empty() { "" } else { "    ${t.detail}\n" }}") }
+    out
+}
+
+/// A line of text with some spans of it standing out.
+@derive(Copy, Eq)
+pub enum Tone { Plain, Highlight, Waiting }
+@derive(Copy, Eq)
+pub struct ToneSpan { pub from: u64, pub to: u64, pub tone: Tone }
+@derive(Eq)
+pub struct Line { pub text: str, pub spans: Vec<ToneSpan> = [] }
+
+pub fn Line.of(parts: Vec<(str, Tone)>) -> Line {
+    let l = Line { text: "" }
+    for (part, tone) in parts {
+        let from = l.text.len()
+        l.text.push(part)
+        if tone != .Plain && !part.is_empty() { l.spans.push(ToneSpan { from, to: l.text.len(), tone }) }
+    }
+    l
+}
+
+/// The next hook runs, given each one's name, time and day.
+pub fn hook_lines(hooks: Vec<(str, str, Option<str>)>) -> Vec<Line> {
+    if hooks.is_empty() { return [Line { text: "No hooks scheduled." }] }
+    let out: Vec<Line> = []
+    for (name, time, day) in hooks.slice(0, std.num.min(hooks.len(), 3)) {
+        let at = if time.starts_with("0") && !time.starts_with("0:") { time[1..].clone() } else { time.clone() }
+        out.push(Line.of([(name.clone(), Tone.Highlight), (" at ${at}${if day is .Some(x) { " ${x}" } else { "" }}.", Tone.Plain)]))
+    }
+    out
+}

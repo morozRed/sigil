@@ -1,0 +1,150 @@
+namespace sigil.summary
+
+/// Settings whose Summary is written by the fake agent with these flags.
+fn with_fake(d: sigil.acp.Den, flags: Vec<str>) -> sigil.Config {
+    let c = d.config(flags)
+    c.summary.agent = .Some("mine")
+    c
+}
+
+/// This Mac's login shell and Keychain stay out of it, and the day is always the same.
+fn shell() -> sigil.acp.Shell { sigil.acp.Shell.of([("PATH", "/usr/bin:/bin"), ("SIGIL_LOGIN_PATH", "off"), ("SIGIL_NOW", "2026-11-12T12:00:00Z")]) }
+
+/// Takes in news as the panel's frames would until `ready` holds. False when it never does.
+fn settles(mut now: Today, ready: |Today| -> bool) -> bool needs { Desk, std.sys.Clock } {
+    for _ in 0..1_000u64 {
+        let _ = now.take()
+        if ready(now) { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "an empty folder shows an empty Summary, and without an agent a press does nothing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        provide { std.sys.Clock.Utc, std.sys.Threads.Live } { provide { Desk.Thread(d.paths.clone(), shell()) } {
+            let now = Today {}
+            assert !now.enabled() && !now.advance_now([]) && !now.rebuild_now([]) && !now.busy() && !now.expects()
+            now.set_config(with_fake(d, []))
+            now.request([])
+            assert now.published().is_none() && now.expects() && settles(mut now, { x => !x.expects() })
+            assert sigil.got(now.published())?.brief.is_empty() && !now.ready() && !now.failed() && now.context_blank()
+
+            // It looks at context.md again on every order.
+            for (text, blank) in [(CONTEXT_STARTER, true), (" \n\n", true), ("- Role: engineer\n", false)] {
+                std.sys.Fs.write(d.paths.context(), std.bytes.of_str(text))?
+                assert now.advance_now([]) && now.busy() && settles(mut now, { x => !x.busy() }) && now.context_blank() == blank
+            }
+        } }
+    }
+}
+
+test "a press reads new notes inside the throttle, a rebuild waits its turn, and no agent clears it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        provide { std.sys.Clock.Utc, std.sys.Threads.Live } { provide { Desk.Thread(d.paths.clone(), shell()) } {
+            let _ = put_capture(d.paths, 1, "2026-11-12T10:00:00Z", "Check the rebuild.")?
+            let now = Today {}
+            now.set_config(with_fake(d, ["--reply", opens("Rebuild check")]))
+            now.request(["claude-code in plugin"])
+            assert settles(mut now, { x => !x.expects() }) && now.ready() && !now.failed() && sigil.got(now.published())?.brief.waiting == ["claude-code in plugin"]
+            let _ = put_capture(d.paths, 2, "2026-11-12T11:00:00Z", "And another.")?
+            now.request([])
+            assert settles(mut now, { x => !x.expects() }) && state_in(d.paths)?.threads.len() == 1
+            assert now.advance_now([]) && settles(mut now, { x => !x.busy() }) && state_in(d.paths)?.threads.len() == 2
+            assert now.rebuild_now([]) && now.busy() && !now.rebuild_now([]) && settles(mut now, { x => !x.busy() }) && now.rebuild_now([]) && settles(mut now, { x => !x.busy() })
+            let slower = with_fake(d, [])
+            slower.summary.refresh_minutes = 99
+            now.set_config(slower)
+            assert now.published().is_some()
+            now.set_config(sigil.Config {})
+            assert now.published().is_none() && !now.enabled() && !now.expects()
+        } }
+    }
+}
+
+test "an agent that fails is said to, and a later good run takes that back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        provide { std.sys.Clock.Utc, std.sys.Threads.Live, std.sys.Stdio.Null } { provide { Desk.Thread(d.paths.clone(), shell()) } {
+            let _ = put_capture(d.paths, 1, "2026-11-12T10:00:00Z", "One.")?
+            let now = Today {}
+            now.set_config(with_fake(d, ["--crash-after", "0"]))
+            assert now.advance_now([]) && settles(mut now, { x => !x.busy() }) && now.failed()
+            // Inside the throttle nothing is asked, so nothing says the agent works again.
+            now.request([])
+            assert settles(mut now, { x => !x.expects() }) && now.failed()
+            now.set_config(with_fake(d, ["--reply", opens("One")]))
+            assert now.advance_now([]) && settles(mut now, { x => !x.busy() }) && !now.failed() && now.ready()
+        } }
+    }
+}
+
+test "leaving, or naming no agent, ends the agent and every process it started" {
+    provide { std.sys.Host } {
+        for quits in [true, false] {
+            let t = std.r#test.TempDir.new()?
+            defer t.close()?
+            let d = sigil.acp.den(t.path())?
+            let _ = put_capture(d.paths, 1, "2026-11-12T10:00:00Z", "One.")?
+            let pids = "${d.root}/pids"
+            let started = std.sys.Clock.now()
+            let gone = provide { std.sys.Clock.Utc, std.sys.Threads.Live } { provide { Desk.Thread(d.paths.clone(), shell()) } {
+                let now = Today {}
+                now.set_config(with_fake(d, ["--child", pids.clone(), "--hang"]))
+                let asked = now.advance_now([]) && settles(mut now, { x => x.asking && (try sigil.read_file(pids)) is .Ok(.Some(text)) && text.contains(" ") })
+                if quits { asked } else {
+                    now.set_config(sigil.Config {})
+                    asked && all_gone(pids)?
+                }
+            } }
+            assert gone && all_gone(pids)? && std.sys.Clock.now() - started < 20_000_000_000
+        }
+    }
+}
+
+/// An agent that ignores a polite stop is killed after its grace period, so this looks for longer.
+fn all_gone(file: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { sigil.Trouble, std.NotFound, std.Malformed, std.Overflow } {
+    let ids = sigil.got(sigil.read_file(file)?)?.split(" ")
+    if ids.len() != 2 { return false }
+    for _ in 0..5u64 { if sigil.acp.is_gone(ids[0].parse_u64()?) && sigil.acp.is_gone(ids[1].parse_u64()?) { return true } }
+    false
+}
+
+test "a thread closed here shows done until a run that began after it lands" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let d = sigil.acp.den(t.path())?
+        let bare = "${d.paths.notes}/a.md"
+        std.sys.Fs.write(bare, std.bytes.of_str("Parser docs"))?
+        provide { std.sys.Clock.Utc, std.sys.Threads.Live } { provide { Desk.Thread(d.paths.clone(), shell()) } {
+            let now = Today {}
+            now.set_config(with_fake(d, []))
+            let close = at("2026-11-20T10:00:00Z")
+            for (saved, still) in [("2026-11-20T09:00:00Z", false), ("2026-11-20T09:30:00Z", true), ("2026-11-20T10:30:00Z", false)] {
+                let st = State {}
+                let _ = hear(mut st, opens("Parser docs"), [note("a", saved)])?
+                st.reduced = Map.new<NoteKey, std.time.Timestamp>()
+                st.attempted = .Some(at("2026-11-12T12:00:00Z"))
+                sigil.make_dir(std.path.join(d.paths.state, "summary"))?
+                std.sys.Fs.write(summary_file(d.paths, "state.json"), std.bytes.of_str(state_json(st)))?
+                now.request([])
+                assert settles(mut now, { x => !x.expects() }) && now.close_kind(t1()) == (if still { Option.Some(CloseKind.Dropped) } else { .None })
+                if saved.contains("09:00") { now.close_as(t1(), .Dropped, close) }
+            }
+        } }
+    }
+}
+fn t1() -> ThreadId { ThreadId { n: 1 } }
+
+test "orders that wait together run once, as the greatest" {
+    assert std.num.max(Refresh.Throttled, .Advance) == .Advance && std.num.max(Refresh.Rebuild, .Advance) == .Rebuild
+}

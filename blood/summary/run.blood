@@ -1,0 +1,181 @@
+/// One run of the Summary: bring a state up to a time by reading the new notes in batches, each
+/// answered by the agent, checked and applied, then saved. The panel, `sigil summary`, its
+/// `--rebuild` and its `--at` all go through [[run]].
+///
+/// A run that writes holds `state/summary/lock`. The state is saved after every batch with an
+/// atomic write, so a crash resumes after the last saved batch and nothing is applied twice.
+namespace sigil.summary
+
+/// A state file this big is not one Sigil wrote.
+priv const MAX_STATE_FILE: u64 = 16_777_216
+
+@derive(Copy, Eq)
+pub enum Run {
+    /// Bring `state.json` up to now. With a throttle this is the panel's run: it skips asking when
+    /// the last attempt is younger than that many seconds, and it never waits for the lock.
+    Advance { throttle: Option<i64> },
+    /// Replay every note from an empty state into `rebuild.json`, resuming one an interrupted
+    /// rebuild left, then move it over `state.json`.
+    Rebuild,
+    /// Replay every note up to now from an empty state, in memory. Never locks, reads or writes
+    /// `state/summary`.
+    At,
+}
+
+pub struct Ran {
+    pub published: Published
+    /// What `published` came from.
+    pub state: State
+    /// Reply items left out for naming a note or thread the prompt did not show.
+    pub dropped: u64
+}
+
+@derive(Eq)
+pub enum RunTrouble { Busy, Failed { why: str } }
+impl Show for RunTrouble { fn show(t: Self, mut s: str) { match t { .Busy => s.push("another summary run holds the lock"), .Failed { why } => s.push(why) } } }
+
+/// Brings a state up to `at` and returns what it shows. `ask` sends one prompt to the agent;
+/// `.None` stops the run between batches. `landed` gets what to show whenever it changes: the
+/// saved state first, if there ever was one, then each batch. `waiting` names each agent waiting
+/// on the user, as "tool in project"; no reply can add one.
+pub fn run(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<str>, ask: |str| -> Option<Result<str, str>>, landed: |Published| -> ()) -> Ran needs { std.sys.Fs, std.sys.Clock, sigil.acp.Caller } fails { RunTrouble } {
+    if how is .Advance { .. } {
+        let s = saved(p)
+        if s.updated.is_some() { landed(publish(s, at, waiting)) }
+    }
+    if how == .At { return reduce(p, at, how, waiting, ask, landed)? }
+    let lock = take_lock(p, !(how is .Advance { throttle: .Some(_) }))?
+    let ran = try reduce(p, at, how, waiting, ask, landed)
+    std.sys.Fs.close_quiet(move lock)
+    match move ran { .Ok(r) => move r, .Err(e) => fail e }
+}
+
+priv fn reduce(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<str>, ask: |str| -> Option<Result<str, str>>, landed: |Published| -> ()) -> Ran needs { std.sys.Fs, std.sys.Clock } fails { RunTrouble } {
+    let file = slot(p, how)
+    let s = load(file)
+    let in = gather(or_failed(try list_notes(p))?, s, at)
+    // Deleted notes leave at once, whether or not this run asks the agent anything.
+    let pruned = prune(mut s, in)
+    if skip_empty(mut s, in) || pruned { save(file, s)? }
+    if pruned && how is .Advance { .. } { landed(publish(s, at, waiting)) }
+    let dropped = 0u64
+    let stopped = false
+    if !in.records.is_empty() && !throttled(s, how, at) {
+        s.attempted = .Some(at)
+        save(file, s)?
+        let prompt = or_failed(try read_prompt(p))?
+        let about = or_failed(try read_about(p))?
+        while next_batch(mut in, prompt, about, s, reading_of(how), at) is .Some(b) {
+            let .Some(reply) = ask(b.prompt) else { stopped = true; break }
+            let text = match reply { .Ok(t) => t.clone(), .Err(why) => fail RunTrouble.Failed { why: why.clone() } }
+            let d = read_reply(text, b.seen) catch { sigil.Refused { why } => fail RunTrouble.Failed { why } }
+            dropped += d.dropped.len()
+            apply(mut s, d, at)
+            save(file, s)?
+            landed(publish(s, at, waiting))
+        }
+    }
+    if how == .Rebuild && !stopped {
+        save(file, s)?
+        promote(p)?
+    }
+    Ran { published: publish(s, at, waiting), state: s, dropped }
+}
+
+/// What the saved state shows, for `--no-refresh`. Deleted notes are left out in memory. Asks no
+/// agent, and neither locks nor writes `state/summary`.
+pub fn cached(p: sigil.Paths, at: std.time.Timestamp, waiting: Vec<str>) -> Ran needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let s = saved(p)
+    let _ = prune(mut s, gather(list_notes(p)?, s, at))
+    Ran { published: publish(s, at, waiting), state: s, dropped: 0 }
+}
+
+/// The first prompt [[run]] would send, or `.None` when no note is new. Locks and writes nothing.
+pub fn first_prompt(p: sigil.Paths, at: std.time.Timestamp, how: Run) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let s = load(slot(p, how))
+    let in = gather(list_notes(p)?, s, at)
+    let _ = prune(mut s, in)
+    match next_batch(mut in, read_prompt(p)?, read_about(p)?, s, reading_of(how), at) { .Some(b) => .Some(b.prompt.clone()), .None => .None }
+}
+
+priv fn or_failed<T>(move r: Result<T, sigil.Trouble>) -> T fails { RunTrouble } { match move r { .Ok(v) => v, .Err(e) => fail RunTrouble.Failed { why: "${e}" } } }
+
+priv fn prune(mut s: State, in: Input) -> bool { match in.present { .Some(there) => prune_missing(mut s, there), .None => false } }
+
+/// Marks the sessions with nothing to say as read. True when that changed anything.
+priv fn skip_empty(mut s: State, in: Input) -> bool {
+    let any = false
+    for (key, stamp) in in.skipped { if mark_read(mut s, key, stamp) { any = true } }
+    any
+}
+
+priv fn throttled(s: State, how: Run, at: std.time.Timestamp) -> bool {
+    let .Advance { throttle: .Some(seconds) } = how else { return false }
+    let .Some(last) = s.attempted else { return false }
+    let since = at.ns / SECOND - last.ns / SECOND
+    since >= 0 && since < seconds
+}
+
+priv fn reading_of(how: Run) -> Reading { match how { .Rebuild => .Notes, .Advance { .. } => .Now, .At => .Replay } }
+
+// The files.
+
+priv fn summary_file(p: sigil.Paths, name: str) -> str { std.path.join(p.state, "summary/${name}") }
+
+/// The file a run reads and writes, if it has one.
+priv fn slot(p: sigil.Paths, how: Run) -> Option<str> {
+    match how { .Advance { .. } => .Some(summary_file(p, "state.json")), .Rebuild => .Some(summary_file(p, "rebuild.json")), .At => .None }
+}
+
+/// A missing, unreadable or other-format file loads empty, so the next run rebuilds it.
+priv fn load(file: Option<str>) -> State needs { std.sys.Fs } {
+    let .Some(path) = file else { return State {} }
+    let .Ok(.Some(text)) = (try read_head(path, MAX_STATE_FILE)) else { return State {} }
+    read_state(text) ?? State {}
+}
+
+priv fn saved(p: sigil.Paths) -> State needs { std.sys.Fs } { load(.Some(summary_file(p, "state.json"))) }
+
+priv fn save(file: Option<str>, s: State) needs { std.sys.Fs } fails { RunTrouble } {
+    let .Some(path) = file else { return }
+    or_failed(try sigil.make_dir(sigil.folder(path)))?
+    or_failed(try sigil.write_over(path, state_json(s)))?
+}
+
+priv fn promote(p: sigil.Paths) needs { std.sys.Fs } fails { RunTrouble } {
+    let from = summary_file(p, "rebuild.json")
+    let moved: Result<(), sigil.Trouble> = try {
+        std.sys.Fs.rename(from, summary_file(p, "state.json")) catch { e => fail sigil.trouble(e, from) }
+        sigil.sync_dir(sigil.folder(from))?
+    }
+    or_failed(move moved)?
+}
+
+/// The same lock the Rust app takes. It goes when the file closes. The wait looks at the caller,
+/// so another run that takes minutes never holds up an exit.
+priv fn take_lock(p: sigil.Paths, wait: bool) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock, sigil.acp.Caller } fails { RunTrouble } {
+    let path = summary_file(p, "lock")
+    or_failed(try sigil.make_dir(sigil.folder(path)))?
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { e => fail RunTrouble.Failed { why: "${sigil.trouble(e, path)}" } }
+    loop {
+        let .Err(e) = (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) else { return fd }
+        if wait && e.kind == .WouldBlock && !sigil.acp.Caller.stopped() { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        std.sys.Fs.close_quiet(move fd)
+        fail if e.kind == .WouldBlock { RunTrouble.Busy } else { RunTrouble.Failed { why: "${sigil.trouble(e, path)}" } }
+    }
+}
+
+/// The notes cited by threads of the streams `name` names in the saved state, for `sigil search
+/// --stream`. Streams called exactly that win over those that only contain it, and case does not
+/// count.
+pub fn matching_notes(p: sigil.Paths, name: str) -> Set<NoteKey> needs { std.sys.Fs } fails { sigil.Refused } {
+    let s = saved(p)
+    if s.streams.is_empty() { refuse<()>("the Summary has no streams yet; `sigil summary` builds them")? }
+    let wanted = std.text.lower(name.trim())
+    let found = [x.id for x in s.streams if std.text.lower(x.name) == wanted]
+    if found.is_empty() && !wanted.is_empty() { found = [x.id for x in s.streams if std.text.lower(x.name).contains(wanted)] }
+    if found.is_empty() { refuse<()>("no stream matches \"${name}\"; the streams are ${std.text.join([x.name.clone() for x in s.streams], ", ")}")? }
+    let out = Set.new<NoteKey>()
+    for t in s.threads { if t.stream is .Some(id) { if found.contains(id) { for c in t.cites.all() { let _ = out.insert(c.key.clone()) } } } }
+    out
+}

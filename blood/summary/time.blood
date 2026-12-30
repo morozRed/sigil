@@ -1,0 +1,48 @@
+/// Local days and times, and the clock a run reads.
+namespace sigil.summary
+
+/// `t` on the wall here, or in UTC when the time zone cannot be read.
+priv fn local(t: std.time.Timestamp) -> std.time.DateTime needs { std.sys.Clock } {
+    std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
+}
+priv fn local_day(t: std.time.Timestamp) -> std.time.Date needs { std.sys.Clock } { local(t).date }
+/// `Thu 12 Nov`, without a leading zero.
+priv fn short_day(d: std.time.Date) -> str { "${weekday(d)} ${day_month(d)}" }
+priv fn weekday(d: std.time.Date) -> str { std.time.weekday_short(std.time.weekday(d)) }
+priv fn day_month(d: std.time.Date) -> str { "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+priv fn days_between(from: std.time.Date, to: std.time.Date) -> i64 { std.time.days_from_civil(to) - std.time.days_from_civil(from) }
+
+/// Now, or the time in `SIGIL_NOW` when `said` holds one, which tests and demos set.
+pub fn now(said: Option<str>) -> std.time.Timestamp needs { std.sys.Clock, std.sys.Stdio } {
+    let .Some(text) = said else { return std.sys.Clock.wall() }
+    parse_now(text) catch { sigil.Refused { why } => { std.sys.Stdio.eprintln("sigil: ${why}; the real clock runs"); std.sys.Clock.wall() } }
+}
+
+/// An RFC 3339 time, a local one with no offset (`2026-11-13T19:00`) or a date. A zone in
+/// brackets after an offset is read and left out: times always show in this Mac's zone.
+pub fn parse_now(text: str) -> std.time.Timestamp needs { std.sys.Clock } fails { sigil.Refused } {
+    let bad = sigil.Refused { why: "\"${text.trim()}\" is not a time such as 2026-11-13T19:00 or 2026-11-13T19:00:00Z" }
+    let t = text.trim()
+    if t.ends_with("]") { t = t[..t.find("[") catch { std.NotFound { .. } => fail bad }].clone() }
+    if t.len() == 10 { t.push("T00:00:00") }
+    if t.len() < 16 || !std.text.is_char_boundary(t, 10) || !std.text.is_char_boundary(t, 11) || !std.text.is_char_boundary(t, 16) { fail bad }
+    let clock = t[11..16]
+    let rest = t[16..]
+    let full = "${t[..10]}T${clock}${if rest.starts_with(":") { "" } else { ":00" }}${rest}"
+    if (try std.time.parse_rfc3339(full)) is .Ok(at) { return at }
+    let wall = std.time.parse_rfc3339("${full}Z") catch { std.Malformed { .. } => fail bad }
+    from_wall(wall) catch { std.sys.IoError { .. } => fail bad }
+}
+
+/// The instant when clocks here show `wall`, written as if it were UTC. An hour that comes twice
+/// is the first one, and one that is skipped is read with the offset before the change.
+priv fn from_wall(wall: std.time.Timestamp) -> std.time.Timestamp needs { std.sys.Clock } fails { std.sys.IoError } {
+    let day = 86_400_000_000_000i64
+    let before = std.sys.Clock.zone_offset(std.time.Timestamp { ns: wall.ns - day })?
+    let after = std.sys.Clock.zone_offset(std.time.Timestamp { ns: wall.ns + day })?
+    for offset in [before, after] {
+        let at = std.time.Timestamp { ns: wall.ns - offset * 1_000_000_000 }
+        if std.sys.Clock.zone_offset(at)? == offset { return at }
+    }
+    std.time.Timestamp { ns: wall.ns - before * 1_000_000_000 }
+}

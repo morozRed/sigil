@@ -1,0 +1,87 @@
+/// Notes, states and replies the tests share. Times are UTC, as [[std.sys.Clock.Fixed]] has them.
+namespace sigil.summary
+
+pub fn at(s: str) -> std.time.Timestamp { std.time.parse_rfc3339(s) ?? std.time.Timestamp { ns: 0 } }
+pub fn day(s: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(s)? }
+
+pub fn note(name: str, when: str) -> NoteRef { NoteRef { key: .Path { path: "${name}.md" }, at: at(when), author: .User } }
+pub fn session_note(name: str, when: str) -> NoteRef { NoteRef { author: .Agent, ..note(name, when) } }
+
+/// Everything a state holds and these notes, as one prompt would show them.
+pub fn seen_of(s: State, notes: Vec<NoteRef>) -> Seen needs { std.sys.Clock } {
+    let newest = notes[0].at
+    for n in notes { newest = std.num.max(newest, n.at) }
+    Seen { streams: [x.id for x in s.streams], threads: [standing_of(t) for t in s.threads], notes: [NewNote { cite: n.clone(), stamp: n.at } for n in notes], day: local_day(newest) }
+}
+
+/// Reads one reply into `s` and returns what was left out of it.
+pub fn hear(mut s: State, reply: str, notes: Vec<NoteRef>) -> Vec<str> needs { std.sys.Clock } fails { sigil.Refused } {
+    let d = read_reply(reply, seen_of(s, notes))?
+    apply(mut s, d, notes[notes.len() - 1].at)
+    d.dropped.clone()
+}
+
+/// A reply that opens one thread on the first note.
+pub fn opens(title: str) -> str { "{\"threads\": [{\"id\": \"+1\", \"title\": \"${title}\", \"status\": \"open\", \"cite\": [\"n1\"]}]}" }
+
+pub fn id(n: u64) -> sigil.NoteId fails { sigil.Refused } { sigil.NoteId.read("01KA${"0".repeat(22 - "${n}".len())}${n}")? }
+pub fn home() -> sigil.Paths needs { std.sys.Fs } fails { sigil.Trouble } {
+    let p = sigil.Paths { home: "/home", notes: "/home/notes", state: "/home/state" }
+    p.ensure()?
+    p
+}
+
+/// Sets when a file last changed.
+pub fn touch(path: str, when: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, .Omit, .At { value: at(when) })?
+}
+
+/// Writes a note as it was at `when`, and returns its path.
+pub fn put(p: sigil.Paths, n: sigil.Note, when: str) -> str needs { std.sys.Fs } fails { sigil.Trouble, std.sys.IoError } {
+    let path = std.path.join(p.notes, "inbox/${n.id}.md")
+    sigil.make_dir(sigil.folder(path))?
+    std.sys.Fs.write(path, std.bytes.of_str(sigil.render_note(n)))?
+    touch(path, when)?
+    path
+}
+pub fn capture_note(n: u64, when: str, body: str) -> sigil.Note fails { sigil.Refused } { sigil.Note { created: at(when), ..sigil.Note.with_id(id(n)?, .Cli, body) } }
+pub fn put_capture(p: sigil.Paths, n: u64, when: str, body: str) -> str needs { std.sys.Fs } fails { sigil.Trouble, sigil.Refused, std.sys.IoError } { put(p, capture_note(n, when, body)?, when)? }
+pub fn put_session(p: sigil.Paths, n: u64, when: str, body: str) -> str needs { std.sys.Fs } fails { sigil.Trouble, sigil.Refused, std.sys.IoError } { put(p, sigil.Note { kind: .AgentSession, ..capture_note(n, when, body)? }, when)? }
+/// The same note with other words, edited at `when`.
+pub fn put_edit(p: sigil.Paths, n: sigil.Note, when: str, body: str) needs { std.sys.Fs } fails { sigil.Trouble, std.sys.IoError } {
+    let new = sigil.Note { body: body.clone(), ..n.clone() }
+    sigil.put_entry(mut new.extra, "edited", sigil.text_val(when))
+    let _ = put(p, new, when)?
+}
+/// Words between the marks ingest keeps an agent's last message in.
+pub fn last_said(words: str) -> str { "${LAST_MESSAGE}\n${words}\n${LAST_MESSAGE_END}\n" }
+
+pub fn state_in(p: sigil.Paths, name: str = "state.json") -> State needs { std.sys.Fs } fails { std.NotFound } {
+    match (try sigil.read_file(summary_file(p, name))) { .Ok(.Some(text)) => sigil.got(read_state(text))?, _ => fail std.NotFound {} }
+}
+
+/// Brings `state.json` up to `now` with one canned reply, and returns every prompt and what shows.
+pub fn answer(p: sigil.Paths, now: str, reply: str, how: Run = Run.Advance { throttle: .None }) -> (Vec<str>, Published) needs { std.sys.Fs, std.sys.Clock, sigil.acp.Caller } fails { RunTrouble } {
+    let prompts: Vec<str> = []
+    let ran = run(p, at(now), how, [], { prompt => prompts.push(prompt.clone()); .Some(.Ok(reply.clone())) }, { _p => () })?
+    (move prompts, ran.published)
+}
+
+/// An agent that opens one thread per new note, titled with its first words.
+pub fn per_note(prompt: str) -> Option<Result<str, str>> {
+    let out: Vec<str> = []
+    for line in prompt[(prompt.find("# New notes") ?? 0)..].lines() {
+        if !line.starts_with("[n") { continue }
+        let body = line[(line.find(": ") ?? 0) + 2..]
+        out.push("{\"id\": \"+${out.len() + 1}\", \"title\": \"${body[..body.floor_char_boundary(40)]}\", \"status\": \"open\", \"cite\": [\"n${out.len() + 1}\"]}")
+    }
+    .Some(.Ok("{\"threads\": [${std.text.join(out, ", ")}]}"))
+}
+
+/// The machine's clock in UTC, so a day in a test is the same everywhere.
+pub layer std.sys.Clock.Utc: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}

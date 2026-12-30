@@ -1,0 +1,257 @@
+namespace sigil.summary
+
+priv const ADVANCE: Run = Run.Advance { throttle: .None }
+priv const PANEL: Run = Run.Advance { throttle: .Some(600) }
+priv const NOTHING: str = "{\"threads\": []}"
+
+fn long_notes(p: sigil.Paths) needs { std.sys.Fs } fails { sigil.Trouble, sigil.Refused, std.sys.IoError } {
+    let long = "word ".repeat(2_000)
+    for i in 1..13u64 { let _ = put_capture(p, i, "2026-11-12T09:${10 + i}:00Z", "Note ${i} ${long}")? }
+}
+
+/// Runs the panel's or the command's agent over the new notes and returns the prompts it got.
+fn reads(p: sigil.Paths, now: str, how: Run = ADVANCE) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, sigil.acp.Caller } fails { RunTrouble } {
+    let prompts: Vec<str> = []
+    let _ = run(p, at(now), how, [], { prompt => prompts.push(prompt.clone()); per_note(prompt) }, { _p => () })?
+    prompts
+}
+
+test "new notes are read in batches that fit, and each batch is saved before the next" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        long_notes(p)?
+        // The second batch fails, so only the first is kept.
+        let calls = 0u64
+        let failed = try run(p, at("2026-11-12T12:00:00Z"), ADVANCE, [], { prompt => calls += 1; assert prompt.len() <= MAX_PROMPT && prompt.contains("…\n"); if calls == 1 { per_note(prompt) } else { .Some(.Ok("You wrote twelve notes.")) } }, { _p => () })
+        assert failed.is_err() && calls == 2
+        let kept = state_in(p)?.threads.len()
+        assert kept > 0 && kept < 12
+        let landed = 0u64
+        let prompts: Vec<str> = []
+        let ran = run(p, at("2026-11-12T14:30:00Z"), ADVANCE, [], { prompt => prompts.push(prompt.clone()); per_note(prompt) }, { _p => landed += 1 })?
+        // The saved state shows first, then what the one batch left brought.
+        assert prompts.len() == 1 && !prompts[0].contains("captured: Note 1 ") && landed == 2 && state_in(p)?.threads.len() == 12
+        assert ran.published.as_of == Option.Some("14:30") && ran.published.brief.streams.len() == 12 && reads(p, "2026-11-12T15:00:00Z")?.is_empty()
+    }
+}
+
+test "notes with one stamp stay in one batch" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        for i in 1..13u64 { let _ = put_capture(p, i, "2026-11-12T09:00:00Z", "word ".repeat(2_000))? }
+        let prompts = reads(p, "2026-11-12T12:00:00Z")?
+        assert prompts.len() == 1 && prompts[0].contains("[n12] ")
+    }
+}
+
+test "a batch whose every item is left out fails, and its notes stay new" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "Answer Priya on the retry policy.")?
+        assert (try answer(p, "2026-11-12T12:00:00Z", opens("Invented").replace("n1", "n9"))).is_err()
+        assert (try run(p, at("2026-11-12T12:00:00Z"), ADVANCE, [], { _prompt => .Some(.Err("offline")) }, { _p => () })) is .Err(.Failed { .. })
+        assert reads(p, "2026-11-12T12:00:00Z")?[0].contains("captured: Answer Priya") && state_in(p)?.threads.len() == 1
+    }
+}
+
+test "a rebuild repeats exactly, and one stopped halfway leaves the state alone and resumes" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        long_notes(p)?
+        let now = "2026-11-12T12:00:00Z"
+        let _ = reads(p, now)?
+        let before = state_in(p)?
+        let calls = 0u64
+        let _ = run(p, at(now), .Rebuild, [], { prompt => calls += 1; if calls == 1 { per_note(prompt) } else { .None } }, { _p => () })?
+        let partial = state_in(p, "rebuild.json")?
+        assert state_in(p)? == before && partial.threads.len() < 12
+        let rest = reads(p, now, .Rebuild)?
+        assert rest.len() == 1 && rest[0].contains("t${partial.threads.len()} open") && !sigil.there(summary_file(p, "rebuild.json"))?
+        let once = sigil.read_file(summary_file(p, "state.json"))?
+        let _ = reads(p, now, .Rebuild)?
+        assert sigil.read_file(summary_file(p, "state.json"))? == once && state_in(p)?.threads.len() == 12
+    }
+}
+
+test "a state from another version is made again" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        sigil.make_dir(std.path.join(p.state, "summary"))?
+        std.sys.Fs.write(summary_file(p, "state.json"), std.bytes.of_str("{\"format\": 0, \"lines\": [\"old\"]}"))?
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "Benchmark the row cache.")?
+        let prompts = reads(p, "2026-11-12T12:00:00Z", PANEL)?
+        assert prompts.len() == 1 && prompts[0].contains("None yet.\n") && state_in(p)?.threads.len() == 1
+    }
+}
+
+test "a past time replays in memory and writes nothing" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "Answer Priya on the retry policy.")?
+        let _ = put_capture(p, 2, "2026-11-13T09:00:00Z", "Northwind export moved to Friday.")?
+        let now = at("2026-11-12T12:00:00Z")
+        let ran = run(p, now, .At, ["claude-code in plugin"], { prompt => per_note(prompt) }, { _p => () })?
+        assert names(ran.published.brief.streams) == ["Answer Priya on the retry policy."] && ran.published.brief.to_text().contains("claude-code in plugin is waiting on you.\n")
+        let prompt = first_prompt(p, now, .At)? ?? ""
+        assert prompt.contains("[n1] Thu 12 Nov 09:00 captured: Answer Priya") && prompt.contains("# Clock\nThu 12 Nov 2026 12:00, local.") && !prompt.contains("Northwind")
+        assert first_prompt(p, now, ADVANCE)? == Option.Some(prompt) && !sigil.there(std.path.join(p.state, "summary"))?
+    }
+}
+
+test "the panel's run gives way to a held lock and waits out the throttle" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "Answer Priya on the retry policy.")?
+        sigil.make_dir(std.path.join(p.state, "summary"))?
+        let held = std.sys.Fs.open(summary_file(p, "lock"), .ReadWriteCreateNoFollow)?
+        let locked = try std.sys.Fs.lock(held, .Exclusive)
+        let busy = try reads(p, "2026-11-12T12:00:00Z", PANEL)
+        std.sys.Fs.close_quiet(move held)
+        assert locked.is_ok() && busy is .Err(.Busy) && !sigil.there(summary_file(p, "state.json"))?
+
+        assert reads(p, "2026-11-12T09:01:00Z", PANEL)?.len() == 1
+        let _ = put_capture(p, 2, "2026-11-12T09:02:00Z", "Northwind export moved to Friday.")?
+        assert reads(p, "2026-11-12T09:06:00Z", PANEL)?.is_empty() && reads(p, "2026-11-12T09:12:00Z", PANEL)?.len() == 1
+    }
+}
+
+test "an edited note is read again, and what it closes landed today" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let n = capture_note(1, "2026-11-05T09:00:00Z", "Send Northwind the export by Friday.")?
+        let path = put(p, n, "2026-11-05T09:00:00Z")?
+        let _ = reads(p, "2026-11-05T12:00:00Z")?
+        // A new file time alone is no edit of a capture.
+        touch(path, "2026-11-06T10:00:00Z")?
+        assert reads(p, "2026-11-06T12:00:00Z")?.is_empty()
+        put_edit(p, n, "2026-11-13T10:00:00Z", "Sent Northwind the export.")?
+        assert first_prompt(p, at("2026-11-13T09:00:00Z"), ADVANCE)?.is_none()
+        let (prompts, shown) = answer(p, "2026-11-13T12:00:00Z", r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#)?
+        assert prompts[0].contains("[n1] Thu 5 Nov 09:00 captured (edited; threads t1 cite it): Sent Northwind the export.\n") && prompts[0].contains("t1 open · Send Northwind the export by Friday. · since Thu 5 Nov · last Thu 5 Nov\n")
+        assert shown.brief.landed[0].when == "today"
+    }
+}
+
+test "a note copied in with a past date is read once" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_capture(p, 1, "2026-11-12T10:00:00Z", "Answer Priya on the retry policy.")?
+        let _ = reads(p, "2026-11-12T12:00:00Z")?
+        let _ = put_capture(p, 3, "2026-11-10T09:00:00Z", "Benchmark the row cache.")?
+        let prompts = reads(p, "2026-11-12T14:00:00Z")?
+        assert prompts.len() == 1 && prompts[0].contains("captured: Benchmark the row cache.") && !prompts[0].contains("captured: Answer Priya") && reads(p, "2026-11-12T15:00:00Z")?.is_empty()
+    }
+}
+
+test "a deleted note leaves at once and returns when restored, and a missing folder forgets nothing" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let first = put_capture(p, 1, "2026-11-12T09:00:00Z", "Answer Priya on the retry policy.")?
+        let _ = put_capture(p, 2, "2026-11-12T10:00:00Z", "Northwind export moved to Friday.")?
+        let _ = reads(p, "2026-11-12T12:00:00Z", PANEL)?
+        std.sys.Fs.remove(first)?
+        assert cached(p, at("2026-11-12T12:01:00Z"), [])?.published.brief.streams.len() == 1 && state_in(p)?.threads.len() == 2
+        let landed: Vec<u64> = []
+        let _ = run(p, at("2026-11-12T12:01:00Z"), PANEL, [], { _prompt => .Some(.Err("asked for nothing")) }, { shown => landed.push(shown.brief.streams.len()) })?
+        assert landed == [2, 1] && state_in(p)?.threads.len() == 1
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "Answer Priya on the retry policy.")?
+        let prompts = reads(p, "2026-11-12T12:20:00Z", PANEL)?
+        assert prompts.len() == 1 && prompts[0].contains("captured: Answer Priya") && !prompts[0].contains("captured: Northwind") && state_in(p)?.threads.len() == 2
+
+        std.sys.Fs.rename(p.notes, "/away")?
+        assert reads(p, "2026-11-12T13:00:00Z")?.is_empty() && state_in(p)?.threads.len() == 2
+    }
+}
+
+fn from(app: str) -> Option<sigil.Context> { .Some(sigil.Context { app: app.clone(), bundle_id: "com.example.app" }) }
+
+test "a capture brings its app and intent, and a follow-up the note it continues" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put(p, sigil.Note { context: from("Cursor"), intent: .Some(.Todo), ..capture_note(1, "2026-11-13T09:00:00Z", "fix the slow list")? }, "2026-11-13T09:00:00Z")?
+        let _ = put(p, sigil.Note { context: from("Safari"), ..capture_note(2, "2026-11-13T09:01:00Z", "from the browser")? }, "2026-11-13T09:01:00Z")?
+        let _ = put(p, sigil.Note { intent: .Some(.Question), ..capture_note(3, "2026-11-13T09:02:00Z", "why now?")? }, "2026-11-13T09:02:00Z")?
+        let follow = capture_note(4, "2026-11-13T09:03:00Z", "Look at the currents.")?
+        sigil.put_entry(mut follow.extra, "continues", sigil.text_val(id(3)?.text))
+        let path = put(p, follow, "2026-11-13T09:03:00Z")?
+        std.sys.Fs.write(p.context(), std.bytes.of_str("- Role: Eng lead at Acme\n"))?
+        let prompt = first_prompt(p, at("2026-11-13T12:00:00Z"), ADVANCE)? ?? ""
+        for line in ["[n1] Fri 13 Nov 09:00 captured [Cursor · todo]: fix the slow list\n", "[n2] Fri 13 Nov 09:01 captured [Safari]: from the browser\n", "[n3] Fri 13 Nov 09:02 captured [question]: why now?\n", "[n4] Fri 13 Nov 09:03 captured (continues n3): Look at the currents.\n", "# About the user\n- Role: Eng lead at Acme"] { assert prompt.contains(line) }
+        let _ = answer(p, "2026-11-13T12:00:00Z", opens("The currents").replace("n1", "n3"))?
+        sigil.change_link(p, path, id(4)?, .Some(id(3)?), false, at("2026-11-14T10:00:00Z"))?
+        assert (first_prompt(p, at("2026-11-14T11:00:00Z"), ADVANCE)? ?? "").contains("kept separate by user")
+        sigil.change_link(p, path, id(4)?, .Some(id(3)?), true, at("2026-11-15T10:00:00Z"))?
+        assert (first_prompt(p, at("2026-11-15T11:00:00Z"), ADVANCE)? ?? "").contains("continues a note in t1")
+    }
+}
+
+test "a session with nothing to say is marked read and never sent" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let bodies = ["claude-code session in rune\n", "codex session in rune (main)\n", "", "claude-code session in rune\n\n${last_said("The agent named no transcript, so it was missing.")}", "Fix the router · codex in rune\n\n${last_said("The transcript was missing at `/tmp/x.jsonl`.")}"]
+        for i in 0..5u64 { let _ = put_session(p, i + 1, "2026-11-13T09:00:00Z", bodies[i])? }
+        assert reads(p, "2026-11-13T12:00:00Z")?.is_empty() && state_in(p)?.reduced.len() == 5 && state_in(p)?.updated.is_none()
+        // It never hides an edit that a failed batch left unread.
+        let n = capture_note(6, "2026-11-13T08:00:00Z", "Send the export.")?
+        let _ = put(p, n, "2026-11-13T08:00:00Z")?
+        let _ = reads(p, "2026-11-13T12:30:00Z")?
+        put_edit(p, n, "2026-11-13T13:00:00Z", "Sent the export.")?
+        let _ = put_session(p, 7, "2026-11-13T14:00:00Z", bodies[0])?
+        assert (try run(p, at("2026-11-13T15:00:00Z"), ADVANCE, [], { _prompt => .Some(.Err("offline")) }, { _p => () })).is_err()
+        assert reads(p, "2026-11-13T15:00:00Z")?[0].contains("Sent the export.")
+    }
+}
+
+test "a session is sent by what it last said, its title or the user's words, again when it changed" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_session(p, 1, "2026-11-13T09:00:00Z", "claude-code session in rune\n\n${last_said("Last message from Claude Code:\n\n> The transcript was missing a field.")}")?
+        let _ = put_session(p, 2, "2026-11-13T09:00:00Z", "claude-code session in rune\n\nKeep an eye on the cache.\n")?
+        let path = put_session(p, 3, "2026-11-13T09:00:00Z", "Row cache bench · claude-code in rune\n\n${last_said("Last message from Claude Code:\n\n> The bench **passed**.\n>\n> Next: commit.")}")?
+        let prompt = std.text.join(reads(p, "2026-11-13T12:00:00Z")?, "")
+        for line in ["Last said: The transcript was missing a field.", "claude-code session in rune. Note: Keep an eye on the cache.", "agent session: Row cache bench · claude-code in rune. Last said: The bench **passed**. Next: commit.\n"] { assert prompt.contains(line) }
+        touch(path, "2026-11-13T15:00:00Z")?
+        assert reads(p, "2026-11-13T14:00:00Z")?.is_empty() && reads(p, "2026-11-13T16:00:00Z")?[0].contains("[n1] Fri 13 Nov 15:00 agent session")
+    }
+}
+
+test "what the user wrote outlives what a session claims" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let _ = put_session(p, 1, "2026-11-20T09:00:00Z", "Ledger import · claude in ledger\n\n${last_said("> Needs you: run cargo test")}")?
+        let (_, shown) = answer(p, "2026-11-20T09:05:00Z", r#"{"threads": [{"id": "+1", "title": "Ledger import", "status": "open", "next": "run cargo test", "cite": ["n1"]}]}"#)?
+        assert shown.brief.streams.is_empty() && shown.brief.to_text().contains("Resting: Ledger import") && !shown.brief.to_text().contains("cargo test")
+        // The user's Done note closes it though the reply says nothing, and no later session reopens it.
+        let _ = put_capture(p, 2, "2026-11-20T10:00:00Z", close_note(.Done, "Ledger import"))?
+        let _ = answer(p, "2026-11-20T10:05:00Z", NOTHING)?
+        let _ = put_session(p, 3, "2026-11-20T11:00:00Z", "Ledger import · claude in ledger\n\n${last_said("> Needs you: merge the PR")}")?
+        let (_, shown) = answer(p, "2026-11-20T12:00:00Z", r#"{"threads": [{"id": "t1", "status": "open", "next": "merge the PR", "cite": ["n1"]}]}"#)?
+        assert shown.brief.to_text().contains("Landed: Ledger import · today") && !shown.brief.to_text().contains("merge the PR")
+    }
+}
+
+test "notes without frontmatter are read by path and hook output is not read" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        let bare = std.path.join(p.notes, "ideas.md")
+        std.sys.Fs.write(bare, std.bytes.of_str("A bare idea."))?
+        touch(bare, "2026-11-12T09:00:00Z")?
+        let _ = put(p, sigil.Note { kind: .HookOutput, ..capture_note(1, "2026-11-12T10:00:00Z", "brief")? }, "2026-11-12T10:00:00Z")?
+        assert reads(p, "2026-11-12T12:00:00Z")?.len() == 1
+        let key = state_in(p)?.threads[0].cites.all()[0].key.clone()
+        assert key == NoteKey.Path { path: "ideas.md" } && resolve_note_path(p, key) == Option.Some(bare) && resolve_note_path(p, .Id { id: id(1)? }) == Option.Some(std.path.join(p.notes, "inbox/${id(1)?}.md"))
+        assert resolve_note_path(p, .Path { path: "gone.md" }).is_none()
+    }
+}
+
+test "a stream's notes are found by its name" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed, sigil.acp.Caller.Alone } {
+        let p = home()?
+        assert (try matching_notes(p, "relay")).is_err()
+        let _ = put_capture(p, 1, "2026-11-12T09:00:00Z", "relay deploy")?
+        let _ = put_capture(p, 2, "2026-11-12T09:01:00Z", "old relay")?
+        let _ = answer(p, "2026-11-12T12:00:00Z", r#"{"streams": [{"id": "~1", "name": "Relay", "cite": ["n1"]}, {"id": "~2", "name": "Relay v1", "cite": ["n2"]}], "threads": [{"id": "+1", "title": "a", "status": "open", "stream": "~1", "cite": ["n1"]}, {"id": "+2", "title": "b", "status": "open", "stream": "~2", "cite": ["n2"]}]}"#)?
+        assert matching_notes(p, "relay")?.len() == 1 && matching_notes(p, "rel")?.len() == 2
+        assert sigil.got((try matching_notes(p, "billing")).err())?.why.contains("the streams are Relay, Relay v1")
+    }
+}

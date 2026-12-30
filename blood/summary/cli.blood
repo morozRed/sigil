@@ -1,0 +1,63 @@
+/// `sigil summary`.
+namespace sigil.summary
+
+@derive(cli.Command)
+@cli.Command(name: "sigil summary", about: "Print where things stand across all notes: streams, Parked, Landed and Resting. Reads the notes that are new since the last run first. This sends note text to the summary agent.")
+priv struct SummaryArgs {
+    @cli.Command(help: "Replay every note made by this time from scratch, in memory, and print the Summary as it stood then. Writes no summary state. An RFC 3339 time, or a local \"YYYY-MM-DD HH:MM\". A note's current text is what replays", value_name: "TIME", conflicts: "rebuild")
+    at: Option<str>
+    @cli.Command(help: "Replay every note from scratch into a new state, then put it in place of the saved one. Picks up a rebuild that was interrupted", conflicts: "no_refresh")
+    rebuild: bool
+    @cli.Command(help: "Print the first prompt the agent would get, and send and write nothing", conflicts: "no_refresh")
+    context_only: bool
+    @cli.Command(help: "Print the Summary as JSON, with each thread's cited notes", conflicts: "context_only")
+    json: bool
+    @cli.Command(help: "Print what the saved state shows, without asking the agent or writing it. Needs no summary agent", conflicts: "at")
+    no_refresh: bool
+}
+
+/// `sigil summary`. `waiting` names each agent waiting on the user, as "tool in project".
+pub fn summary_command(args: Vec<str>, waiting: Vec<str> = []) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+    match sigil.acp.read_args<SummaryArgs>(args) {
+        .Ok(a) => sigil.acp.exit_code("sigil summary", try print_summary(a, waiting))
+        .Err(code) => code
+    }
+}
+
+priv fn print_summary(a: SummaryArgs, waiting: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { sigil.Refused } {
+    let at = match a.at { .Some(text) => parse_now(text)?, .None => now(std.sys.Env.var("SIGIL_NOW")) }
+    let (p, c) = sigil.acp.or_say(try sigil.acp.read_home())?
+    sigil.acp.or_say(try p.ensure())?
+    if moved_prompt(p) is .Some(moved) { note_aside(moved) }
+    let how = if a.rebuild { Run.Rebuild } else if a.at.is_some() { Run.At } else { Run.Advance { throttle: .None } }
+    if a.context_only {
+        let prompt = sigil.acp.or_say(try first_prompt(p, at, how))?
+        if prompt.is_none() { note_aside("no new notes to read") }
+        sigil.acp.say_out(prompt ?? "")
+        return 0
+    }
+    let ran = if a.no_refresh { sigil.acp.or_say(try cached(p, at, waiting))? } else { refresh(p, c, at, how, waiting)? }
+    sigil.acp.say_out(if a.json { summary_json(ran.state, ran.published) } else { ran.published.brief.to_text() })
+    0
+}
+
+priv fn note_aside(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("sigil summary: ${text}") }
+
+priv fn refresh(p: sigil.Paths, c: sigil.Config, at: std.time.Timestamp, how: Run, waiting: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { sigil.Refused } {
+    let .Some(agent) = c.summary.agent else { fail sigil.Refused { why: "no summary agent is set; `sigil config set summary.agent <id> --yes` picks one" } }
+    let shell = sigil.acp.Shell.here()
+    let ran = provide { sigil.acp.Caller.Terminal("sigil summary", false) } { sigil.acp.or_say(try read_batches(p, mut shell, c, agent, at, how, waiting))? }
+    if ran.dropped > 0 { note_aside("left out ${ran.dropped} reply items that named no new note or no thread it was shown") }
+    ran
+}
+
+priv fn read_batches(p: sigil.Paths, mut shell: sigil.acp.Shell, c: sigil.Config, agent: str, at: std.time.Timestamp, how: Run, waiting: Vec<str>) -> Ran needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, sigil.acp.Caller } fails { RunTrouble } {
+    let batch = 0u64
+    run(p, at, how, waiting,
+        { prompt =>
+            batch += 1
+            if batch > 1 { note_aside("reading batch ${batch}") }
+            .Some(ask_agent(p, mut shell, c, agent, prompt))
+        },
+        { _published => () })?
+}

@@ -1,0 +1,187 @@
+namespace sigil.summary
+
+fn t(n: u64) -> ThreadId { ThreadId { n } }
+fn s(n: u64) -> StreamId { StreamId { n } }
+
+/// t1 about a retry policy and t2 about an export, both the user's own.
+fn two_threads() -> State needs { std.sys.Clock } fails { sigil.Refused } {
+    let st = State {}
+    let _ = hear(mut st, r#"{"threads": [{"id": "+1", "title": "Answer Priya on the retry policy", "status": "open", "cite": ["n1"]},
+        {"id": "+2", "title": "Northwind invoice export", "status": "open", "due": "2026-11-13", "cite": ["n2"]}]}"#, [note("priya", "2026-11-10T09:00:00Z"), note("northwind", "2026-11-10T10:00:00Z")])?
+    st
+}
+
+/// Streams Alpha, Beta and Gamma, each with one captured thread.
+fn three_streams() -> State needs { std.sys.Clock } fails { sigil.Refused } {
+    let st = State {}
+    let _ = hear(mut st, r#"{"streams": [{"id": "~1", "name": "Alpha", "cite": ["n1"]}, {"id": "~2", "name": "Beta", "cite": ["n1"]}, {"id": "~3", "name": "Gamma", "cite": ["n1"]}],
+        "threads": [{"id": "+1", "title": "A work", "status": "open", "stream": "~1", "cite": ["n1"]}, {"id": "+2", "title": "B work", "status": "open", "stream": "~2", "cite": ["n1"]},
+        {"id": "+3", "title": "C work", "status": "open", "stream": "~3", "cite": ["n1"]}]}"#, [note("a", "2026-11-12T09:00:00Z")])?
+    st
+}
+
+fn thread(st: State, n: u64) -> Thread fails { std.NotFound } { sigil.got(st.thread(t(n)))? }
+fn stream(st: State, n: u64) -> Stream fails { std.NotFound } { sigil.got(st.stream(s(n)))? }
+
+test "an item that cites a note or names a thread it was not shown is left out and the rest apply" {
+    provide { std.sys.Clock.Fixed } {
+        let st = two_threads()?
+        let before = thread(st, 2)?
+        let answered = note("answered", "2026-11-12T08:00:00Z")
+        let left_out = hear(mut st, r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}, {"id": "t2", "status": "done", "cite": ["n1", "n7"]}, {"id": "t2", "status": "done"},
+            {"id": "t2", "status": "done", "cite": []}, {"id": "t9", "status": "done", "cite": ["n1"]}, {"id": "+1", "title": "Invented", "status": "open", "cite": ["n9"]}, {"id": "+2", "status": "open", "cite": ["n1"]},
+            {"id": "+3", "title": "  ", "status": "open", "cite": ["n1"]}, {"id": "+4", "title": "Odd", "status": "someday", "cite": ["n1"]}, {"id": "+5", "title": "Odd", "status": "open", "next": 7, "cite": ["n1"]}]}"#, [answered.clone()])?
+        assert left_out.len() == 9
+        // Done takes the date of the note that closed it, and a delta changes only what it names.
+        assert thread(st, 1)?.status == Status.Done { on: day("2026-11-12")?, by: .User }
+        assert thread(st, 2)? == before && st.threads.len() == 2 && st.updated == Option.Some(answered.at)
+        assert hear(mut st, r#"{"threads": [{"id": "+1", "title": "Row cache", "status": "doing", "cite": ["n1"]}, {"id": "+1", "title": "Again", "status": "open", "cite": ["n1"]}]}"#, [answered.clone()])?.len() == 1
+
+        // Nothing usable fails, so the notes stay new. Nothing to say is an answer.
+        let seen = seen_of(st, [answered.clone()])
+        let why = sigil.got((try read_reply(r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n7"]}], "now": "t9", "plan": {"day": "2026-11-13", "items": ["t9"]}}"#, seen)).err())?
+        assert why.why.contains("t1: cites n7")
+        let quiet = read_reply(r#"{"threads": []}"#, seen)?
+        assert quiet.ops.is_empty() && quiet.dropped.is_empty() && quiet.read.len() == 1
+    }
+}
+
+test "a fenced reply reads and prose does not" {
+    provide { std.sys.Clock.Fixed } {
+        let seen = seen_of(two_threads()?, [note("later", "2026-11-12T08:00:00Z")])
+        assert read_reply("Here you go:\n```json\n{\"threads\": [{\"id\": \"t1\", \"status\": \"doing\", \"cite\": [\"[n1]\"]}]}\n```", seen)?.ops.len() == 1
+        for bad in ["You finished the export.", "[1, 2]", ""] { assert (try read_reply(bad, seen)).is_err() }
+        // The contract's own example is JSON, and its placeholders name nothing real.
+        let example = CONTRACT[..CONTRACT.find("\n- List only")?]
+        assert outermost(example).is_some() && (try read_reply(example, seen)).is_err()
+    }
+}
+
+test "a key left out keeps its value and null clears it" {
+    provide { std.sys.Clock.Fixed } {
+        let st = two_threads()?
+        let notes = [note("moved", "2026-11-12T08:00:00Z")].to_vec()
+        let _ = hear(mut st, r#"{"threads": [{"id": "t2", "next": "send the draft", "cite": ["n1"]}], "now": "t2", "plan": {"day": "2026-11-13", "items": ["t2", "t9", "t1", "t2"]}}"#, notes)?
+        assert thread(st, 2)?.next == Option.Some("send the draft") && thread(st, 2)?.due == Option.Some(day("2026-11-13")?)
+        assert st.focus == Option.Some(Focus { thread: t(2), on: day("2026-11-12")? }) && st.plan == Option.Some(Plan { day: day("2026-11-13")?, items: [t(2), t(1)] })
+        // A word that only reads right on the day it was written keeps the day before.
+        let plan = st.plan.clone()
+        for reply in [
+            r#"{"threads": [{"id": "t2", "due": "tomorrow", "cite": ["n1"]}], "plan": {"day": "2026-11-14", "items": []}}"#, r#"{"threads": [{"id": "t2", "cite": ["n1"]}], "plan": {"day": "2026-11-14", "items": ["t9", "+4"]}}"#
+            r#"{"threads": [{"id": "t2", "cite": ["n1"]}], "plan": {"day": "Friday", "items": ["t1"]}}"#, r#"{"threads": [{"id": "t2", "cite": ["n1"]}], "plan": {"day": "2026-11-14"}, "now": "t9"}"#
+        ] {
+            let _ = hear(mut st, reply, notes)?
+            assert thread(st, 2)?.due == Option.Some(day("2026-11-13")?) && st.plan == plan && st.focus.is_some()
+        }
+        let _ = hear(mut st, r#"{"threads": [{"id": "t2", "next": null, "due": null, "cite": ["n1"]}], "now": null, "plan": null}"#, notes)?
+        assert thread(st, 2)?.next.is_none() && thread(st, 2)?.due.is_none() && st.plan.is_none() && st.focus.is_none()
+        // `now` and the plan may name a thread the same reply opens.
+        let _ = hear(mut st, r#"{"threads": [{"id": "+1", "title": "Review the import", "status": "open", "cite": ["n1"]}], "now": "+1", "plan": {"day": "2026-11-12", "items": ["+1", "t1", "+1"]}}"#, notes)?
+        assert sigil.got(st.focus)?.thread == t(3) && sigil.got(st.plan)?.items == [t(3), t(1)]
+    }
+}
+
+test "an agent session alone sets no focus, plan, doing or next step" {
+    provide { std.sys.Clock.Fixed } {
+        let st = two_threads()?
+        let by_session = [session_note("run", "2026-11-12T08:00:00Z")].to_vec()
+        let left_out = hear(mut st, r#"{"threads": [{"id": "+1", "title": "Export cleanup", "status": "doing", "next": "merge PRs", "with": "you", "cite": ["n1"]}, {"id": "t1", "status": "doing", "next": "rerun it", "cite": ["n1"]}],
+            "now": "t1", "plan": {"day": "2026-11-13", "items": ["t1"]}}"#, by_session)?
+        assert left_out.any({ why => why.contains("cites no capture") }) && st.focus.is_none() && st.plan.is_none()
+        let made = thread(st, 3)?
+        assert made.status == .Open && made.next.is_none() && made.ball == .Agent
+        assert thread(st, 1)?.status == .Open && thread(st, 1)?.next.is_none() && thread(st, 1)?.cites.len() == 2
+        // A plan keeps only the threads the user wrote about, and a focus needs a capture on it.
+        let mixed = [note("on-it", "2026-11-12T09:00:00Z"), session_note("again", "2026-11-12T10:00:00Z")].to_vec()
+        let _ = hear(mut st, r#"{"threads": [{"id": "t1", "status": "doing", "cite": ["n2"]}, {"id": "t2", "cite": ["n1"]}], "now": "t1", "plan": {"day": "2026-11-13", "items": ["t3", "t2"]}}"#, mixed)?
+        assert st.focus.is_none() && sigil.got(st.plan.clone())?.items == [t(2)]
+        let _ = hear(mut st, r#"{"threads": [{"id": "t1", "status": "doing", "cite": ["n2", "n1"]}], "now": "t1"}"#, mixed)?
+        assert sigil.got(st.focus)?.thread == t(1) && thread(st, 1)?.status == .Doing
+    }
+}
+
+test "only a capture reopens what the user closed" {
+    provide { std.sys.Clock.Fixed } {
+        let st = two_threads()?
+        let _ = hear(mut st, r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#, [note("done", "2026-11-11T08:00:00Z")])?
+        let reopen = r#"{"threads": [{"id": "t1", "status": "open", "next": "merge it", "cite": ["n1"]}]}"#
+        let _ = hear(mut st, reopen, [session_note("agent", "2026-11-12T08:00:00Z")])?
+        assert !thread(st, 1)?.status.live() && thread(st, 1)?.next.is_none()
+        let _ = hear(mut st, reopen, [note("back", "2026-11-12T09:00:00Z")])?
+        assert thread(st, 1)?.status == .Open && thread(st, 1)?.next == Option.Some("merge it")
+    }
+}
+
+test "a Done or Dropped capture closes the one live thread of its title, whatever the reply says" {
+    provide { std.sys.Clock.Fixed } {
+        assert closes(close_note(.Done, "Ledger import")) == Option.Some((CloseKind.Done, "Ledger import")) && closes(close_note(.Dropped, "x")) == Option.Some((CloseKind.Dropped, "x"))
+        assert closes("Done: ").is_none() && closes("All done: x").is_none()
+        for kind in [CloseKind.Done, CloseKind.Dropped] {
+            let st = two_threads()?
+            let seen = seen_of(st, [note("close", "2026-11-12T10:00:00Z")])
+            seen.notes[0].closes = .Some((kind, "Northwind invoice export"))
+            apply(mut st, read_reply(r#"{"threads": [{"id": "t2", "status": "open", "cite": ["n1"]}]}"#, seen)?, at("2026-11-12T10:00:00Z"))
+            let on = day("2026-11-12")?
+            assert thread(st, 2)?.status == (if kind == .Done { Status.Done { on, by: .User } } else { Status.Dropped { on, by: .User } }) && thread(st, 1)?.status == .Open
+        }
+        // Two threads of one title are told apart by the note the capture continues, or not at all.
+        let seen = seen_of(two_threads()?, [note("close", "2026-11-12T10:00:00Z")])
+        seen.threads[1].title = seen.threads[0].title.clone()
+        seen.notes[0].closes = .Some((CloseKind.Done, seen.threads[0].title.clone()))
+        assert closed_by_notes(seen).is_empty()
+        seen.notes[0].parents = .Some([t(2)])
+        assert [o.thread for o in closed_by_notes(seen)] == [Handle.Old { id: t(2) }]
+    }
+}
+
+test "a close dates from when the note changed, not from when it was made" {
+    provide { std.sys.Clock.Fixed } {
+        let seen = seen_of(two_threads()?, [note("old", "2026-11-03T09:00:00Z")])
+        seen.notes[0].stamp = at("2026-11-12T16:00:00Z")
+        let op = read_reply(r#"{"threads": [{"id": "t1", "status": "done", "cite": ["n1"]}]}"#, seen)?.ops[0].clone()
+        assert op.status == Option.Some(Status.Done { on: day("2026-11-12")?, by: .User }) && op.cites.last() == at("2026-11-03T09:00:00Z")
+    }
+}
+
+test "only a capture parks a stream, writes its gist or folds it into another" {
+    provide { std.sys.Clock.Fixed } {
+        let st = three_streams()?
+        let by_session = [session_note("run", "2026-11-12T09:00:00Z")].to_vec()
+        let by_user = [note("pause", "2026-11-12T09:00:00Z")].to_vec()
+        let ask = r#"{"streams": [{"id": "s1", "status": "parked", "gist": "agent's gist", "cite": ["n1"]}, {"id": "s3", "merge_into": "s1", "cite": ["n1"]}, {"id": "~1", "name": "Later", "status": "parked", "gist": "mine", "cite": ["n1"]}]}"#
+        let _ = hear(mut st, ask, by_session)?
+        assert !stream(st, 1)?.parked && stream(st, 1)?.gist.is_none() && stream(st, 3)?.name == "Gamma" && !stream(st, 4)?.parked && stream(st, 4)?.gist.is_none()
+        let _ = hear(mut st, r#"{"streams": [{"id": "s1", "status": "parked", "gist": "CSV in review", "cite": ["n1"]}]}"#, by_user)?
+        assert stream(st, 1)?.parked && stream(st, 1)?.gist == Option.Some("CSV in review")
+        assert hear(mut st, r#"{"streams": [{"id": "s1", "status": "asleep", "merge_into": 7, "extra": true, "cite": ["n1"]}]}"#, by_user)?.len() == 2 && stream(st, 1)?.parked
+        let _ = hear(mut st, r#"{"streams": [{"id": "s1", "status": "active", "cite": ["n1"]}]}"#, by_user)?
+        assert !stream(st, 1)?.parked
+    }
+}
+
+test "a merge moves the threads, follows chains and never loops" {
+    provide { std.sys.Clock.Fixed } {
+        let by_user = [note("b", "2026-11-12T09:00:00Z")].to_vec()
+        let st = three_streams()?
+        let left_out = hear(mut st, r#"{"streams": [{"id": "s1", "merge_into": "s2", "cite": ["n1"]}, {"id": "s2", "merge_into": "s1", "cite": ["n1"]}, {"id": "s3", "merge_into": "s3", "cite": ["n1"]}],
+            "threads": [{"id": "+1", "title": "More A work", "status": "open", "stream": "s1", "cite": ["n1"]}, {"id": "t3", "stream": "s1", "cite": ["n1"]}]}"#, by_user)?
+        assert left_out.len() == 2 && st.stream(s(1)).is_none() && [x.stream for x in st.threads] == Vec.filled(4, Option.Some(s(2)))
+        assert read_state(state_json(st)) == Option.Some(st)
+
+        let st = three_streams()?
+        let left_out = hear(mut st, r#"{"streams": [{"id": "s1", "merge_into": "s2", "cite": ["n1"]}, {"id": "s2", "merge_into": "~1", "cite": ["n1"]}, {"id": "~1", "name": "Joined", "cite": ["n1"]}, {"id": "s3", "merge_into": "s9", "cite": ["n1"]}]}"#, by_user)?
+        assert left_out.len() == 1 && st.streams.len() == 2 && [x.stream for x in st.threads] == [Option.Some(s(4)), .Some(s(4)), .Some(s(3))]
+    }
+}
+
+test "a thread only sessions speak for joins no stream" {
+    provide { std.sys.Clock.Fixed } {
+        let st = three_streams()?
+        let by_session = [session_note("run", "2026-11-12T09:00:00Z")].to_vec()
+        let _ = hear(mut st, r#"{"threads": [{"id": "+1", "title": "Session chore", "status": "open", "stream": "s1", "cite": ["n1"]}, {"id": "t1", "title": "A work, further", "cite": ["n1"]}]}"#, by_session)?
+        let _ = hear(mut st, r#"{"threads": [{"id": "t4", "stream": "s1", "cite": ["n1"]}]}"#, by_session)?
+        assert thread(st, 4)?.stream.is_none() && thread(st, 1)?.stream == Option.Some(s(1)) && thread(st, 1)?.cites.len() == 2
+        let _ = hear(mut st, r#"{"threads": [{"id": "+1", "title": "CSV import", "status": "open", "with": "Noor", "stream": "s2", "cite": ["n1"]}]}"#, [note("mine", "2026-11-12T10:00:00Z")])?
+        assert thread(st, 5)?.ball == Ball.Person { name: "Noor" } && thread(st, 5)?.stream == Option.Some(s(2))
+    }
+}
