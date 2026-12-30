@@ -1,0 +1,72 @@
+namespace sigil.agents
+
+priv fn put(path: str, lines: Vec<str>) needs { std.sys.Fs } fails { sigil.Trouble } {
+    sigil.make_dir(sigil.folder(path))?
+    sigil.write_over(path, "${std.text.join(lines, "\n")}\n")?
+}
+priv fn said(text: str) -> str { "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}" }
+priv fn named(title: str, session: str) -> str { "{\"type\":\"custom-title\",\"customTitle\":${std.json.encode(title)},\"sessionId\":\"${session}\"}" }
+priv fn guessed(title: str) -> str { "{\"type\":\"ai-title\",\"aiTitle\":\"${title}\",\"sessionId\":\"s1\"}" }
+priv fn thread(id: str, name: str) -> str { "{\"id\":\"${id}\",\"thread_name\":\"${name}\"}" }
+priv fn target(line: str) -> Option<bool> { if line.contains("target") { .Some(true) } else { .None } }
+priv fn reply_in(lines: Vec<str>) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    put("/t.jsonl", lines)?
+    match last_reply("/t.jsonl") { .Found { v } => v.clone(), .Missing => "(missing)", .Nothing => "(nothing)" }
+}
+priv fn title_in(lines: Vec<str>, session: str) -> Option<str> needs { std.sys.Fs } fails { sigil.Trouble } {
+    put("/t.jsonl", lines)?
+    session_title(.ClaudeCode, session, .Some("/t.jsonl"))
+}
+
+test "the last reply is the newest assistant text of either tool" {
+    provide { std.sys.MemFs } {
+        let tool = "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t\"}]}}"
+        let two = "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"},{\"type\":\"text\",\"text\":\"It says hi.\"}]}}"
+        assert reply_in([said("first"), two, tool, "{\"type\":\"system\"}"])? == "Done.\n\nIt says hi."
+        assert reply_in(["{\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Created.\"}]}}", "{\"payload\":{\"type\":\"task_complete\"}}"])? == "Created."
+        // Lines longer than the first window.
+        let long = "{\"x\":\"${"y".repeat(70_000)}\"}"
+        assert reply_in([said("old"), said("found"), long.clone(), long])? == "found"
+        assert reply_in(["not json \"assistant\"", "{\"role\":\"assistant\"}"])? == "(nothing)"
+        assert last_reply("/gone.jsonl") is .Missing
+    }
+}
+
+test "a scan goes from the newest line back, up to its limit" {
+    provide { std.sys.MemFs } {
+        let lines = ["{\"n\":${i},\"f\":\"${"y".repeat(1000)}\"}" for i in 0u64..200]
+        lines[0] = "{\"n\":0,\"target\":1}"
+        put("/t.jsonl", lines)?
+        assert scan_back<str>("/t.jsonl", "\"n\"", 65_536, { line => .Some(line[..8].clone()) }) is .Found { v: "{\"n\":199" }
+        assert scan_back<bool>("/t.jsonl", "\"n\"", 1_048_576, { line => target(line) }) is .Found { v: true }
+        assert scan_back<bool>("/t.jsonl", "\"n\"", 65_536, { line => target(line) }) is .Nothing
+    }
+}
+
+test "the title is the newest name the session was given" {
+    provide { std.sys.MemFs } {
+        assert title_in([named("First", "s1"), named("Router race fix", "s1"), guessed("A guess")], "s1")? == .Some("Router race fix")
+        assert title_in([guessed("Old guess"), guessed("New guess")], "s1")? == .Some("New guess")
+        // A fork starts with its parent's lines.
+        assert title_in([named("Forked", "child"), named("Parent", "parent")], "child")? == .Some("Forked")
+        assert title_in([named("Parent", "parent")], "child")?.is_none()
+        assert title_in([named("Real work", "s1"), named("Side chat", "s1"), named("btw: what", "s1")], "s1")? == .Some("Real work")
+        let filler = ["{\"x\":\"${"y".repeat(1000)}\"}" for _ in 0u64..120]
+        filler[0] = named("Deep", "s1")
+        assert title_in(filler, "s1")? == .Some("Deep")
+        assert title_in(["\"custom-title\" not json", "{\"type\":\"custom-title\"}"], "s1")?.is_none()
+        assert session_title(.ClaudeCode, "s1", .None).is_none() && session_title(.ClaudeCode, "s1", .Some("/gone")).is_none() && session_title(.ClaudeCode, "s1", .Some("/")).is_none()
+    }
+}
+
+test "a Codex title comes from the index of the home its rollout is in" {
+    provide { std.sys.MemFs } {
+        put("/c/session_index.jsonl", [thread("a1", "First"), thread("a1", "Renamed"), thread("other", "Else")])?
+        let rollout = "/c/sessions/2026/11/11/rollout-x.jsonl"
+        assert session_title(.Codex, "a1", .Some(rollout.clone())) == .Some("Renamed") && session_title(.Codex, "nobody", .Some(rollout)).is_none()
+    }
+    assert codex_index("/h/.codex/sessions/2026/11/11/rollout-a.jsonl") == .Some("/h/.codex/session_index.jsonl")
+    for bad in ["/h/sessions/2026/11/rollout-a.jsonl", "/h/archive/2026/11/11/rollout-a.jsonl", "/h/sessions/2026/11/11/x.jsonl", "/h/sessions/26/11/11/rollout-a.jsonl", "rollout-a.jsonl"] {
+        assert codex_index(bad).is_none()
+    }
+}

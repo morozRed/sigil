@@ -1,0 +1,91 @@
+/// Turns one hook event into the session's live file and note.
+namespace sigil.agents
+
+@derive(Eq)
+pub enum Outcome {
+    Unchanged,
+    /// The live file was written. `note_failed` says why the note was not.
+    Written { live: Live, note_failed: Option<str> },
+}
+
+priv const GIT_WAIT_NS: u64 = 1_000_000_000
+
+priv fn git_branch(cwd: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", cwd.clone(), "branch", "--show-current"]
+    cmd.stderr = .Null
+    cmd.timeout_ns = GIT_WAIT_NS
+    let name = try { std.sys.Process.run(cmd)?.stdout.trim() } catch {
+        std.sys.Nonzero { .. } => ""
+        std.sys.IoError { .. } => ""
+    }
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The block for a turn that ended, from the hook's own message or else the transcript.
+priv fn tail_of(e: Event) -> Tail needs { std.sys.Fs } {
+    if e.kind is .TurnDone { reply: .Some(r), .. } { if !r.trim().is_empty() { return Tail.Message { text: r.trim() } } }
+    let .Some(path) = e.transcript else { return .Missing }
+    match last_reply(path) { .Found { v } => Tail.Message { text: v.clone() }, .Missing => .Missing, .Nothing => .NoText }
+}
+
+/// Records one event, given as the JSON the hook piped in. Hooks of one session take turns through
+/// a lock that the kernel drops when a process dies.
+pub fn record(p: sigil.Paths, tool: sigil.Tool, input: str, now: std.time.Timestamp) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { sigil.Trouble, sigil.Refused } {
+    let second = std.i64.div_floor(now.ns, 1_000_000_000) * 1_000_000_000
+    let e = Event.read(tool, input, std.time.Timestamp { ns: second })?
+    let locks = std.path.join(p.state, "agent-locks")
+    sigil.make_dir(locks)?
+    let path = std.path.join(locks, "${tool.name()}-${e.session}.lock")
+    std.sys.Fs.with_lock(path, .Exclusive) { record_locked(p, e)? } catch {
+        std.sys.IoError { kind, .. } => fail sigil.Trouble.Io { path: path.clone(), why: kind.message() }
+        _ => ?
+    }
+}
+
+priv fn record_locked(p: sigil.Paths, e: Event) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { sigil.Trouble } {
+    let prev = get_live(p, e.tool, e.session)?
+    let known = prev.is_some()
+    let due = true
+    let live = match move prev {
+        .Some(old) => {
+            old.expire(e.at)
+            let .Some(next) = old.apply(e) else { return .Unchanged }
+            due = old.state.is_done() || next.state.is_done()
+            next
+        }
+        .None => Live.start(e, git_branch(e.cwd), sigil.NoteId.generate()?)
+    }
+    // Past the `Unchanged` return, so the hook after every tool call reads no file for a title.
+    let old_title = live.detail.title.clone()
+    let title = session_title(e.tool, e.session, e.transcript)
+    if title.is_some() && title != old_title { live.detail.title = title; due = true }
+    p.ensure()?
+    let failed: Option<str> = .None
+    if due {
+        let tail: Option<Tail> = if live.state.is_done() { .Some(tail_of(e)) } else { .None }
+        if tail is .Some(.Message { text }) && e.kind is .TurnDone { reply, .. } {
+            if line_of(reply).is_none() { if excerpt(text, LINE_MAX) is .Some(r) { live.detail.reply = .Some(r.clone()) } }
+        }
+        let done: Result<sigil.NoteId, sigil.Trouble> = try { update_note(p, live, known, e.transcript, tail)? }
+        match done {
+            .Ok(id) => live.note = id.clone()
+            .Err(why) => {
+                // The title is recorded once a note carries it, so the next event tries again.
+                live.detail.title = old_title
+                failed = .Some("${why}")
+            }
+        }
+    }
+    put_live(p, live)?
+    Outcome.Written { live, note_failed: failed }
+}
+
+/// Adds a line to `state/logs/ingest.log`.
+pub fn log_ingest(home: str, tool: str, message: str) needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let dir = std.path.join(std.path.join(home, "state"), "logs")
+    sigil.make_dir(dir)?
+    sigil.append_text(std.path.join(dir, "ingest.log"), "${std.time.format_rfc3339(std.sys.Clock.wall())} ${tool} ${message.replace("\n", " ")}\n")?
+}

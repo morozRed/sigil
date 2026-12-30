@@ -1,0 +1,252 @@
+/// One small JSON file per session under `state/agents/`: what it is doing and since when.
+namespace sigil.agents
+
+/// A session that was running or waiting this long ago, with no event since, was most likely
+/// interrupted with Esc in Claude Code, which fires no hook.
+pub const STALE_NS: i64 = 86_400_000_000_000
+pub const DONE_SHOWN_NS: i64 = 86_400_000_000_000
+
+@derive(Eq)
+pub enum Why { Stopped, Interrupted, Stale, Ended { reason: str } }
+
+priv const ENDED: str = "session_end:"
+
+impl Show for Why {
+    fn show(w: Self, mut s: str) {
+        match w {
+            .Stopped => s.push("stopped")
+            .Interrupted => s.push("interrupted")
+            .Stale => s.push("stale")
+            .Ended { reason } => s.push("${ENDED}${reason}")
+        }
+    }
+}
+
+priv fn Why.read(s: str) -> Why {
+    match s {
+        "stopped" => .Stopped
+        "interrupted" => .Interrupted
+        "stale" => .Stale
+        _ => Why.Ended { reason: if s.starts_with(ENDED) { s[ENDED.len()..].clone() } else { s.clone() } }
+    }
+}
+
+@derive(Eq)
+pub enum State { Running, WaitingOnYou, Done { why: Why } }
+
+pub fn State.after(k: Kind) -> State {
+    match k {
+        .Prompted { .. } | .Resumed => .Running
+        .NeedsYou { .. } => .WaitingOnYou
+        .TurnDone { interrupted, .. } => State.Done { why: if interrupted { Why.Interrupted } else { Why.Stopped } }
+        .Ended { reason } => State.Done { why: Why.Ended { reason: reason.clone() } }
+    }
+}
+
+pub fn State.is_done(s: State) -> bool { s is .Done { .. } }
+
+/// How the state reads in lists.
+impl Show for State {
+    fn show(x: Self, mut s: str) { s.push(match x { .Running => "running", .WaitingOnYou => "waiting on you", .Done { .. } => "done" }) }
+}
+
+@derive(Eq)
+pub struct Live {
+    pub tool: sigil.Tool
+    pub session: str
+    pub cwd: str
+    pub branch: Option<str> = .None
+    pub state: State
+    /// When the state last changed.
+    pub since: std.time.Timestamp
+    pub started: std.time.Timestamp
+    pub last_event: std.time.Timestamp
+    pub note: sigil.NoteId
+    pub detail: Detail = Detail {}
+}
+
+pub fn Live.start(e: Event, branch: Option<str>, note: sigil.NoteId) -> Live {
+    let detail = Detail {}
+    detail.take(true, e.kind, e.at)
+    Live {
+        tool: e.tool, session: e.session.clone(), cwd: e.cwd.clone(), branch: branch.clone()
+        state: State.after(e.kind), since: e.at, started: e.at, last_event: e.at, note: note.clone(), detail
+    }
+}
+
+/// The session after `e`, or `.None` when nothing changes or `e` is older than the last event.
+/// That happens when two hooks race and the earlier one takes the lock second. A change of detail
+/// alone, such as a prompt queued while running, keeps `since`.
+pub fn Live.apply(l: Live, e: Event) -> Option<Live> {
+    if e.at.ns < l.last_event.ns { return .None }
+    let state = State.after(e.kind)
+    let detail = l.detail.clone()
+    detail.take(l.state.is_done(), e.kind, e.at)
+    if state == l.state && detail == l.detail { return .None }
+    .Some(Live { since: if state == l.state { l.since } else { e.at }, state, detail, last_event: e.at, ..l.clone() })
+}
+
+pub fn Live.expire(mut l: Live, now: std.time.Timestamp) {
+    if l.state.is_done() || now.ns - l.last_event.ns < STALE_NS { return }
+    l.state = State.Done { why: .Stale }
+    l.since = l.last_event
+    l.detail.ask = .None
+}
+
+/// The name of the folder the session works in.
+pub fn Live.project(l: Live) -> str {
+    let path = l.cwd.clone()
+    while path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    if path.is_empty() { l.cwd.clone() } else { sigil.leaf(path) }
+}
+
+// The file.
+
+@derive(std.Json)
+priv struct DetailFile {
+    @std.Json(omit_empty) title: Option<str>
+    @std.Json(omit_empty) prompt: Option<str>
+    @std.Json(omit_empty) ask: Option<str>
+    @std.Json(omit_empty) reply: Option<str>
+    @std.Json(omit_empty) turn_started: Option<str>
+}
+
+@derive(std.Json)
+priv struct LiveFile {
+    tool: str
+    session: str
+    cwd: str
+    @std.Json(omit_empty) branch: Option<str>
+    state: str
+    @std.Json(omit_empty) reason: Option<str>
+    since: str
+    started: str
+    last_event: str
+    note: str
+    @std.Json(omit_empty) detail: Option<DetailFile>
+}
+
+priv fn to_file(l: Live) -> LiveFile {
+    let d = l.detail.clone()
+    LiveFile {
+        tool: l.tool.name(), session: l.session.clone(), cwd: l.cwd.clone(), branch: l.branch.clone()
+        state: match l.state { .Running => "running", .WaitingOnYou => "waiting_on_you", .Done { .. } => "done" }
+        reason: match l.state { .Done { why } => Option<str>.Some("${why}"), _ => .None }
+        since: std.time.format_rfc3339(l.since), started: std.time.format_rfc3339(l.started)
+        last_event: std.time.format_rfc3339(l.last_event), note: l.note.text.clone()
+        detail: if d == (Detail {}) { Option<DetailFile>.None } else { .Some(DetailFile {
+            turn_started: match d.turn_started { .Some(t) => Option<str>.Some(std.time.format_rfc3339(t)), .None => .None }
+            title: d.title, prompt: d.prompt, ask: d.ask, reply: d.reply
+        }) }
+    }
+}
+
+priv fn time_of(s: str) -> std.time.Timestamp fails { sigil.Refused } {
+    std.time.parse_rfc3339(s) catch { std.Malformed { .. } => fail sigil.Refused { why: "\"${s}\" is not a time" } }
+}
+
+/// A text in an older or hand-edited file is checked again, so a bad one costs that text only.
+priv fn detail_of(f: DetailFile) -> Detail fails { sigil.Refused } {
+    let title: Option<str> = if f.title is .Some(t) { excerpt(t, TITLE_MAX) } else { .None }
+    let turn: Option<std.time.Timestamp> = if f.turn_started is .Some(t) { .Some(time_of(t)?) } else { .None }
+    Detail { title, prompt: line_of(f.prompt), ask: line_of(f.ask), reply: line_of(f.reply), turn_started: turn }
+}
+
+pub fn Live.read(text: str) -> Live fails { sigil.Refused } {
+    let f = std.json.decode<LiveFile>(text) catch { e => fail sigil.Refused { why: e.format() } }
+    if !sigil.is_session(f.session) { fail sigil.Refused { why: "\"${f.session}\" is not a valid session id" } }
+    let state = match f.state {
+        "running" => State.Running
+        "waiting_on_you" => State.WaitingOnYou
+        "done" => State.Done { why: Why.read(f.reason ?? fail sigil.Refused { why: "missing field `reason`" }) }
+        other => fail sigil.Refused { why: "state \"${other}\" is not running, waiting_on_you or done" }
+    }
+    Live {
+        tool: sigil.Tool.read(f.tool)?, session: f.session.clone(), cwd: f.cwd.clone(), branch: f.branch.clone(), state
+        since: time_of(f.since)?, started: time_of(f.started)?, last_event: time_of(f.last_event)?
+        note: sigil.NoteId.read(f.note)?
+        detail: match f.detail { .Some(d) => detail_of(d)?, .None => Detail {} }
+    }
+}
+
+priv fn pretty(raw: str) -> str { std.json.format_pretty(raw) ?? raw }
+
+/// Large enough for any session, and small enough that a stray file cannot fill the memory.
+priv const LIVE_MOST: u64 = 1_048_576
+
+priv fn live_dir(p: sigil.Paths) -> str { std.path.join(p.state, "agents") }
+pub fn live_path(p: sigil.Paths, tool: sigil.Tool, session: str) -> str { std.path.join(live_dir(p), "${tool.name()}-${session}.json") }
+
+/// The stored session. A file that does not read as one counts as none, so the next event replaces it.
+pub fn get_live(p: sigil.Paths, tool: sigil.Tool, session: str) -> Option<Live> needs { std.sys.Fs } fails { sigil.Trouble } {
+    let .Some(text) = sigil.read_regular(live_path(p, tool, session), LIVE_MOST)? else { return .None }
+    let read: Result<Live, sigil.Refused> = try { Live.read(text)? }
+    match read { .Ok(l) => .Some(l.clone()), .Err(_) => .None }
+}
+
+pub fn put_live(p: sigil.Paths, l: Live) needs { std.sys.Fs } fails { sigil.Trouble } {
+    sigil.make_dir(live_dir(p))?
+    sigil.write_over(live_path(p, l.tool, l.session), pretty(std.json.encode(to_file(l))))?
+}
+
+@derive(Eq)
+pub struct Loaded {
+    /// The newest event first.
+    pub sessions: Vec<Live> = []
+    /// Files in the live folder that do not read as a session.
+    pub damaged: Vec<sigil.Trouble> = []
+}
+
+/// Every stored session, with silent ones shown as stale.
+pub fn load_live(p: sigil.Paths, now: std.time.Timestamp) -> Loaded needs { std.sys.Fs } fails { sigil.Trouble } {
+    let out = Loaded {}
+    let dir = live_dir(p)
+    for e in sigil.list_dir(dir)? {
+        if e.name.starts_with(".") || !e.name.ends_with(".json") { continue }
+        let path = std.path.join(dir, e.name)
+        let one: Result<Option<Live>, sigil.Trouble> = try {
+            match sigil.read_regular(path, LIVE_MOST)? {
+                .Some(text) => Option<Live>.Some(Live.read(text) catch { sigil.Refused { why } => fail sigil.Trouble.Io { path: path.clone(), why } })
+                .None => .None
+            }
+        }
+        match one {
+            .Ok(.Some(l)) => { let live = l.clone(); live.expire(now); out.sessions.push(live) }
+            .Ok(.None) => ()
+            .Err(e) => out.damaged.push(e.clone())
+        }
+    }
+    out.sessions.sort_by({ (a: Live, b: Live) -> Ordering => b.last_event.ns.cmp(a.last_event.ns) })
+    out
+}
+
+/// The sessions worth showing: those not done, and those done in the last day.
+pub fn recent_live(p: sigil.Paths, now: std.time.Timestamp) -> Loaded needs { std.sys.Fs } fails { sigil.Trouble } {
+    let all = load_live(p, now)?
+    all.sessions.retain({ l => !l.state.is_done() || now.ns - l.since.ns < DONE_SHOWN_NS })
+    all
+}
+
+// Lists.
+
+pub fn elapsed(ns: i64) -> str {
+    let s = std.num.max(ns / 1_000_000_000, 0)
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m" } else if s < 86400 { "${s / 3600}h" } else { "${s / 86400}d" }
+}
+
+priv fn width(s: str) -> u64 { let n = 0u64; for _ in s.chars() { n += 1 }; n }
+
+pub fn live_table(sessions: Vec<Live>, now: std.time.Timestamp) -> str {
+    let rows = [[l.tool.name(), "${l.state}", l.project(), elapsed(now.ns - l.since.ns)] for l in sessions]
+    let wide = [0u64; 3]
+    for r in rows { for i in 0u64..3 { wide[i] = std.num.max(wide[i], width(r[i])) } }
+    let out = ""
+    for r in rows {
+        for i in 0u64..3 { out.push(r[i]); out.push(" ".repeat(wide[i] - width(r[i]) + 2)) }
+        out.push(r[3])
+        out.push("\n")
+    }
+    out
+}
+
+pub fn live_json(sessions: Vec<Live>) -> str { "${pretty(std.json.encode([to_file(l) for l in sessions]))}\n" }

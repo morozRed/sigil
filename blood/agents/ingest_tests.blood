@@ -1,0 +1,201 @@
+namespace sigil.agents
+
+/// A process layer where `git` says the folder is on `router`.
+layer OnRouter: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "router\n", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/bin/sigil" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv const NOTE: str = "/h/notes/agents/2026/11/s1.md"
+priv const LOG: str = "/w/t.jsonl"
+
+priv fn feed_as(tool: sigil.Tool, name: str, s: i64, more: str) -> Live
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { sigil.Trouble, sigil.Refused } {
+    let input = "{\"hook_event_name\":\"${name}\",\"session_id\":\"s1\",\"cwd\":\"/w/rune\",\"transcript_path\":\"${LOG}\"${more}}"
+    match record(home(), tool, input, at(s))? {
+        .Written { live, note_failed: .None } => live.clone()
+        .Written { note_failed: .Some(why), .. } => fail sigil.Refused { why: "the note failed: ${why}" }
+        .Unchanged => fail sigil.Refused { why: "unchanged" }
+    }
+}
+priv fn feed(name: str, s: i64) -> Live needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { sigil.Trouble, sigil.Refused } {
+    feed_as(.ClaudeCode, name, s, "")?
+}
+priv fn note_text() -> str needs { std.sys.Fs } fails { sigil.Trouble } { sigil.read_file(NOTE)? ?? "" }
+priv fn first_line() -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    let text = note_text()?
+    let at = (text.find("\n---\n") ?? 0) + 5
+    text[at..text.find_from("\n", at) ?? text.len()].clone()
+}
+priv fn ended(s: i64) -> str { "ended: ${std.time.format_rfc3339(at(s))}\n" }
+
+test "a finished turn changes only its own lines in a note the user edited" {
+    provide { std.sys.MemFs, OnRouter, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        put(LOG, [said("first answer\n\n## heading")])?
+        let _ = feed("UserPromptSubmit", 0)?
+        assert first_line()? == "claude-code session in rune (router)" && !note_text()?.contains("ended:")
+        let _ = feed("Stop", 1)?
+        let first = note_text()?
+        assert first.contains("source: ingest:claude-code:s1\n") && first.contains(ended(1)) && first.contains("started: ${std.time.format_rfc3339(at(0))}\n")
+        assert first.contains("cwd: /w/rune\nbranch: router\n") && first.contains("> first answer\n>\n> ## heading\n")
+        let edited = "${first.replace("kind: agent_session\n", "kind: agent_session\n# keep me\nversion: 1.10\n").replace("<!-- sigil:last-message -->", "My intro.\n\n<!-- sigil:last-message -->")}\nMy own line.\n"
+        sigil.write_over(NOTE, edited)?
+        put(LOG, [said("second answer")])?
+        let _ = feed("UserPromptSubmit", 2)?
+        assert note_text()? == edited.replace(ended(1), "")
+        let _ = feed("Stop", 3)?
+        assert note_text()? == edited.replace(ended(1), ended(3)).replace("> first answer\n>\n> ## heading\n", "> second answer\n")
+    }
+}
+
+test "a deleted closing marker never costs the user their text" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        put(LOG, [said("first answer")])?
+        let _ = feed("Stop", 0)?
+        sigil.write_over(NOTE, "${note_text()?.replace("<!-- /sigil:last-message -->\n", "")}USER TAIL\n")?
+        for turn in 1i64..3 {
+            put(LOG, [said("answer ${turn}")])?
+            let _ = feed("UserPromptSubmit", turn * 2)?
+            let _ = feed("Stop", turn * 2 + 1)?
+            let text = note_text()?
+            assert text.contains("USER TAIL\n") && text.contains("> first answer\n")
+            assert text.ends_with("<!-- sigil:last-message -->\nLast message from Claude Code:\n\n> answer ${turn}\n<!-- /sigil:last-message -->\n")
+        }
+    }
+}
+
+test "CRLF lines and a quoted key survive" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        put(LOG, [said("first reply")])?
+        let _ = feed("Stop", 0)?
+        let edited = "${note_text()?.replace(ended(0), "# Keep this\ncustom:\n  ended: leave this\n\"${ended(0).replace("ended:", "ended\":")}")}\nUser tail.\n"
+        sigil.write_over(NOTE, edited.replace("\n", "\r\n"))?
+        let _ = feed("UserPromptSubmit", 1)?
+        let open = edited.replace("\"${ended(0).replace("ended:", "ended\":")}", "")
+        assert note_text()? == open.replace("\n", "\r\n")
+        put(LOG, [said("new reply")])?
+        let _ = feed("Stop", 2)?
+        assert note_text()? == open.replace("leave this\n---\n", "leave this\n${ended(2)}---\n").replace("first reply", "new reply").replace("\n", "\r\n")
+    }
+}
+
+test "a note Sigil cannot edit is left alone while the state moves on" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let _ = feed("UserPromptSubmit", 0)?
+        for broken in ["no frontmatter any more\n", note_text()?.replace("schema: 1", "schema: 99")] {
+            sigil.write_over(NOTE, broken)?
+            let input = "{\"hook_event_name\":\"Stop\",\"session_id\":\"s1\",\"cwd\":\"/w\"}"
+            assert record(home(), .ClaudeCode, input, at(1))? is .Written { note_failed: .Some(_), .. }
+            assert note_text()? == broken && sigil.got(get_live(home(), .ClaudeCode, "s1")?)?.state.is_done()
+            let _: Outcome = record(home(), .ClaudeCode, input.replace("Stop", "UserPromptSubmit"), at(1))?
+        }
+    }
+}
+
+test "a moved note is found again, and lost state adopts the note on disk" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let first = feed("UserPromptSubmit", 0)?
+        assert session_note_matches(NOTE, first) && find_session_note(home(), first, false)? == .Some(NOTE)
+        sigil.make_dir("/h/notes/work")?
+        std.sys.Fs.rename(NOTE, "/h/notes/work/race.md")?
+        let done = feed("Stop", 1)?
+        assert done.note == first.note && !sigil.there(NOTE)? && find_session_note(home(), done, true)? == .Some("/h/notes/work/race.md")
+        assert sigil.got(sigil.read_file("/h/notes/work/race.md")?)?.contains(ended(1))
+        std.sys.Fs.rename("/h/notes/work/race.md", NOTE)?
+        std.sys.Fs.remove_tree("/h/state")?
+        assert feed("UserPromptSubmit", 2)?.note == first.note
+        // A session whose note was deleted gets a new one under the same id.
+        sigil.remove_file(NOTE)?
+        assert feed("Stop", 3)?.note == first.note && note_text()?.contains(ended(3))
+    }
+}
+
+test "two tools with one session id keep two notes" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let claude = feed("UserPromptSubmit", 0)?
+        let text = note_text()?
+        // A live file that names the note of the other tool is put right.
+        put_live(home(), Live { tool: .Codex, ..claude.clone() })?
+        std.sys.Clock.Test.advance(std.time.millis(5))
+        let codex = feed_as(.Codex, "Stop", 1, "")?
+        assert codex.note != claude.note && note_text()? == text
+        assert find_session_note(home(), codex, true)? == .Some("/h/notes/agents/2026/11/codex/s1.md")
+        assert sigil.got(sigil.read_file(session_note_path(home(), codex))?)?.contains("source: ingest:codex:s1\n")
+    }
+}
+
+test "the hook after a tool call writes and reads nothing while the turn runs" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let _ = feed_as(.ClaudeCode, "UserPromptSubmit", 0, ",\"prompt\":\"first\"")?
+        let (note, live) = (note_text()?, sigil.read_file("/h/state/agents/claude-code-s1.json")?)
+        put(LOG, [named("Not read yet", "s1")])?
+        let input = "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"cwd\":\"/w\",\"transcript_path\":\"${LOG}\"}"
+        assert record(home(), .ClaudeCode, input, at(1))? == .Unchanged
+        assert note_text()? == note && sigil.read_file("/h/state/agents/claude-code-s1.json")? == live
+        sigil.remove_file(LOG)?
+        // A queued prompt is news for the live file only.
+        assert feed_as(.ClaudeCode, "UserPromptSubmit", 2, ",\"prompt\":\"second\\nask\"")?.detail.prompt == .Some("second ask")
+        assert note_text()? == note
+    }
+}
+
+test "the first line follows the session's name until the user takes it" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let _ = feed("UserPromptSubmit", 0)?
+        assert first_line()? == "claude-code session in rune"
+        put(LOG, [named("Router race", "s1")])?
+        assert feed("PermissionRequest", 1)?.detail.title == .Some("Router race")
+        assert first_line()? == "Router race · claude-code in rune" && note_text()?.contains("session_title: Router race\n")
+        put(LOG, [named("Second: a \"quoted\" name", "s1")])?
+        let _ = feed("Stop", 2)?
+        assert first_line()? == "Second: a \"quoted\" name · claude-code in rune"
+        sigil.write_over(NOTE, note_text()?.replace("Second: a \"quoted\" name · claude-code in rune", "My own heading"))?
+        for n in 3i64..5 {
+            put(LOG, [named("Name ${n}", "s1")])?
+            let _ = feed(if n == 3 { "UserPromptSubmit" } else { "Stop" }, n)?
+            assert first_line()? == "My own heading" && note_text()?.contains("session_title: Name ${n}\n")
+        }
+    }
+}
+
+test "the last message comes from the hook, then the transcript, and its absence is said" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        assert feed_as(.ClaudeCode, "Stop", 0, ",\"last_assistant_message\":\"All\\ndone.\"")?.detail.reply == .Some("All done.")
+        assert note_text()?.contains("> All\n> done.\n")
+        put(LOG, [said("From the transcript.")])?
+        let _ = feed("UserPromptSubmit", 1)?
+        assert feed_as(.ClaudeCode, "Stop", 2, ",\"last_assistant_message\":\"  \\n \"")?.detail.reply == .Some("From the transcript.")
+        sigil.remove_file(LOG)?
+        let _ = feed("UserPromptSubmit", 3)?
+        let _ = feed("Stop", 4)?
+        assert note_text()?.contains("The transcript was missing at `${LOG}`.\n")
+    }
+}
+
+test "ingest always returns 0, prints nothing and logs what went wrong" {
+    let env = std.sys.EnvMap.from([("SIGIL_HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env), std.sys.Process.Test, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("not json")
+        for line in ["", " claude-code", " claude-cod", " codex --bogus"] { assert ingest("${WORKER}${line}".split(" ")) == 0 }
+        let log = sigil.got(sigil.read_file("/h/state/logs/ingest.log")?)?
+        assert log.lines().len() == 4 && log.contains(" claude-code dropped a payload that does not parse: ") && log.contains(" codex takes one tool, claude-code or codex, not [\"codex\",\"--bogus\"]\n")
+        assert std.sys.Stdio.Capture.stdout_text()? == "" && std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "sessions warns about a damaged file and still lists the rest" {
+    let env = std.sys.EnvMap.from([("SIGIL_HOME", "/h")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(env), std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        put_live(home(), Live { last_event: std.sys.Clock.wall(), ..walk([prompt("a")]) })?
+        sigil.write_over("/h/state/agents/claude-code-broken.json", "{ not json")?
+        assert sessions([]) == 0 && sessions(["--json"]) == 0 && sessions(["--bogus"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("running  rune")
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("sigil sessions: skipped a damaged live file, /h/state/agents/claude-code-broken.json: ")
+    }
+}

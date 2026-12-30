@@ -1,0 +1,50 @@
+/// `sigil://` links. They come from outside the panel, so a link that does not fit is refused and
+/// never guessed at.
+namespace sigil.install
+
+pub const SCHEME: str = "sigil"
+
+@derive(Eq)
+pub enum Link { Summon, Open { note: sigil.NoteId }, Quit }
+
+impl Show for Link {
+    fn show(l: Self, mut s: str) {
+        match l {
+            .Summon => s.push("${SCHEME}://summon")
+            .Quit => s.push("${SCHEME}://quit")
+            .Open { note } => s.push("${SCHEME}://open?note=${note.text}")
+        }
+    }
+}
+
+/// Longer than any link Sigil makes, so a longer one is refused before it is read or repeated.
+pub const LINK_MOST: u64 = 2048
+priv const CLIP: u64 = 120
+
+priv fn clip(text: str) -> str {
+    let end = std.num.min(CLIP, text.len())
+    while !std.text.is_char_boundary(text, end) { end -= 1 }
+    text[..end].clone()
+}
+
+pub fn Link.read(raw: str) -> Link fails { sigil.Refused } {
+    if raw.len() > LINK_MOST { fail sigil.Refused { why: "${raw.len()} bytes is over the ${LINK_MOST} byte limit" } }
+    let at = raw.find("://") catch { std.NotFound { .. } => fail sigil.Refused { why: "not a ${SCHEME}:// link" } }
+    if raw[..at].clone().lower() != SCHEME { fail sigil.Refused { why: "not a ${SCHEME}:// link" } }
+    let rest = raw[at + 3..raw.find_from("#", at + 3) ?? raw.len()].clone()
+    let mark = rest.find("?") ?? rest.len()
+    let query = if mark < rest.len() { rest[mark + 1..].clone() } else { "" }
+    let host = rest[..mark].clone()
+    if host.ends_with("/") { host = host[..host.len() - 1].clone() }
+    let action = host.lower()
+    match action {
+        "summon" | "quit" if query.is_empty() => if action == "quit" { .Quit } else { .Summon }
+        // Exactly `note=<id>`. An id has no `/`, `.` or `%`, so a path or an escape fails here.
+        "open" if query.starts_with("note=") => {
+            let id = query[5..].clone()
+            Link.Open { note: sigil.NoteId.read(id) catch { _ => fail sigil.Refused { why: "note id ${std.json.encode(clip(id))} is not a ULID" } } }
+        }
+        "summon" | "quit" | "open" => fail sigil.Refused { why: "${SCHEME}://${action} does not take ${std.json.encode(clip(query))}" }
+        _ => fail sigil.Refused { why: "unknown action ${std.json.encode(clip(host))}" }
+    }
+}

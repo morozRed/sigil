@@ -49,6 +49,28 @@ pub fn read_file(path: str) -> Option<str> needs { std.sys.Fs } fails { Trouble 
     }
 }
 
+/// The text of a regular file up to `most` bytes, or `.None` when there is none. Unlike
+/// [[read_file]] it never waits, so a FIFO with the expected name cannot hang the caller.
+pub fn read_regular(path: str, most: u64) -> Option<str> needs { std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail Trouble.Io { path: path.clone(), why: kind.message() }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail trouble(e, path) }
+    if st.kind != .File { fail Trouble.Io { path: path.clone(), why: "not a regular file" } }
+    if st.len > most { fail Trouble.Io { path: path.clone(), why: "is larger than ${most} bytes" } }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, most) catch { e => fail trouble(e, path) }
+    .Some(bytes.to_str() catch { std.Malformed { .. } => fail Trouble.Io { path: path.clone(), why: "is not UTF-8 text" } })
+}
+
+/// Adds to the end of a file in one write, for logs. Not synced.
+pub fn append_text(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(path, .Append) catch { e => fail trouble(e, path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text)) catch { e => fail trouble(e, path) }
+}
+
 pub fn there(path: str) -> bool needs { std.sys.Fs } fails { Trouble } {
     std.sys.Fs.exists(path) catch { e => fail trouble(e, path) }
 }
@@ -88,9 +110,16 @@ pub fn make_dirs_below(root: str, dir: str) needs { std.sys.Fs } fails { Trouble
     }
 }
 
-/// Replaces `path` through a synced temporary file, so a crash leaves the old text or the new.
+/// Replaces `path` through a synced temporary file, so a crash leaves the old text or the new. A
+/// file its owner made private stays private.
 pub fn write_over(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
-    std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Ordered) catch { e => fail trouble(e, path) }
+    try {
+        let mode = try { std.sys.Fs.stat(path)?.mode.to_u32() % 0o1000 } catch { std.sys.IoError { kind: .NotFound, .. } => 0o644, e => fail e }
+        let file = std.sys.AtomicFile.create_os(os(path), mode)?
+        let written: Result<(), std.sys.IoError> = try { file.write_all(std.bytes.of_str(text))? }
+        if written is .Err(e) { file.abort(); fail e.clone() }
+        file.commit_durable(.Ordered)?
+    } catch { e => fail trouble(e, path) }
 }
 
 /// Writes a file that must not exist yet. False when something already has the name. `tag` names
@@ -113,6 +142,13 @@ pub fn write_new(path: str, tag: str, text: str) -> bool needs { std.sys.Fs } fa
     let placed = place_new(temp, path)
     remove_quiet(temp)
     if placed? { sync_dir(dir)?; true } else { false }
+}
+
+/// [[write_new]] for a file that several processes may make at once, such as the default settings
+/// when the first hooks of two agents meet. Each gets its own temporary file, and one of them wins.
+pub fn write_once(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let (pid, n) = std.sys.Fs.temp_seed(leaf(path))
+    let _ = write_new(path, "${leaf(path)}-${pid}-${n}", text)?
 }
 
 /// Gives `from` the free name `to`. A link refuses a taken name; exFAT has no links, so there the

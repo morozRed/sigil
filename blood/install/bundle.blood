@@ -1,0 +1,48 @@
+/// The bundled app: its identity, and the commands that find it.
+namespace sigil.install
+
+pub const BUNDLE_ID: str = "io.github.morozred.sigil-notes"
+pub const EXECUTABLE: str = "sigil"
+
+/// A `.app` and the id its `Info.plist` declares. A test build has its own id, so every command
+/// about "the app" names it by this id.
+@derive(Eq)
+pub struct Bundle { pub path: str, pub id: str }
+
+/// The path is made absolute, because the login job runs with another working directory.
+pub fn Bundle.read(app: str) -> Bundle needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble } {
+    let path = std.sys.Fs.resolve(app) catch { e => fail sigil.trouble(e, app) }
+    let info = std.path.join(path, "Contents/Info.plist")
+    if !sigil.there(info)? { fail sigil.Trouble.Io { path: info, why: "No such file or directory" } }
+    // plutil reads the binary form of a plist too.
+    let cmd = std.sys.command("/usr/bin/plutil")
+    cmd.args = ["-extract", "CFBundleIdentifier", "raw", "-expect", "string", "-o", "-", info.clone()]
+    cmd.timeout_ns = 10_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch { e => fail sigil.trouble(e, info) }
+    let id = out.stdout.trim()
+    if out.status != (std.sys.Exit.Code { code: 0 }) || id.is_empty() { fail sigil.Trouble.Io { path: info, why: "has no CFBundleIdentifier" } }
+    Bundle { path, id }
+}
+
+/// The bundle this process runs from.
+pub fn Bundle.current() -> Bundle needs { std.sys.Fs, std.sys.Process } fails { sigil.Trouble } {
+    let exe = std.sys.Process.self_path() catch { e => fail sigil.trouble(e, "this executable") }
+    exe = std.sys.Fs.resolve(exe) catch { e => fail sigil.trouble(e, exe) }
+    let app = containing(exe) ?? fail sigil.Trouble.Io {
+        path: exe.clone()
+        why: "is not inside an app bundle; run it from Sigil Notes.app/Contents/MacOS/${EXECUTABLE} (scripts/bundle.sh builds one)"
+    }
+    Bundle.read(app)?
+}
+
+pub fn Bundle.executable(b: Bundle) -> str { std.path.join(b.path, "Contents/MacOS/${EXECUTABLE}") }
+
+/// The `.app` an executable at `<app>/Contents/MacOS/<name>` belongs to.
+pub fn containing(exe: str) -> Option<str> {
+    let inside = sigil.folder(exe)
+    if !inside.ends_with(".app/Contents/MacOS") { return .None }
+    .Some(sigil.folder(sigil.folder(inside)))
+}
+
+/// The id of the bundle this process runs from, or the app's own when it runs from none.
+priv fn current_id() -> str needs { std.sys.Fs, std.sys.Process } { try { Bundle.current()?.id } catch { _ => BUNDLE_ID } }

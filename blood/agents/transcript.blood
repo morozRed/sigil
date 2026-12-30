@@ -1,0 +1,136 @@
+/// Reads the end of an agent's transcript: its last message, and the name you see in its own UI.
+/// Every failure reads as nothing found, since a session must never lose its note over these.
+///
+/// - Claude Code appends `{"type":"custom-title","customTitle":…,"sessionId":…}` to the
+///   transcript about once a turn, and `{"type":"ai-title","aiTitle":…}` in headless runs. A fork
+///   starts with its parent's lines, so only lines with this session's id count.
+/// - Codex appends `{"id","thread_name","updated_at"}` to `$CODEX_HOME/session_index.jsonl`. The
+///   last line for an id wins.
+namespace sigil.agents
+
+pub enum Scan<T> { Found { v: T }, Nothing, Missing }
+
+priv const FIRST: u64 = 65_536
+priv const REPLY_WINDOW: u64 = 4_194_304
+priv const CLAUDE_WINDOW: u64 = 262_144
+priv const CODEX_WINDOW: u64 = 1_048_576
+
+/// Offers the lines that hold `needle` to `pick`, newest first, until it answers. It reads a
+/// window at the end of the file that starts at 64 KiB and grows fourfold up to `most`, so `pick`
+/// may see a line again. The first line of a window that starts mid-file is cut, so it is skipped.
+pub fn scan_back<T: std.Clone>(path: str, needle: str, most: u64, pick: |str| -> Option<T>) -> Scan<T> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Missing
+        std.sys.IoError { .. } => return .Nothing
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let len = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => return .Nothing }
+    let window = std.num.min(FIRST, most)
+    while true {
+        let start = len - std.num.min(window, len)
+        let buf = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, start, len - start, mut buf) catch { std.sys.IoError { .. } => return .Nothing }
+        let bytes = buf.view_of()
+        let end = bytes.len()
+        while true {
+            let cut = std.bytes.rfind_byte(bytes[..end], 10)
+            if cut.is_none() && start > 0 { break }
+            let from = match cut { .Some(at) => at + 1, .None => 0 }
+            if std.bytes.find(bytes, from, end, std.bytes.of_str(needle)) < end {
+                if pick(std.text.from_utf8_lossy(bytes[from..end])) is .Some(v) { return Scan<T>.Found { v: v.clone() } }
+            }
+            let .Some(at) = cut else { break }
+            end = at
+        }
+        if start == 0 || window >= most { return .Nothing }
+        window = std.num.min(window * 4, most)
+    }
+    .Nothing
+}
+
+priv fn parsed(line: str) -> Option<std.json.Value> {
+    let v: Result<std.json.Value, std.json.Bad> = try { std.json.Value.parse(line)? }
+    match move v { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+/// The text of a content part: a reply is a string, or parts of which only the text ones count.
+priv fn content_text(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s.clone() }
+    let parts: Vec<str> = []
+    if v.is_array() {
+        for i in 0..v.len() {
+            let .Some(part) = v.at_view(i) else { break }
+            let kind = text_at(part, "type") ?? ""
+            if kind == "text" || kind == "output_text" { if text_at(part, "text") is .Some(t) { parts.push(t.clone()) } }
+        }
+    }
+    std.text.join(parts, "\n\n")
+}
+
+/// Claude Code writes `{"type":"assistant","message":{"role":"assistant","content":[{"type":
+/// "text",...}]}}`. Codex writes `{"type":"response_item","payload":{"type":"message","role":
+/// "assistant","content":[{"type":"output_text",...}]}}`.
+priv fn assistant_text(line: str) -> Option<str> {
+    let .Some(v) = parsed(line) else { return .None }
+    let key = if v.get_view("message").is_some() { "message" } else { "payload" }
+    let .Some(message) = v.get_view(key) else { return .None }
+    if text_at(message, "role") != Option.Some("assistant") { return .None }
+    let .Some(content) = message.get_view("content") else { return .None }
+    let text = content_text(content).trim()
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// The agent's last message.
+pub fn last_reply(path: str) -> Scan<str> needs { std.sys.Fs } {
+    scan_back<str>(path, "\"assistant\"", REPLY_WINDOW, { line => assistant_text(line) })
+}
+
+/// Claude Code names a side chat "Side chat" and then "btw: …", which say nothing of the work.
+priv fn placeholder(title: str) -> bool { title.trim() == "Side chat" || title.trim().starts_with("btw:") }
+
+priv fn claude_line(line: str, session: str, kind: str, key: str) -> Option<str> {
+    let .Some(v) = parsed(line) else { return .None }
+    if text_at(v, "type") != Option.Some(kind.clone()) || text_at(v, "sessionId") != Option.Some(session.clone()) { return .None }
+    let .Some(title) = text_at(v, key) else { return .None }
+    if placeholder(title) { .None } else { excerpt(title, TITLE_MAX) }
+}
+
+priv fn found(s: Scan<str>) -> Option<str> { match s { .Found { v } => .Some(v.clone()), _ => .None } }
+
+/// `$CODEX_HOME/session_index.jsonl`, with `$CODEX_HOME` read off a rollout path of the form
+/// `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`. Any other path names no home.
+pub fn codex_index(rollout: str) -> Option<str> {
+    let parts = rollout.split("/")
+    if parts.len() < 6 { return .None }
+    let at = parts.len() - 5
+    let file = parts[at + 4].clone()
+    if parts[at] != "sessions" || !file.starts_with("rollout-") || !file.ends_with(".jsonl") { return .None }
+    for i in 1u64..4 {
+        let part = parts[at + i].clone()
+        if part.len() != (if i == 1 { 4u64 } else { 2 }) || std.text.skip_bytes(part, 0, { b => std.text.is_ascii_digit(b) }) != part.len() { return .None }
+    }
+    .Some("${std.text.join(parts.slice(0, at), "/")}/session_index.jsonl")
+}
+
+/// The session's name in the agent's own UI.
+pub fn session_title(tool: sigil.Tool, session: str, transcript: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = transcript else { return .None }
+    match tool {
+        .ClaudeCode => {
+            let own = found(scan_back<str>(path, "\"custom-title\"", CLAUDE_WINDOW, { line => claude_line(line, session, "custom-title", "customTitle") }))
+            if own.is_some() { own } else {
+                found(scan_back<str>(path, "\"ai-title\"", CLAUDE_WINDOW, { line => claude_line(line, session, "ai-title", "aiTitle") }))
+            }
+        }
+        .Codex => {
+            let .Some(index) = codex_index(path) else { return .None }
+            // The newest line of the thread decides, even when it holds no usable name.
+            let name = found(scan_back<str>(index, session, CODEX_WINDOW, { line =>
+                let .Some(v) = parsed(line) else { return .None }
+                if text_at(v, "id") != Option.Some(session.clone()) { return .None }
+                .Some(text_at(v, "thread_name") ?? "")
+            }))
+            if name is .Some(n) { excerpt(n, TITLE_MAX) } else { .None }
+        }
+    }
+}

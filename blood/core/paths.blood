@@ -58,9 +58,9 @@ pub fn Paths.ensure(p: Paths) needs { std.sys.Fs } fails { Trouble } {
         if !parents.contains(up) { parents.push(up) }
     }
     for up in parents { sync_dir(up)? }
-    if !there(p.config())? { let _ = write_new(p.config(), "config", DEFAULT_CONFIG)? }
+    if !there(p.config())? { write_once(p.config(), DEFAULT_CONFIG)? }
     let ignore = std.path.join(p.home, ".gitignore")
-    if !there(ignore)? { let _ = write_new(ignore, "gitignore", "state/\n")? }
+    if !there(ignore)? { write_once(ignore, "state/\n")? }
 }
 
 /// Whether a path below the notes folder is a note Sigil shows: Markdown, with nothing hidden in it.
