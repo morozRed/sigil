@@ -1,0 +1,110 @@
+namespace sigil.index
+
+test "every word matches as a prefix, and search syntax is plain text" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let a = scrap(p, 1, "want to benchmark virtual_rows tomorrow")?
+        let b = scrap(p, 2, "NEAR the \"quoted\" bench - star* at the Café")?
+        assert paths_for(p, "virt")? == [a.clone()] && paths_for(p, "virtual_rows tom")? == [a.clone()] && paths_for(p, "bench")?.len() == 2
+        assert paths_for(p, "benchmarks")?.is_empty() && paths_for(p, "want quoted")?.is_empty()
+        for s in ["\"quoted", "NEAR(", "star* -", "cafe", "CAFÉ"] { assert paths_for(p, s)? == [b.clone()] }
+        for s in ["\"", "*", "-", "AND", "a OR", "^x", "NEAR(x", "{x}"] { assert paths_for(p, s)?.is_empty() }
+    }
+}
+
+test "equal matches sort newest first, within a second by the time in the id" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let old = given(p, 1, "2026-11-01T12:00:00Z", "scrap", "", "same words")?
+        let new = given(p, 2, "2026-11-10T13:00:00+01:00", "scrap", "", "same words")?
+        for n in [("a", "01KB000000ZZZZZZZZZZZZZZZZ"), ("b", "01KB0000010000000000000000")] {
+            sigil.write_over("${p.notes}/${n.0}.md", "---\nid: ${n.1}\ncreated: 2026-11-05T12:00:00Z\nkind: scrap\nsource: cli\n---\nsame words\n")?
+        }
+        let want = [new, "${p.notes}/b.md", "${p.notes}/a.md", old]
+        assert paths_for(p, "same words")? == want.to_vec() && paths_for(p, "")? == want.to_vec()
+        assert search(p, Query { limit: .Some(1) })?.hits.len() == 1
+    }
+}
+
+test "kind and time narrow a search and a listing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let early = given(p, 1, "2026-11-01T09:00:00Z", "scrap", "", "deploy the relay")?
+        let session = given(p, 2, "2026-11-02T09:00:00Z", "agent_session", "cwd: /Users/me/sources/rune\nbranch: sg-07-agents\n", "deploy session notes")?
+        let late = given(p, 3, "2026-11-03T09:00:00Z", "scrap", "", "deploy the panel")?
+        let mid = stamp("2026-11-02T09:00:00Z")
+        for terms in ["deploy", ""] {
+            let cases: Vec<(Query, Vec<str>)> = [
+                (Query { kinds: [.Scrap] }, [late.clone(), early.clone()]), (Query { kinds: [.AgentSession] }, [session.clone()]), (Query { kinds: [.HookOutput] }, [])
+                (Query { since: .Some(mid) }, [late.clone(), session.clone()]), (Query { until: .Some(mid) }, [early.clone()])
+                (Query { kinds: [.Scrap, .AgentSession], since: .Some(mid), until: .Some(stamp("2026-11-03T09:00:00Z")) }, [session.clone()])
+            ]
+            for c in cases {
+                let hits = search(p, Query { terms: terms.clone(), ..c.0.clone() })?.hits.clone()
+                assert [h.path.clone() for h in hits if c.1.contains(h.path)].len() == c.1.len() && hits.len() == c.1.len()
+            }
+        }
+        // Where an agent worked is searchable.
+        for s in ["rune", "sg-07", "agents session"] { assert paths_for(p, s)? == [session.clone()] }
+    }
+}
+
+test "a hit has the note as written, and the JSON the hooks read" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let path = "${p.notes}/n.md"
+        sigil.make_dir(p.notes)?
+        sigil.write_over(path, "---\nid: ${id_text_of(1)}\ncreated: 2026-11-01T09:00:00Z\nkind: agent_session\nintent: todo\nsource: ingest:claude-code:4f1c\ntags: [old]\n---\n\n  Fixed the \"race\",   then\tthe bench\nsecond line\n")?
+        let hits = search(p, Query {})?.hits.clone()
+        assert hits.len() == 1 && hits[0].first_line == "  Fixed the \"race\",   then\tthe bench" && hits[0].snippet == "Fixed the \"race\", then the bench second line"
+        assert hits[0].modified == std.sys.Fs.stat(path)?.modified
+        assert hits_json(hits) == "[{\"id\":\"${id_text_of(1)}\",\"path\":\"/h/notes/n.md\",\"created\":\"2026-11-01T09:00:00Z\",\"kind\":\"agent_session\",\"intent\":\"todo\",\"app\":null,\"source\":\"ingest:claude-code:4f1c\",\"first_line\":\"  Fixed the \\\"race\\\",   then\\tthe bench\",\"modified\":\"${std.time.format_rfc3339(hits[0].modified)}\",\"snippet\":\"Fixed the \\\"race\\\", then the bench second line\"}]"
+        assert hits_json([]) == "[]"
+    }
+}
+
+test "a snippet shows the match, whole sentences first, and stops at 160 characters" {
+    let filler = "word ".repeat(40)
+    assert snippet("${filler}router ${filler}", [["rou"]]) == "…${"word ".repeat(11)}router ${"word ".repeat(11)}word…"
+    assert snippet("${filler}end. The virtual_rows here ${filler}", [["virtual", "ro"]]) == "…The virtual_rows here ${"word ".repeat(19)}word…"
+    assert snippet("${filler}one ${filler}one two ${filler}", [["one"], ["two"]]).contains("one two")
+    assert snippet("nothing\n here", [["zz"]]) == "nothing here"
+    assert one_line("é".repeat(161), "", false) == "${"é".repeat(160)}…" && one_line("é".repeat(160), "", false) == "é".repeat(160)
+}
+
+test "captures carry their edit once it has happened, and their parent" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let p = home()
+        let _ = given(p, 1, "2026-11-01T09:00:00Z", "scrap", "edited: 2026-11-01T10:00:00Z\ncontinues: ${id_text_of(9)}\n", "one line")?
+        let _ = given(p, 2, "2026-11-01T08:00:00Z", "scrap", "continues: separate\n", "cut off")?
+        let _ = given(p, 3, "2026-11-01T08:00:00Z", "agent_session", "", "session")?
+        let _ = refresh(p)?
+        let at = stamp("2026-11-01T09:30:00Z")
+        let seen = captures(p, at)?
+        assert seen.len() == 2 && seen[0].stamp == seen[0].created && seen[0].title == "one line" && sigil.got(seen[0].parent.clone())?.text == id_text_of(9)
+        assert seen[1].separate && seen[1].parent.is_none()
+        assert captures(p, stamp("2026-11-01T10:00:00Z"))?[0].stamp == stamp("2026-11-01T10:00:00Z")
+        assert captures(p, stamp("2026-11-01T08:30:00Z"))?.len() == 1
+    }
+}
+
+test "a day is a local day, and the days beside it skip empty ones" {
+    let never = stamp("2200-01-01T00:00:00Z")
+    // Kiritimati is 14 hours ahead, so its midnight is on the UTC day before.
+    provide { std.sys.MemFs, Zone(stamp("2026-11-17T00:00:00Z"), never, 50_400, 50_400) } {
+        let p = home()
+        let _ = given(p, 1, "2026-11-10T09:00:00+14:00", "scrap", "", "first day")?
+        let _ = given(p, 2, "2026-11-14T09:00:00+14:00", "agent_session", "", "session")?
+        let early = given(p, 3, "2026-11-17T00:10:00+14:00", "scrap", "", "just after midnight")?
+        let late = given(p, 4, "2026-11-17T23:50:00+14:00", "scrap", "", "last thing")?
+        let _ = given(p, 5, "2026-11-19T00:05:00+14:00", "scrap", "", "last day")?
+        let day = std.time.parse_date("2026-11-17")?
+        assert [h.path.clone() for h in search(p, on_day(day, []))?.hits] == [late, early]
+        let beside = [(day, Toward.Earlier, true, "2026-11-10"), (day, .Earlier, false, "2026-11-14"), (day, .Later, true, "2026-11-19"), (std.time.parse_date("2026-11-12")?, .Later, true, "2026-11-17")]
+        for b in beside {
+            let kinds: Vec<sigil.Kind> = if b.2 { [.Scrap] } else { [] }
+            assert std.time.format_date(local_day(sigil.got(day_beside(p, b.0, b.1, kinds)?)?)) == b.3
+        }
+        assert day_beside(p, std.time.parse_date("2026-11-10")?, .Earlier, [])?.is_none() && day_beside(p, std.time.parse_date("2026-11-19")?, .Later, [])?.is_none()
+    }
+}
