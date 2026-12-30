@@ -1,0 +1,54 @@
+/// Local days, and the time words `sigil search --since` and `--until` take.
+namespace sigil.index
+
+priv const DAY_S: i64 = 86_400
+priv const EXPECTED: str = "expected today, yesterday, a span such as 3h, 2d or 1w, a date such as 2026-11-17, or an RFC 3339 time"
+
+/// The seconds as an instant, or the nearest one an instant can hold.
+priv fn instant(secs: i64) -> std.time.Timestamp { std.time.Timestamp { ns: secs.saturating_mul(1_000_000_000) } }
+
+priv fn offset(secs: i64) -> i64 needs { std.sys.Clock } { std.sys.Clock.zone_offset(instant(secs)) ?? 0 }
+
+/// The instant a local clock shows `secs`, counted since 1970 as if it were UTC. A time that comes twice
+/// is the first one. One that a clock change skips is as long after the change as it was meant to be, so
+/// a day without a midnight starts at its first moment.
+priv fn from_local(secs: i64) -> std.time.Timestamp needs { std.sys.Clock } {
+    let before = secs - offset(secs - DAY_S)
+    let after = secs - offset(secs + DAY_S)
+    if before + offset(before) != secs && after + offset(after) == secs { instant(after) } else { instant(before) }
+}
+
+/// The first moment of a local day.
+pub fn day_start(d: std.time.Date) -> std.time.Timestamp needs { std.sys.Clock } { from_local(std.time.days_from_civil(d) * DAY_S) }
+
+/// The day `t` falls on here.
+pub fn local_day(t: std.time.Timestamp) -> std.time.Date needs { std.sys.Clock } { std.time.at_offset(t, offset(t.ns / 1_000_000_000)).date }
+
+/// The instant `text` names. A day (today, yesterday, a date) names its local midnight, or with `day_end`
+/// the next one, so an `--until` day includes the whole day. A span counts back from now.
+pub fn read_when(text: str, day_end: bool) -> std.time.Timestamp needs { std.sys.Clock } fails { sigil.Refused } {
+    let s = text.trim()
+    let exact: Option<std.time.Timestamp> = try { Option<std.time.Timestamp>.Some(std.time.parse_rfc3339(s)?) } catch { std.Malformed { .. } => .None }
+    if exact is .Some(t) { return t }
+    let now = std.sys.Clock.wall()
+    let day: Option<std.time.Date> = match s {
+        "today" => .Some(local_day(now))
+        "yesterday" => .Some(std.time.add_days(local_day(now), -1))
+        _ => try { Option<std.time.Date>.Some(std.time.parse_date(s)?) } catch { std.Malformed { .. } => .None }
+    }
+    if day is .Some(d) { return day_start(if day_end { std.time.add_days(d, 1) } else { d }) }
+    if s.len() < 2 || s.byte(s.len() - 1) >= 128 { fail sigil.Refused { why: EXPECTED } }
+    let last = s.len() - 1
+    let count = s[..last].parse_u64() catch { _ => fail sigil.Refused { why: EXPECTED } }
+    if count > 4_294_967_295 { fail sigil.Refused { why: EXPECTED } }
+    let n = count.to_i64()
+    let secs = now.ns / 1_000_000_000
+    match s[last..] {
+        "m" => instant(secs - n * 60)
+        "h" => instant(secs - n * 3600)
+        // Days keep the time on the clock, across a change to or from summer time.
+        "d" => from_local(secs + offset(secs) - n * DAY_S)
+        "w" => from_local(secs + offset(secs) - n * 7 * DAY_S)
+        _ => fail sigil.Refused { why: EXPECTED }
+    }
+}

@@ -1,0 +1,24 @@
+namespace sigil.index
+
+priv fn at(text: str, day_end: bool) -> str needs { std.sys.Clock } fails { sigil.Refused } { std.time.format_rfc3339(read_when(text, day_end)?) }
+
+test "time words follow the local clock, across a change of it" {
+    // Chicago leaves summer time at 02:00 on 1 November 2026.
+    provide { Zone(stamp("2026-11-18T21:30:00Z"), stamp("2026-11-01T07:00:00Z"), -18_000, -21_600) } {
+        assert at("today", false)? == "2026-11-18T06:00:00Z" && at("today", true)? == "2026-11-19T06:00:00Z" && at(" yesterday ", false)? == "2026-11-17T06:00:00Z"
+        assert at("2026-11-01", false)? == "2026-11-01T05:00:00Z" && at("2026-11-01", true)? == "2026-11-02T06:00:00Z"
+        assert at("90m", false)? == "2026-11-18T20:00:00Z" && at("3h", false)? == "2026-11-18T18:30:00Z"
+        assert at("2d", true)? == "2026-11-16T21:30:00Z" && at("1w", false)? == "2026-11-11T21:30:00Z" && at("20d", false)? == "2026-10-29T20:30:00Z"
+        assert at("2026-11-18T10:00:00+01:00", false)? == "2026-11-18T09:00:00Z"
+        for bad in ["", "soon", "3y", "d", "-2d", "é", "2026-13-01", "2026-11-18T10:00:00", "99999999999d"] { assert (try read_when(bad, false)).is_err() }
+        // Far past what an instant can hold, these only have to be before or after everything.
+        assert read_when("4294967295w", false)? < stamp("1700-01-01T00:00:00Z") && read_when("9999-12-31", true)? > stamp("2262-01-01T00:00:00Z")
+    }
+}
+
+test "a day without a midnight starts at its first moment" {
+    // Santiago goes from 00:00 to 01:00 on 6 September 2026.
+    provide { Zone(stamp("2026-09-06T15:00:00Z"), stamp("2026-09-06T04:00:00Z"), -14_400, -10_800) } {
+        assert at("today", false)? == "2026-09-06T04:00:00Z" && at("today", true)? == "2026-09-07T03:00:00Z"
+    }
+}

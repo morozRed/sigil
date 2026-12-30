@@ -1,0 +1,308 @@
+/// The search index in `state/index.sqlite`, derived from the notes folder. The notes are the truth:
+/// whatever is wrong with this file, reading the notes again fixes it.
+///
+/// Nothing holds the file open between calls. Each call takes a lock beside it, shared to read and
+/// exclusive to write, so a rebuild can put a new file in place while no Sigil has the old one open.
+namespace sigil.index
+
+/// Bump on any change to the tables below. A file at another version, such as the Rust app's 4, is
+/// rebuilt.
+pub const VERSION: i64 = 5
+
+priv const TABLES: str = "CREATE TABLE notes (doc INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, id TEXT, kind TEXT NOT NULL, intent TEXT, created INTEGER NOT NULL, app TEXT, source TEXT, first_line TEXT NOT NULL, edited TEXT, continues TEXT); CREATE INDEX notes_created ON notes(created); CREATE VIRTUAL TABLE notes_fts USING fts5(body, place); PRAGMA user_version = 5"
+
+/// How long one call waits for another Sigil's write. A cold rebuild of 10,000 notes is well below it.
+priv const WAIT_S: i64 = 5
+
+/// A file or folder that could not be read. The next reconcile tries it again.
+@derive(Eq)
+pub struct Skipped { pub path: str, pub reason: str }
+
+/// What one reconcile found. `notes` counts every Markdown file it saw.
+@derive(Eq)
+pub struct Report {
+    pub notes: u64 = 0
+    pub added: u64 = 0
+    pub changed: u64 = 0
+    pub removed: u64 = 0
+    pub skipped: Vec<Skipped> = []
+    /// Why the file was rebuilt, if it was: `it was damaged (...)`.
+    pub reset: Option<str> = .None
+    /// Why the file could not be used at all, if so. The answer then came from the notes directly.
+    pub unsaved: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+priv struct Stamp { mtime_ns: i64, size: i64 }
+
+/// The notes on disk, by path relative to the notes folder, so the index survives a moved home.
+priv struct Disk { files: Map<str, Stamp>, skipped: Vec<Skipped> }
+
+/// One query, run by whichever way of reading the index works.
+priv struct Ask { sql: str, params: Vec<bsqlite.OwnedVal> }
+
+priv struct Answer { rows: bsqlite.RowSet, report: Report, query_ns: u64 }
+
+/// A database error in words. Everything below uses it, since what went wrong only decides a message.
+priv struct Broken { why: str }
+
+pub fn index_file(p: sigil.Paths) -> str { std.path.join(p.state, "index.sqlite") }
+
+priv fn opt_text(o: Option<str>) -> bsqlite.OwnedVal {
+    match o { .Some(s) => bsqlite.OwnedVal.Text(std.bytes.of_str(s)), .None => bsqlite.OwnedVal.Null }
+}
+
+priv fn sql_text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.bytes.of_str(s)) }
+
+priv fn walk(notes: str) -> Disk needs { std.sys.Fs } {
+    let disk = Disk { files: Map.new<str, Stamp>(), skipped: [] }
+    let todo: Vec<str> = [""]
+    while !todo.is_empty() {
+        let at = todo.pop() catch { std.NotFound { .. } => break }
+        let dir = if at.is_empty() { notes.clone() } else { std.path.join(notes, at) }
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { kind, .. } => { disk.skipped.push(Skipped { path: move dir, reason: kind.message() }); continue }
+        }
+        for e in entries {
+            if e.name.starts_with(".") { continue }
+            let path = if at.is_empty() { e.name.clone() } else { "${at}/${e.name}" }
+            if e.kind == .Dir { todo.push(path); continue }
+            if e.kind != .File || !e.name.ends_with(".md") { continue }
+            let full = std.path.join(notes, path)
+            let st = std.sys.Fs.stat(full) catch {
+                // Deleted since the folder was listed.
+                std.sys.IoError { kind: .NotFound, .. } => continue
+                std.sys.IoError { kind, .. } => { disk.skipped.push(Skipped { path: move full, reason: kind.message() }); continue }
+            }
+            disk.files.insert(path, Stamp { mtime_ns: st.modified.ns, size: st.len.to_i64() })
+        }
+    }
+    disk
+}
+
+priv fn known(mut db: bsqlite.Database) -> Map<str, Stamp> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = Map.new<str, Stamp>()
+    let rows = db.query("SELECT path, mtime_ns, size FROM notes")?
+    for r in rows.rows { out.insert(text_of(r, 0) ?? "", Stamp { mtime_ns: int_of(r, 1), size: int_of(r, 2) }) }
+    out
+}
+
+/// The index is written only here, so a value of the wrong type reads as missing instead of failing.
+priv fn text_of(r: bsqlite.OutRow, at: u64) -> Option<str> {
+    if r.vals.get_view(at) is .Some(.Text(bytes)) { .Some(std.text.from_utf8_lossy(bytes)) } else { .None }
+}
+
+priv fn int_of(r: bsqlite.OutRow, at: u64) -> i64 {
+    if r.vals.get_view(at) is .Some(.Int(n)) { n } else { 0 }
+}
+
+priv fn same(disk: Disk, seen: Map<str, Stamp>) -> bool {
+    if disk.files.len() != seen.len() { return false }
+    for path in disk.files.keys_view() { if disk.files.lookup(path) != seen.lookup(path) { return false } }
+    true
+}
+
+/// The first line with any text on it, exactly as written.
+priv fn first_line(body: str) -> str {
+    for line in body.lines() { if !line.trim().is_empty() { return line.clone() } }
+    ""
+}
+
+/// A note as its row in `notes`, then its words for `notes_fts`. A file with broken frontmatter is still
+/// the user's text, so it is indexed whole, like a file with none.
+priv fn insert_note(mut db: bsqlite.Database, path: str, at: Stamp, text: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let parsed = sigil.parse_note(text) catch { sigil.Refused { .. } => sigil.Parsed.Bare { body: text.clone() } }
+    let id = parsed.id()
+    let kind = "scrap"
+    let created = match id { .Some(i) => i.created(), .None => std.time.Timestamp { ns: at.mtime_ns } }
+    let intent: Option<str> = .None
+    let app: Option<str> = .None
+    let source: Option<str> = .None
+    let edited: Option<str> = .None
+    let continues: Option<str> = .None
+    let place = ""
+    if parsed is .Note { note } {
+        kind = note.kind.name()
+        created = note.created
+        if note.intent is .Some(i) { intent = .Some(i.name()) }
+        if note.context is .Some(c) { app = .Some(c.app.clone()) }
+        source = .Some("${note.source}")
+        edited = sigil.entry_text(note.extra, "edited")
+        continues = sigil.entry_text(note.extra, "continues")
+        place = "${sigil.entry_text(note.extra, "cwd") ?? ""} ${sigil.entry_text(note.extra, "branch") ?? ""}"
+    }
+    let _ = db.exec_params("INSERT INTO notes (path, mtime_ns, size, id, kind, intent, created, app, source, first_line, edited, continues) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [
+        sql_text(path), .Int(at.mtime_ns), .Int(at.size), opt_text(id_text(id)), sql_text(kind), opt_text(intent), .Int(created.ns / 1_000_000)
+        opt_text(app), opt_text(source), sql_text(first_line(parsed.body())), opt_text(edited), opt_text(continues)
+    ])?
+    let doc = db.last_insert_rowid()
+    let _ = db.exec_params("INSERT INTO notes_fts (rowid, body, place) VALUES (?,?,?)", [bsqlite.OwnedVal.Int(doc), sql_text(parsed.body()), sql_text(place)])?
+}
+
+priv fn id_text(id: Option<sigil.NoteId>) -> Option<str> { match id { .Some(i) => .Some(i.text.clone()), .None => .None } }
+
+priv fn forget(mut db: bsqlite.Database, path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM notes_fts WHERE rowid IN (SELECT doc FROM notes WHERE path = ?)", [sql_text(path)])?
+    let _ = db.exec_params("DELETE FROM notes WHERE path = ?", [sql_text(path)])?
+}
+
+/// Makes the tables match the disk in one transaction, reading only the files that changed.
+priv fn catch_up(mut db: bsqlite.Database, notes: str, disk: Disk) -> Report needs { std.sys.Fs } fails { bsqlite.Error } {
+    let report = Report { notes: disk.files.len(), skipped: disk.skipped.clone() }
+    let seen = known(mut db)?
+    if same(disk, seen) { return report }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    for path in seen.keys_view() { if !disk.files.contains(path) { forget(mut db, path)?; report.removed += 1 } }
+    for path in disk.files.keys_view() {
+        let .Some(at) = disk.files.lookup(path) else { continue }
+        let before = seen.lookup(path)
+        if before == .Some(at) { continue }
+        if before.is_some() { forget(mut db, path)? }
+        let full = std.path.join(notes, path)
+        let bytes = std.sys.Fs.read(full) catch {
+            std.sys.IoError { kind, .. } => { report.skipped.push(Skipped { path: move full, reason: kind.message() }); continue }
+        }
+        insert_note(mut db, path, at, std.text.from_utf8_lossy(bytes))?
+        if before.is_some() { report.changed += 1 } else { report.added += 1 }
+    }
+    let _ = db.exec("COMMIT")?
+    report
+}
+
+priv fn run(mut db: bsqlite.Database, ask: Ask, move report: Report) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let t = std.time.Timer.start()
+    let rows = db.query_params(ask.sql, ask.params)?
+    Answer { rows, report, query_ns: t.elapsed_ns() }
+}
+
+/// What the file is, from its header alone. SQLite keeps `user_version` at byte 60. Reading it here
+/// means a file with another schema is never parsed. `.None` when there is no file yet.
+priv fn check_header(file: str) -> Option<()> needs { std.sys.Fs } fails { Broken } {
+    let fd = std.sys.Fs.open(file, .Read) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail Broken { why: "it could not be read (${kind.message()})" }
+    }
+    let head = std.sys.Fs.read_exact_at(fd, 0, 100) catch { std.sys.IoError { .. } => [] }
+    std.sys.Fs.close_quiet(move fd)
+    if head.len() < 100 || head.view_of()[0..16] != std.bytes.of_str("SQLite format 3\0").view_of() { fail Broken { why: "it was damaged (not a SQLite 3 database)" } }
+    let version = std.bytes.load_u32_be(head, 60).to_i64()
+    if version != VERSION { fail Broken { why: "it had schema version ${version}, this Sigil uses ${VERSION}" } }
+    .Some(())
+}
+
+/// Answers from the file as it stands, or `.None` when it is missing or behind `disk`.
+priv fn read_file(p: sigil.Paths, disk: Option<Disk>, ask: Ask) -> Option<Answer> needs { std.sys.Fs, std.sys.Clock } fails { Broken } {
+    if check_header(index_file(p))?.is_none() { return .None }
+    try {
+        let db = bsqlite.Database.open(index_file(p))?
+        defer bsqlite.Database.close(move db)
+        let report = Report {}
+        if disk is .Some(d) {
+            if !same(d, known(mut db)?) { return .None }
+            report.notes = d.files.len()
+            report.skipped = d.skipped.clone()
+        }
+        Option<Answer>.Some(run(mut db, ask, move report)?)
+    } catch { e => fail Broken { why: "it was damaged (${bsqlite.error_text(e)})" } }
+}
+
+/// Brings the file up to date and answers from it. Needs the exclusive lock.
+priv fn update_file(p: sigil.Paths, ask: Ask) -> Option<Answer> needs { std.sys.Fs, std.sys.Clock } fails { Broken } {
+    if check_header(index_file(p))?.is_none() { return .None }
+    // Walked again under the lock: a walk from before the wait could undo what another Sigil just wrote.
+    let disk = walk(p.notes)
+    try {
+        let db = bsqlite.Database.open_rw(index_file(p))?
+        defer bsqlite.Database.close(move db)
+        let report = catch_up(mut db, p.notes, disk)?
+        Option<Answer>.Some(run(mut db, ask, move report)?)
+    } catch { e => fail Broken { why: "it was damaged (${bsqlite.error_text(e)})" } }
+}
+
+/// Builds a new file beside the old one and swaps it in. Needs the exclusive lock. The old file's
+/// sidecars belong to its pages, so they go after it and before the new one takes the name. A crash in
+/// between leaves no index, which the next call builds.
+priv fn build_file(p: sigil.Paths, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let file = index_file(p)
+    let temp = "${file}.new"
+    for end in ["", "-journal", "-wal", "-shm"] { sigil.remove_file("${temp}${end}")? }
+    let answer = try {
+        let db = bsqlite.Database.open_rw(temp)?
+        defer bsqlite.Database.close(move db)
+        // Nothing reads this file before the one sync below.
+        let _ = db.exec("PRAGMA synchronous = OFF; ${TABLES}")?
+        let report = catch_up(mut db, p.notes, walk(p.notes))?
+        run(mut db, ask, move report)?
+    } catch { e => { sigil.remove_quiet(temp); fail sigil.Trouble.Io { path: temp.clone(), why: bsqlite.error_text(e) } } }
+    try {
+        let fd = std.sys.Fs.open(temp, .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Ordered)?
+    } catch { e => fail sigil.trouble(e, temp) }
+    for end in ["", "-journal", "-wal", "-shm"] { sigil.remove_file("${file}${end}")? }
+    sigil.move_new(temp, file, "index")?
+    answer
+}
+
+priv fn locked(p: sigil.Paths, kind: std.sys.Fs.Lock.Kind) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    std.sys.Fs.lock_path_within(index_file(p), std.time.seconds(WAIT_S), kind) catch { e => fail sigil.trouble(e, index_file(p)) }
+}
+
+/// Answers from the file, repairing or rebuilding it first when it needs that. With `sync`, the notes
+/// folder is compared first, so the answer has every change on disk.
+priv fn on_file(p: sigil.Paths, sync: bool, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    sigil.make_dir(p.state)?
+    let disk: Option<Disk> = if sync { .Some(walk(p.notes)) } else { .None }
+    {
+        let lock = locked(p, .Shared)?
+        defer std.sys.Fs.Lock.release(move lock)
+        // What is wrong here is found again under the exclusive lock, unless another Sigil fixed it.
+        let read: Result<Option<Answer>, Broken> = try { read_file(p, disk, ask)? }
+        if move read is .Ok(.Some(answer)) { return answer }
+    }
+    let lock = locked(p, .Exclusive)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let updated: Result<Option<Answer>, Broken> = try { update_file(p, ask)? }
+    match move updated {
+        .Ok(.Some(answer)) => answer
+        .Ok(.None) => build_file(p, ask)?
+        .Err(e) => {
+            let built = build_file(p, ask)?
+            built.report.reset = .Some(e.why)
+            built
+        }
+    }
+}
+
+/// Like [[on_file]], but when the file cannot be used at all, such as in a folder Sigil may not write or
+/// on a full disk, it answers from an index kept in memory for this one call.
+priv fn answer(p: sigil.Paths, sync: bool, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    let got: Result<Answer, sigil.Trouble> = try { on_file(p, sync, ask)? }
+    match move got {
+        .Ok(a) => a
+        .Err(why) => try {
+            let db = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(TABLES)?
+            let report = catch_up(mut db, p.notes, walk(p.notes))?
+            report.unsaved = .Some("${why}")
+            run(mut db, ask, move report)?
+        } catch { e => fail sigil.Trouble.Io { path: index_file(p), why: bsqlite.error_text(e) } }
+    }
+}
+
+priv fn nothing() -> Ask { Ask { sql: "SELECT 1", params: [] } }
+
+/// Brings the index up to date with the notes. The panel calls it on summon, then [[peek]] on each key.
+pub fn refresh(p: sigil.Paths) -> Report needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    on_file(p, true, nothing())?.report.clone()
+}
+
+/// Builds the index again from every note.
+pub fn rebuild(p: sigil.Paths) -> Report needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    sigil.make_dir(p.state)?
+    let lock = locked(p, .Exclusive)?
+    defer std.sys.Fs.Lock.release(move lock)
+    build_file(p, nothing())?.report.clone()
+}

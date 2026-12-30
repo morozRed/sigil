@@ -1,0 +1,31 @@
+/// Helpers the index tests share.
+namespace sigil.index
+
+priv fn home() -> sigil.Paths { sigil.Paths { home: "/h", notes: "/h/notes", state: "/h/state" } }
+
+priv fn id_text_of(n: u64) -> str { "01KA00000000000000000000${n / 10}${n % 10}" }
+
+/// Writes a note below the notes folder, with `extra` as further frontmatter lines, and returns its path.
+priv fn given(p: sigil.Paths, n: u64, created: str, kind: str, extra: str, body: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } {
+    let path = "${p.notes}/inbox/${n}.md"
+    sigil.make_dir(sigil.folder(path))?
+    sigil.write_over(path, "---\nschema: 1\nid: ${id_text_of(n)}\ncreated: ${created}\nkind: ${kind}\nsource: cli\n${extra}---\n${body}\n")?
+    path
+}
+
+priv fn scrap(p: sigil.Paths, n: u64, body: str) -> str needs { std.sys.Fs } fails { sigil.Trouble } { given(p, n, "2026-11-01T09:00:00Z", "scrap", "", body)? }
+
+/// The paths a search finds.
+priv fn paths_for(p: sigil.Paths, terms: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
+    [h.path.clone() for h in search(p, Query { terms: terms.clone() })?.hits]
+}
+
+priv fn stamp(s: str) -> std.time.Timestamp { std.time.parse_rfc3339(s) ?? std.time.Timestamp { ns: 0 } }
+
+/// A clock in a zone that changes its offset once, at `change`.
+priv layer Zone(now: std.time.Timestamp, change: std.time.Timestamp, before: i64, after: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { now }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { if t < change { before } else { after } }
+    fn sleep(_d: std.time.Duration) { () }
+}
