@@ -16,16 +16,29 @@ concurrency:
 
 jobs:
   check:
-    # Apple silicon: the panel renders through Metal, which the runner's virtual adapter provides.
+    # Apple silicon: Blood supports no other Mac.
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: scripts/file-size.sh
+      - name: Install Blood
+        run: |
+          version="$(sed -n 's/^    toolchain: "\(.*\)"$/\1/p' blood/package.blood)"
+          curl -fsSL --retry 3 https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+        working-directory: blood
+      - run: blood test
+        working-directory: blood
+      - name: Bundle and draw the panel
+        run: |
+          scripts/bundle.sh --out "$RUNNER_TEMP/app"
+          export SIGIL_HOME="$RUNNER_TEMP/home"
+          sigil="$RUNNER_TEMP/app/Sigil Notes.app/Contents/MacOS/sigil"
+          "$sigil" add "The first note"
+          "$sigil" search first
+          "$sigil" panel --snap "$RUNNER_TEMP/panel.png"
+          test -s "$RUNNER_TEMP/panel.png"
