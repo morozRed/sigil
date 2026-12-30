@@ -25,9 +25,10 @@ pub fn Panel.shortcut(mut p: Panel, k: Press) -> bool needs { std.sys.Clock, std
     else if cmd && is_char(k, 'f') && !(p.mode is .Editing { .. } || p.mode is .Recording { .. } || p.mode is .Confirming { .. }) { p.start_search(); return true }
     if cmd && is_char(k, 'c') && p.copy_picked() { return true }
     match p.mode.clone() {
-        .Capture => if p.settings_key(k) || p.hooks_key(k) { return true }
+        .Capture => if p.settings_key(k) || p.hooks_key(k) || p.projects_key(k) { return true }
         .Recording { setting } => { p.record_key(k, setting); return true }
         .Choosing { setting } => if p.choosing_key(k, setting) { return true }
+        .Confirming { .. } => if p.confirming_key(k) { return true }
         // Any other key withdraws the confirmation and does its usual job.
         .HookConfirm { .. } => if bare && (k.key == .Space || k.key == .Enter) { p.confirm_hook(); return true } else { p.leave() }
         _ => {}
@@ -52,6 +53,7 @@ pub fn Panel.show_tab(mut p: Panel, t: Tab) {
     match t {
         .Settings => p.open_settings()
         .Hooks => p.work(.ReadHooks)
+        .Projects => { p.work(.ReadProjects); p.work(.ReadSessions); if p.picked_project().is_none() { let _ = p.pick_project(false) } }
         .Agents => p.agents.due = .Some(p.now)
         .Notes => { p.read_notes(); p.ask_brief() }
     }
@@ -62,6 +64,8 @@ pub fn Panel.drop_picks(mut p: Panel) {
     p.agents.picked = .None
     p.hook.picked = .None
     p.hook.open = .None
+    p.proj.picked = .None
+    p.proj.open = .None
     p.brief.picked = .None
     p.brief.open = .None
     p.brief.parked = false
@@ -96,7 +100,7 @@ priv fn Panel.list_key(mut p: Panel, k: Press) -> bool needs { std.sys.Clock, st
     }
     if shifted && (is_char(k, 'o') || is_char(k, 'O')) { if p.picked_note() is .Some(r) { if first_url(r.text) is .Some(u) { p.out.push(.OpenUrl { url: u.clone() }); return true } } }
     // The Hooks list has a Command-E of its own, which opens the hook's file.
-    if cmd && is_char(k, 'e') && !(p.tab == .Hooks && list) {
+    if cmd && is_char(k, 'e') && !(p.tab == .Hooks && list) && p.tab != .Projects {
         let path = if p.picked_note() is .Some(r) { Option.Some(r.path.clone()) } else if p.last_saved.is_some() { p.last_saved.clone() } else { p.notes.list.newest.clone() }
         if path is .Some(q) { p.edit_note(q) }
         return true

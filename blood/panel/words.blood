@@ -2,26 +2,31 @@
 /// field, the footer's words and its keys.
 namespace sigil
 
-pub fn Tab.name(t: Tab) -> str { match t { .Notes => "Notes", .Agents => "Agents", .Hooks => "Hooks", .Settings => "Settings" } }
-pub fn Tab.digit(t: Tab) -> u64 { match t { .Notes => 1, .Agents => 2, .Hooks => 3, .Settings => 4 } }
+pub fn Tab.name(t: Tab) -> str { match t { .Notes => "Notes", .Projects => "Projects", .Agents => "Agents", .Hooks => "Hooks", .Settings => "Settings" } }
+pub fn Tab.digit(t: Tab) -> u64 { match t { .Notes => 1, .Projects => 2, .Agents => 3, .Hooks => 4, .Settings => 5 } }
 pub fn Side.name(s: Side) -> str { match s { .Summary => "Summary", .List => "List" } }
 
-/// What the field edits, in front of it while a mode holds it. A confirmation needs the whole row.
+/// What the field edits, in front of it while a mode holds it. A hook's confirmation needs the whole row.
 pub fn Panel.chip(p: Panel) -> Option<str> {
     match p.mode {
-        .Capture | .Confirming { .. } | .HookConfirm { .. } => .None
+        .Capture | .HookConfirm { .. } => .None
         .Editing { target } => .Some(match target {
             .Value { setting } => setting.title()
             .AddAgent => "Custom agent"
             .HookField { title, .. } => title.clone()
             .NewHook => "New hook"
+            .ProjectField { field, .. } => field.title()
+            .NewProject => "New project"
             .FollowUp { .. } => "Continue"
             .Note { .. } => "Note"
         })
-        .Choosing { setting } | .Recording { setting } => .Some(setting.title())
+        .Choosing { setting } | .Recording { setting } | .Confirming { setting, .. } => .Some(setting.title())
         .Searching => .Some("Search")
     }
 }
+
+/// The whole refusal, when the place beside the field had to cut it.
+pub fn Panel.long_problem(p: Panel) -> Option<str> { if short_reason(p.problem) == p.problem { .None } else { .Some(p.problem.clone()) } }
 
 /// What the empty field asks for.
 pub fn Panel.asks(p: Panel) -> str {
@@ -30,6 +35,8 @@ pub fn Panel.asks(p: Panel) -> str {
         .Editing { target } => match target {
             .AddAgent => "command [args…]"
             .NewHook => "Title of the new hook"
+            .ProjectField { field, .. } => match field { .About => "One line on what it is", .Folder => "~/code/project", _ => "" }
+            .NewProject => "Its name, as you write it in notes"
             .HookField { field, .. } => field_hint(field)
             .FollowUp { .. } => "What changed?"
             .Note { .. } => ""
@@ -38,7 +45,8 @@ pub fn Panel.asks(p: Panel) -> str {
         .Choosing { .. } => "Type to filter · ↑ ↓ to pick"
         .Recording { .. } => "Press the new shortcut"
         .Searching => "Words in a note"
-        .Confirming { .. } | .HookConfirm { .. } => ""
+        .Confirming { .. } => "Last step · confirm below"
+        .HookConfirm { .. } => ""
     }
 }
 
@@ -49,19 +57,20 @@ pub fn field_hint(field: str) -> str {
 
 /// The note beside the field, and whether it is a refusal. Empty leaves the place to the hint.
 pub fn Panel.note(p: Panel) -> (str, bool) {
-    if !p.problem.is_empty() { return (p.problem.clone(), true) }
+    if !p.problem.is_empty() { return (short_reason(p.problem), true) }
     let words = match p.mode {
         .Capture => ""
         .Editing { target } => match target {
             .HookField { field, .. } => if field_hint(field).is_empty() { "↵ set · esc cancel" } else { "${field_hint(field)} · ↵ set · esc cancel" }
-            .Value { .. } => "↵ set · esc cancel"
+            .Value { .. } | .ProjectField { .. } => "↵ set · esc cancel"
+            .NewProject => "↵ add · esc cancel"
             .AddAgent => "↵ add · esc cancel"
             .NewHook => "↵ create · esc cancel"
             .FollowUp { .. } | .Note { .. } => "↵ save · esc cancel"
         }
         .Choosing { .. } => if p.value.text.is_empty() { "↵ pick · esc cancel" } else { "↵ pick · esc clear" }
         .HookConfirm { agent, .. } => "Sends your notes to ${p.recipient(agent)} · space or ↵ confirm · esc cancel"
-        .Confirming { value, .. } => "Sends your notes to ${p.recipient(value)} · ↵ confirm · esc cancel"
+        .Confirming { .. } => "↵ pick · esc cancel"
         .Recording { .. } => "esc cancel"
         .Searching => if p.toast.is_none() { "esc back" } else { "" }
     }
@@ -70,10 +79,10 @@ pub fn Panel.note(p: Panel) -> (str, bool) {
 
 /// Whether the tab's Summary has something to say.
 pub fn Panel.summary_ready(p: Panel) -> bool {
-    match p.tab { .Notes => p.brief.today.ready(), .Agents => !p.agents.rows.is_empty(), .Hooks => !p.hook.scheduled().is_empty(), .Settings => false }
+    match p.tab { .Notes => p.brief.today.ready(), .Agents => !p.agents.rows.is_empty(), .Hooks => !p.hook.scheduled().is_empty(), .Projects | .Settings => false }
 }
 
-pub fn Panel.side_shown(p: Panel) -> Side { if p.tab == .Settings { .List } else { p.side ?? (if p.summary_ready() { Side.Summary } else { .List }) } }
+pub fn Panel.side_shown(p: Panel) -> Side { if p.tab == .Settings || p.tab == .Projects { .List } else { p.side ?? (if p.summary_ready() { Side.Summary } else { .List }) } }
 
 /// The footer's words on the left.
 pub fn Panel.status(p: Panel) -> str {
@@ -102,7 +111,8 @@ pub fn Panel.foot_keys(p: Panel) -> Vec<(str, str, Option<Press>)> {
         switches = false
         esc = "back"
     }
-    else if p.tab == .Settings { out.push(foot("↵", "change", .Enter, ui.Mods {})); out.push(foot("⌘⌫", "remove", .Backspace, cmd)); esc = "close" }
+    else if p.tab == .Settings { p.settings_foot(mut out); if p.mode != .Capture { switches = false; esc = "cancel" } }
+    else if p.tab == .Projects { if p.mode == .Capture { switches = p.projects_foot(mut out) } else { switches = false; esc = "cancel" } }
     else if p.tab == .Hooks && list {
         if p.hook.picked_item() is .Some(i) && i.at.is_some() {
             out.push(foot("␣", "on/off", .Space, ui.Mods {}))
@@ -120,7 +130,7 @@ pub fn Panel.foot_keys(p: Panel) -> Vec<(str, str, Option<Press>)> {
     }
     else if p.tab == .Agents && list { out.push(foot("↵", "open", .Enter, ui.Mods {})) }
     else if p.tab == .Notes { switches = p.brief_foot(mut out) }
-    if switches { out.push(("⌘1–4", "switch", .None)) }
+    if switches { out.push(("⌘1–5", "switch", .None)) }
     out.push(foot("esc", esc, .Escape, ui.Mods {}))
     out
 }
@@ -130,6 +140,7 @@ pub fn draw_body(p: Panel, mut v: ui.View<Msg>) {
     if p.mode == .Searching { draw_search(p, mut v); return }
     match (p.tab, p.side_shown()) {
         (.Settings, _) => draw_settings(p, mut v)
+        (.Projects, _) => draw_projects(p, mut v)
         (.Notes, .List) => draw_notes(p, mut v)
         (.Notes, .Summary) => draw_brief(p, mut v)
         (.Agents, .List) => draw_sessions(p, mut v)

@@ -84,7 +84,7 @@ priv fn initialize(mut w: Wire) -> std.json.Value needs { std.sys.Fs, std.sys.Cl
 }
 
 /// What Sigil tells an agent about itself.
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.2.1"
 
 /// Claude's adapter runs under any id, as a program of its own or through `npx`.
 priv fn is_claude(l: Launch) -> bool {

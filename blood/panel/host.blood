@@ -93,8 +93,8 @@ pub fn observe(mut r: ui.app.Runner<Win, Msg>, mut p: Panel) -> bool needs { std
 /// Which thread does a job.
 priv fn lane_of(j: Job) -> Lane {
     match j {
-        .ReadNote { .. } | .ReadDay { .. } | .Find { .. } | .ReadHooks | .ReadSessions | .ReadThoughts | .ReadOriginals { .. } => .Read
-        .CheckConfig { .. } | .EditConfig { .. } | .ReadTracking | .Track { .. } | .ReadAgents { .. } | .TurnHook { .. } | .SetHookField { .. } | .CreateHook { .. } => .Settings
+        .ReadNote { .. } | .ReadDay { .. } | .Find { .. } | .ReadHooks | .ReadSessions | .ReadThoughts | .ReadOriginals { .. } | .ReadProjects => .Read
+        .CheckConfig { .. } | .EditConfig { .. } | .ReadTracking | .Track { .. } | .ReadAgents { .. } | .TurnHook { .. } | .SetHookField { .. } | .CreateHook { .. } | .SetProject { .. } | .AddProject { .. } | .TrashProject { .. } => .Settings
         .ReadOptions { .. } | .CheckAgent { .. } | .RunHook { .. } | .SyncHooks => .Own
         // The next key may need the context, and `open` can take a while.
         .FindFront | .OpenFile { .. } | .OpenNote { .. } | .OpenWeb { .. } | .OpenContext => .Own
@@ -278,6 +278,7 @@ priv fn run_panel(paths: Paths, at: Place, door: sigil.install.Door) -> u8
     // to match the hooks.
     p.read_notes()
     p.work(.ReadThoughts)
+    p.work(.ReadProjects)
     p.work(.SyncHooks)
     let lanes = Lanes.open(at)
     defer lanes.close()

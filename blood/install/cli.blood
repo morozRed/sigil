@@ -2,7 +2,7 @@
 namespace sigil.install
 
 /// Kept the same as `package.blood`, which a test checks.
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.2.1"
 priv const BLOOD: str = "0.0.28"
 
 /// Start the app at login, with no Dock icon. Run it from the bundled executable.

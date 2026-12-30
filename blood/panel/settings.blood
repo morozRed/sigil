@@ -13,6 +13,8 @@ pub enum SetKind {
     Value { setting: Setting }
     Agent { id: str }
     AddAgent
+    /// The answers when a setting would send notes to a provider.
+    Consent { yes: bool }
     Track { tool: Tool }
     OpenContext
     OpenConfig
@@ -115,7 +117,7 @@ pub fn agent_words(state: Option<AgentState>, built_in: bool) -> (str, bool) {
         .NotFound { .. } => if built_in { ("not installed", false) } else { ("not found", true) }
         .Untried => ("found · not tried yet", false)
         .Worked { .. } => ("ready", false)
-        .Failed { why, .. } => (short_reason(why), true)
+        .Failed { why, .. } => (short_reason(if why.starts_with("agent ${s.id}: ") { why["agent ${s.id}: ".len()..].clone() } else { why }), true)
     }
 }
 
@@ -138,10 +140,10 @@ priv fn Panel.installed_first(p: Panel) -> Vec<KnownAgent> {
 
 pub fn tracked_words(t: sigil.agents.Tracked, file: str) -> str {
     match t {
-        .Installed => "Installed"
-        .NotInstalled => "Not installed"
-        .Partial { .. } => "Partly installed"
-        .OtherBinary { .. } => "Points at an old Sigil"
+        .Installed => "On"
+        .NotInstalled => "Off"
+        .Partial { .. } => "Partly set up · ↵ repairs it"
+        .OtherBinary { .. } => "Reports to an old Sigil · ↵ repairs it"
         .Unreadable { .. } => "Can't read ${file}"
     }
 }
@@ -157,9 +159,10 @@ priv fn policy_words(p: Policy) -> str { match p { .NotesOnly => "notes only", .
 
 priv fn Panel.label_of(p: Panel, agent: str) -> str { if p.config.now.agent(agent) is .Some(k) { k.label.clone() } else { agent.clone() } }
 
-/// Who a setting would send notes to: `Claude Code (Anthropic)`, or `codex's provider`.
+/// Who a setting would send notes to: `Claude Code (Anthropic)`, or `codex's provider`. OpenCode and Pi
+/// send to whichever provider you set up in them.
 pub fn Panel.recipient(p: Panel, agent: str) -> str {
-    if p.config.now.agent(agent) is .Some(k) { if k.provider is .Some(who) { return "${k.label} (${who})" } }
+    if p.config.now.agent(agent) is .Some(k) { if k.provider is .Some(who) { return if who == k.label { "${k.label}'s model provider" } else { "${k.label} (${who})" } } }
     "${agent}'s provider"
 }
 
@@ -168,60 +171,94 @@ priv fn SettingsTab.options_of(s: SettingsTab, agent: str) -> Option<sigil.acp.A
     .None
 }
 
-/// A setting's value as its row shows it. The agent's row also names its model and effort, which are
-/// picked with it.
+/// A setting's value as its row shows it.
 priv fn Panel.value_words(p: Panel, s: Setting) -> str {
     let raw = s.get(p.config.now)
-    if raw.is_empty() { return "Not set" }
+    if raw.is_empty() { return match s { .NotesDir => "Sigil’s own folder", .SummaryModel | .SummaryEffort => "Default", _ => "Not set" } }
     match s.kind() {
         .Minutes => "${raw} min"
         .Seconds => "${raw} s"
-        .Agent => {
-            let out = p.label_of(raw)
-            if p.config.now.summary.model is .Some(m) {
-                let name = m.clone()
-                if p.set.options_of(raw) is .Some(o) { for one in o.models { if one.value == m { name = one.name.clone() } } }
-                out.push(" · ${name}")
-            }
-            if p.config.now.summary.effort is .Some(e) { out.push(" · ${capitalized(e)}") }
-            out
+        .Chord => chord_words(raw)
+        .Agent => p.label_of(raw)
+        .Model => {
+            if p.config.now.summary.agent is .Some(a) { if p.set.options_of(a) is .Some(o) { for one in o.models { if one.value == raw { return one.name.clone() } } } }
+            raw
         }
+        .Effort => capitalized(raw)
         _ => raw
     }
 }
 
 priv fn section(name: str, about: str) -> SetRow { SetRow { id: "label-${name.lower().replace(" ", "-")}", kind: .Label, left: name.clone(), right: about.clone() } }
 
-/// The rows in order. A notice comes first, and only when there is something to say.
+priv fn value_row(s: Setting, left: str, right: str, warn: bool = false) -> SetRow { SetRow { id: "set-${s.key()}", kind: .Value { setting: s }, left: left.clone(), right: right.clone(), warn } }
+
+/// The rows in order, grouped by what they are for. A notice comes first, and only when there is
+/// something to say.
 pub fn Panel.set_rows(p: Panel) -> Vec<SetRow> {
     if p.mode is .Choosing { setting } { return p.choice_rows(setting) }
+    if p.mode is .Confirming { value, .. } { return p.consent_rows(value) }
     let out: Vec<SetRow> = []
     if p.config.broken is .Some(why) { out.push(SetRow { id: "broken", kind: .Broken, left: "config.yaml has an error: ${first_text(why)}", warn: true }) }
     if p.config.now.notes_dir != p.config.started.notes_dir { out.push(SetRow { id: "restart", kind: .Restart, left: "Restart Sigil to apply: notes_dir", warn: true }) }
-    out.push(section("General", ""))
-    for s in SETTINGS {
-        if s.kind() == .Model || s.kind() == .Effort { continue }
-        out.push(SetRow { id: "set-${s.key()}", kind: .Value { setting: s }, left: s.title(), right: p.value_words(s) })
-    }
-    out.push(section("Agents", "ACP agents that write the Summary"))
-    for a in p.installed_first() {
-        let (words, warn) = agent_words(p.set.state_of(a.agent.id), a.built_in)
-        let what = if a.about is .Some(about) { about.clone() } else { "${a.agent.command} · ${policy_words(a.agent.policy)}" }
-        out.push(SetRow { id: "agent-${a.agent.id}", kind: .Agent { id: a.agent.id.clone() }, left: a.label.clone(), right: "${what} · ${words}", warn })
-    }
-    out.push(SetRow { id: "add-agent", kind: .AddAgent, left: "Custom agent…" })
-    out.push(section("Tracking", "Lists Claude Code and Codex sessions on the Agents tab"))
+    p.summary_rows(mut out)
+    out.push(section("Coding sessions", "Show on the Agents tab as they run"))
     for t in [Tool.ClaudeCode, .Codex] {
         let words = "Checking…"
+        let warn = false
         if p.tracked(t) is .Some(s) {
             words = tracked_words(s, if t == .Codex { "hooks.json" } else { "settings.json" })
-            if t == .Codex { if p.set.tracking is .Some(r) { if !r.codex_on { words.push(" · enable hooks in config.toml") } } }
+            warn = !(s == .Installed || s == .NotInstalled)
+            if t == .Codex && s != .NotInstalled { if p.set.tracking is .Some(r) { if !r.codex_on { words.push(" · enable hooks in config.toml"); warn = true } } }
         }
-        out.push(SetRow { id: "track-${t.name()}", kind: .Track { tool: t }, left: tool_name(t), right: words })
+        out.push(SetRow { id: "track-${t.name()}", kind: .Track { tool: t }, left: tool_name(t), right: words, warn })
     }
-    out.push(SetRow { id: "open-context", kind: .OpenContext, left: "Open context.md", right: "People, projects & streams for Summary" })
-    out.push(SetRow { id: "open-config", kind: .OpenConfig, left: "Open config.yaml" })
+    // Without one of the user's own, this would only repeat the list that picks the Summary's agent.
+    if !p.config.now.agents.is_empty() {
+        out.push(section("Your own agents", "For the Summary, hooks and sigil ask"))
+        for a in p.config.now.agents {
+            let (words, warn) = agent_words(p.set.state_of(a.id), false)
+            out.push(SetRow { id: "agent-${a.id}", kind: .Agent { id: a.id.clone() }, left: a.id.clone(), right: "reads ${policy_words(a.policy)} · ${words}", warn })
+        }
+        out.push(SetRow { id: "add-agent", kind: .AddAgent, left: "Add an agent…" })
+    }
+    out.push(section("Sigil", ""))
+    out.push(value_row(.Hotkey, "Shortcut", p.value_words(.Hotkey)))
+    out.push(value_row(.NotesDir, "Notes folder", p.value_words(.NotesDir)))
+    out.push(SetRow { id: "open-context", kind: .OpenContext, left: "About you", right: "context.md · your role and people, for the Summary" })
+    out.push(SetRow { id: "open-config", kind: .OpenConfig, left: "Settings file", right: "config.yaml" })
     out
+}
+
+/// Without an agent there is one row, which picks it. The rest would change nothing.
+priv fn Panel.summary_rows(p: Panel, mut out: Vec<SetRow>) {
+    let .Some(id) = p.config.now.summary.agent else {
+        out.push(section("Summary", "Sorts your notes into projects and what’s next"))
+        out.push(value_row(.SummaryAgent, "Agent", "Off · choose one"))
+        return
+    }
+    out.push(section("Summary", "Sends your notes to ${p.recipient(id)}"))
+    let known = p.config.now.agent(id)
+    let state = p.set.state_of(id)
+    let (words, warn) = if known.is_none() { ("not found", true) } else { agent_words(state, if known is .Some(k) { k.built_in } else { false }) }
+    // Here the user picked it, so one that is missing is worth a warning.
+    if state is .Some(s) { if s.status is .NotFound { .. } { warn = true } }
+    out.push(value_row(.SummaryAgent, "Agent", "${p.label_of(id)} · ${words}", warn))
+    out.push(value_row(.SummaryModel, "Model", p.value_words(.SummaryModel)))
+    let fixed = if p.set.options_of(id) is .Some(o) { o.efforts_for(p.config.now.summary.model).is_empty() } else { false }
+    if !fixed || p.config.now.summary.effort.is_some() { out.push(value_row(.SummaryEffort, "Effort", p.value_words(.SummaryEffort))) }
+    out.push(value_row(.SummaryRefresh, "Reads new notes", "At most every ${p.value_words(.SummaryRefresh)}"))
+    out.push(value_row(.SummaryTimeout, "Gives up after", p.value_words(.SummaryTimeout)))
+}
+
+/// The last step of picking an agent. It is a choice like the ones before it, so nothing is asked
+/// where the user is not looking.
+priv fn Panel.consent_rows(p: Panel, agent: str) -> Vec<SetRow> {
+    [
+        section("Let ${p.label_of(agent)} write your Summary?", "")
+        SetRow { id: "consent-0", kind: .Consent { yes: true }, left: "Use ${p.label_of(agent)}", right: "sends notes, projects and context.md to ${p.recipient(agent)}" }
+        SetRow { id: "consent-1", kind: .Consent { yes: false }, left: "Cancel", right: "nothing is sent" }
+    ]
 }
 
 pub fn first_text(why: str) -> str {
@@ -249,8 +286,8 @@ priv fn Panel.choice_rows(p: Panel, s: Setting) -> Vec<SetRow> {
     out
 }
 
-/// The row the list highlights: the choice while choosing, else the pick.
-pub fn Panel.set_highlight(p: Panel) -> Option<str> { if p.mode is .Choosing { .. } { .Some("choice-${p.set.at}") } else { p.set.picked.clone() } }
+/// The row the list highlights: the choice while choosing or confirming, else the pick.
+pub fn Panel.set_highlight(p: Panel) -> Option<str> { match p.mode { .Choosing { .. } => .Some("choice-${p.set.at}"), .Confirming { .. } => .Some("consent-${p.set.at}"), _ => p.set.picked.clone() } }
 
 // Choosing.
 
@@ -284,6 +321,7 @@ priv fn Panel.all_choices(p: Panel, s: Setting) -> Vec<Choice> {
     let out: Vec<Choice> = []
     for a in p.installed_first() {
         let (words, warn) = agent_words(p.set.state_of(a.agent.id), a.built_in)
+        if p.config.now.summary.agent == Option.Some(a.agent.id.clone()) && words == "ready" { words = "in use" }
         out.push(.Agent { id: a.agent.id.clone(), left: a.label.clone(), right: "${a.about.clone() ?? a.agent.command.clone()} · ${words}", warn })
     }
     out.push(.Custom)
@@ -307,7 +345,6 @@ priv fn Panel.start_choosing(mut p: Panel, s: Setting) {
     p.mode = .Choosing { setting: s }
     p.set.at = 0
     let saved = s.get(p.config.now)
-    if p.set.pick is .Some(k) { if k.agent != (p.config.now.summary.agent.clone() ?? "") { return } }
     let all = p.choices(s)
     for i in 0..all.len() {
         let same = match all[i] { .Agent { id, .. } => id == saved, .Value { value, .. } => (value.clone() ?? "") == saved, _ => false }
@@ -330,17 +367,21 @@ pub fn Panel.choose(mut p: Panel, s: Setting, at: u64) {
     p.value = Edit {}
     match c {
         .Agent { id, .. } => {
+            if p.config.now.summary.agent == Option.Some(id.clone()) { p.leave(); return }
+            if p.set.state_of(id) is .Some(x) && x.status is .NotFound { why } { p.problem = why.clone(); return }
+            // It starts on its own defaults. Its model and effort have rows of their own.
             p.set.pick = .Some(AgentPick { agent: id.clone() })
-            p.read_options(id)
-            p.start_choosing(.SummaryModel)
+            p.set.at = 0
+            p.mode = .Confirming { setting: .SummaryAgent, value: id.clone() }
         }
         .Value { value, .. } => {
             let .Some(k) = p.set.pick.clone() else { return }
-            if s.kind() == .Effort { p.finish_pick(AgentPick { effort: value.clone(), ..k.clone() }); return }
-            let next = AgentPick { model: .Some(value.clone()), ..k.clone() }
-            p.set.pick = .Some(next.clone())
-            // An agent with no effort to pick ends here.
-            if p.tuning_choices(.SummaryEffort).any({ e => e is .Value { value: .Some(_), .. } }) { p.start_choosing(.SummaryEffort) } else { p.finish_pick(next) }
+            if s.kind() == .Effort { p.set.pick = .Some(AgentPick { effort: value.clone(), ..k.clone() }); p.save_pick(); return }
+            // An effort that the new model does not take goes back to the default.
+            let effort = k.effort.clone()
+            if p.set.options_of(k.agent) is .Some(o) && effort is .Some(e) { if !o.efforts_for(value).any({ l => l.value == e }) { effort = .None } }
+            p.set.pick = .Some(AgentPick { model: .Some(value.clone()), effort, ..k.clone() })
+            p.save_pick()
         }
         .Off => p.write(.Values { set: [(Setting.SummaryAgent, .None), (Setting.SummaryModel, .None), (Setting.SummaryEffort, .None)] })
         .Custom => p.start_edit(.AddAgent, "")
@@ -348,14 +389,7 @@ pub fn Panel.choose(mut p: Panel, s: Setting, at: u64) {
     }
 }
 
-/// One write saves all three. A new agent first waits for a second Enter, because it sends notes to a
-/// provider that nobody has agreed to yet.
-priv fn Panel.finish_pick(mut p: Panel, k: AgentPick) {
-    p.set.pick = .Some(k.clone())
-    if Option.Some(k.agent.clone()) != p.config.now.summary.agent { p.mode = .Confirming { setting: .SummaryAgent, value: k.agent.clone() }; return }
-    p.save_pick()
-}
-
+/// One write saves all three.
 priv fn Panel.save_pick(mut p: Panel) {
     let .Some(k) = p.set.pick.clone() else { return }
     p.write(.Values { set: [(Setting.SummaryAgent, .Some(k.agent.clone())), (Setting.SummaryModel, k.model.clone() ?? .None), (Setting.SummaryEffort, k.effort.clone())] })
@@ -408,6 +442,7 @@ pub fn Panel.press_set(mut p: Panel, id: str) {
         for r in p.set_rows() { if r.id == id { if r.kind is .Choice { at } { p.choose(setting, at); return } } }
         return
     }
+    if p.mode is .Confirming { .. } { for r in p.set_rows() { if r.id == id && r.pickable() { p.enter_set(r.kind); return } }; return }
     if p.holds() { return }
     p.leave()
     for r in p.set_rows() { if r.id == id && r.pickable() { p.set.picked = .Some(id.clone()); p.enter_set(r.kind); return } }
@@ -420,17 +455,21 @@ priv fn Panel.enter_set(mut p: Panel, kind: SetKind) {
         .OpenContext => p.out.push(.OpenContext)
         .Value { setting } => match setting.kind() {
             .Chord => { p.leave(); p.mode = .Recording { setting } }
-            .Agent | .Model | .Effort => { p.set.pick = .None; p.start_choosing(setting) }
+            .Agent => p.start_choosing(setting)
+            .Model | .Effort => {
+                let .Some(id) = p.config.now.summary.agent else { return }
+                p.set.pick = .Some(AgentPick { agent: id.clone(), model: .Some(p.config.now.summary.model.clone()), effort: p.config.now.summary.effort.clone() })
+                p.read_options(id)
+                p.start_choosing(setting)
+            }
             _ => p.start_edit(.Value { setting }, setting.get(p.config.now))
         }
         .Agent { id } => {
-            // A built-in has no entry in `config.yaml` to hold a policy, so Enter checks it.
             for a in p.config.now.agents { if a.id == id { p.write(.AgentPolicy { id: id.clone(), policy: if a.policy == .NotesOnly { .NotesAndCwd } else { .NotesOnly } }); return } }
-            p.say("Checking ${p.label_of(id)}…")
-            if !p.set.checking.contains(id) { p.set.checking.push(id.clone()); p.work(.CheckAgent { agent: id.clone(), config: p.config.now.clone() }) }
         }
+        .Consent { yes } => if yes { p.confirm_setting() } else { p.leave() }
         .AddAgent => p.start_edit(.AddAgent, "")
-        .Track { tool } => if p.tracked(tool) is .Some(t) { if t != .Installed { p.work(.Track { tool, on: true }) } }
+        .Track { tool } => if p.tracked(tool) is .Some(t) { p.work(.Track { tool, on: t != .Installed }) }
     }
 }
 
@@ -442,7 +481,50 @@ priv fn Panel.remove_set(mut p: Panel, kind: SetKind) {
     }
 }
 
+/// The agent under the highlight of the list that picks one.
+priv fn Panel.lit_agent(p: Panel) -> Option<str> {
+    if p.mode is .Choosing { setting } { let all = p.choices(setting); if p.set.at < all.len() { if all[p.set.at] is .Agent { id, .. } { return .Some(id.clone()) } } }
+    .None
+}
+
+/// Asks an agent for a short answer, to see that it is set up. No note goes along.
+priv fn Panel.check_agent(mut p: Panel, id: str) {
+    p.say("Checking ${p.label_of(id)}…")
+    if !p.set.checking.contains(id) { p.set.checking.push(id.clone()); p.work(.CheckAgent { agent: id.clone(), config: p.config.now.clone() }) }
+}
+
+/// The last step of picking an agent has two rows. Any other key withdraws it and does its usual job.
+pub fn Panel.confirming_key(mut p: Panel, k: Press) -> bool {
+    if k.mods != (ui.Mods {}) { return false }
+    match k.key {
+        .Up | .Down => { p.set.at = if p.set.at == 0 { 1 } else { 0 }; true }
+        .Enter => { if !p.saving { if p.set.at == 0 { p.confirm_setting() } else { p.leave() } }; true }
+        _ => false
+    }
+}
+
+/// The footer's keys, which say what they do to the picked row.
+pub fn Panel.settings_foot(p: Panel, mut out: Vec<(str, str, Option<Press>)>) {
+    let cmd = ui.Mods { cmd: true }
+    if p.lit_agent().is_some() { out.push(("⌘R", "check it works", .Some(Press { key: .Char { ch: 'r' }, mods: cmd }))); return }
+    if p.mode != .Capture { return }
+    let .Some(r) = p.picked_set() else { return }
+    let does = match r.kind {
+        .Broken | .OpenConfig | .OpenContext => "open"
+        .Agent { .. } => "switch reading"
+        .AddAgent => "add"
+        .Track { tool } => match p.tracked(tool) { .None => "", .Some(.Installed) => "turn off", .Some(.NotInstalled) => "turn on", .Some(_) => "repair" }
+        _ => "change"
+    }
+    if !does.is_empty() { out.push(("↵", does, .Some(Press { key: .Enter }))) }
+    if r.kind is .Agent { .. } { out.push(("⌘⌫", "remove", .Some(Press { key: .Backspace, mods: cmd }))) }
+}
+
 pub fn Panel.choosing_key(mut p: Panel, k: Press, s: Setting) -> bool {
+    if k.mods == (ui.Mods { cmd: true }) {
+        if is_char(k, 'r') { if p.lit_agent() is .Some(id) { p.check_agent(id); return true } }
+        return false
+    }
     if k.mods != (ui.Mods {}) { return false }
     match k.key {
         .Up | .Down => {
@@ -465,7 +547,7 @@ pub fn Panel.record_key(mut p: Panel, k: Press, s: Setting) {
     if p.saving { return }
     let .Some(chord) = chord_of(k) else { return }
     let bad: Result<Chord, Refused> = try { read_chord(chord)? }
-    match bad { .Err(e) => p.problem = short_reason(e.why), .Ok(_) => p.write(.Values { set: [(s, .Some(chord))] }) }
+    match bad { .Err(e) => p.problem = first_text(e.why), .Ok(_) => p.write(.Values { set: [(s, .Some(chord))] }) }
 }
 
 /// Enter on a value being edited.
@@ -475,16 +557,21 @@ pub fn Panel.submit_value(mut p: Panel, target: Target) {
         .Value { setting } => p.write(.Values { set: [(setting, if text.is_empty() { .None } else { .Some(text) })] })
         .AddAgent => {
             let made: Result<Agent, Refused> = try { custom_agent(text, [a.agent.id.clone() for a in p.config.now.known_agents()])? }
-            match made { .Ok(a) => p.write(.AddAgent { agent: a.clone() }), .Err(e) => p.problem = short_reason(e.why) }
+            match made { .Ok(a) => p.write(.AddAgent { agent: a.clone() }), .Err(e) => p.problem = first_text(e.why) }
         }
         .HookField { path, field, .. } => { p.saving = true; p.work(.SetHookField { path: path.clone(), field: field.clone(), value: text, config: p.config.now.clone() }) }
         .NewHook => { if text.is_empty() { p.problem = "give the hook a title"; return }; p.saving = true; p.work(.CreateHook { title: text }) }
+        .ProjectField { path, field } => { p.saving = true; p.work(.SetProject { path: path.clone(), field, value: text, said: "Saved" }) }
+        .NewProject => { if text.is_empty() { p.problem = "give it a name"; return }; p.saving = true; p.work(.AddProject { name: text, standing: .Focus, folder: "", open: true }) }
         .FollowUp { .. } | .Note { .. } => {}
     }
 }
 
 /// The second Enter on a setting that sends notes to a provider.
-pub fn Panel.confirm_setting(mut p: Panel) { p.save_pick() }
+pub fn Panel.confirm_setting(mut p: Panel) {
+    if p.set.pick is .Some(k) { p.read_options(k.agent) }
+    p.save_pick()
+}
 
 /// Splits on spaces. Double quotes keep the ones inside them.
 priv fn split_quoted(text: str) -> Vec<str> fails { Refused } {
@@ -551,7 +638,7 @@ pub fn Panel.setting_saved(mut p: Panel, c: Config, stamp: Option<Stamp>) {
 pub fn Panel.setting_refused(mut p: Panel, why: str) {
     p.saving = false
     p.toast = .None
-    p.problem = short_reason(why)
+    p.problem = first_text(why)
     if p.mode is .Confirming { .. } { p.set.pick = .None; let said = p.problem.clone(); p.start_choosing(.SummaryAgent); p.problem = said }
 }
 
@@ -585,23 +672,25 @@ pub fn draw_settings(p: Panel, mut v: ui.View<Msg>) {
     v.scroll("list", ui.Box { h: .Fixed { pt: 288.0 } }) { mut v => for r in p.set_rows() { draw_set_row(mut v, r, lit == Option.Some(r.id.clone())) } }
 }
 
+/// A section's name, with what it is for at the right end.
+pub fn draw_section(mut v: ui.View<Msg>, key: str, words: str, about: str) {
+    let style = v.style(ui.Style { text_align: .Some(.Right), ..type_style(12.5, 16.0, INK_3) })
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, gap: ROW_GAP, pad: ui.Insets { left: PICK_PAD, top: 12.0, right: PICK_PAD } }) { mut v =>
+        label(mut v, "label", words)
+        v.text_box("about", about, .Fill, .Fixed { pt: 16.0 }, style)
+    }
+}
+
 priv fn draw_set_row(mut v: ui.View<Msg>, r: SetRow, picked: bool) {
     let words = type_style(14.5, 20.0, INK)
     let inner = LIST_W - PICK_PAD * 2.0
-    if r.kind == .Label {
-        let about = v.style(ui.Style { text_align: .Some(.Right), ..type_style(12.5, 16.0, INK_3) })
-        v.row(r.id, ui.Box { h: .Fixed { pt: 34.0 }, gap: ROW_GAP, pad: ui.Insets { left: PICK_PAD, top: 12.0, right: PICK_PAD } }) { mut v =>
-            label(mut v, "label", r.left)
-            v.text_box("about", r.right, .Fill, .Fixed { pt: 16.0 }, about)
-        }
-        return
-    }
+    if r.kind == .Label { draw_section(mut v, r.id, r.left, r.right); return }
     let live = r.pickable()
     let shade = v.style(ui.Style { hover_bg: if live { .Some(if picked { ink(SEG_ON) } else { white(0.035) }) } else { .None }, ..row_fill(picked) })
     let left = v.style(ui.Style { color: .Some(ink(if r.warn && r.right.is_empty() { ORANGE } else { INK })), ..words })
     let right = v.style(ui.Style { text_align: .Some(.Right), ..type_style(14.5, 20.0, if r.warn { ORANGE } else if picked { INK_2 } else { INK_3 }) })
     let mark = v.style(type_style(14.5, 20.0, if picked { INK_2 } else { INK_3 }))
-    let opens = r.kind is .Value { .. } || r.kind == .AddAgent || r.kind == .OpenContext || r.kind == .OpenConfig || r.kind == .Broken
+    let opens = r.kind is .Value { .. } || r.kind == .OpenContext || r.kind == .OpenConfig || r.kind == .Broken
     v.row(r.id, ui.Box { min_h: 36.0, gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 8.0), style: shade }) { mut v =>
         let room = inner - (if opens { 20.0f32 } else { 0.0 })
         if r.right.is_empty() {

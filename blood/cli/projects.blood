@@ -1,0 +1,57 @@
+/// `sigil projects`.
+namespace sigil
+
+@derive(cli.Command)
+@cli.Command(name: "sigil projects", about: "List and change your projects and focuses. Each one is a Markdown file in projects/")
+priv enum ProjectsArgs {
+    @cli.Command(help: "Print every project with its status")
+    List { @cli.Command(help: "Print JSON instead of a table") json: bool },
+    @cli.Command(help: "Add a project and print its file")
+    Add {
+        @cli.Command(help: "focus, active or parked", default: "active")
+        status: str,
+        @cli.Command(help: "One line on what it is", default: "")
+        about: str,
+        @cli.Command(help: "The folder its code is in, so its agent sessions count as its own", value_name: "DIR", default: "")
+        folder: str,
+        @cli.Command(positional: true, help: "Its name, as you write it in notes. Several arguments join with spaces")
+        name: Vec<str>,
+    },
+    @cli.Command(help: "Change one field and leave the rest of the file as it is")
+    Set {
+        @cli.Command(positional: true, help: "The project's name") name: str,
+        @cli.Command(positional: true, help: "about, status, folder or name") field: str,
+        @cli.Command(positional: true, help: "The new value. An empty one clears about or folder") value: str,
+    },
+}
+
+@derive(std.Json)
+priv struct ProjectRow { name: str, status: str, about: str, folder: str, file: str }
+
+pub fn projects_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let a = match sigil.acp.read_args<ProjectsArgs>(if args.is_empty() { ["list"] } else { args.clone() }) { .Ok(a) => a.clone(), .Err(code) => return code }
+    sigil.acp.exit_code("sigil projects", try { run_projects(a)? })
+}
+
+priv fn run_projects(a: ProjectsArgs) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Refused } {
+    try {
+        let p = Paths.resolve()?
+        match a {
+            .List { json } => {
+                let read = load_projects(p)?
+                for d in read.damaged { std.sys.Stdio.eprintln("sigil projects: skipped ${d.0}: ${d.1}") }
+                let mine = [x.clone() for x in read.all if x.standing != .Ignored]
+                if json { sigil.acp.say_out("${std.json.encode_pretty([ProjectRow { name: x.name.clone(), status: x.standing.name(), about: x.about.clone(), folder: x.folder.clone(), file: x.path.clone() } for x in mine])}\n"); return 0 }
+                if mine.is_empty() { std.sys.Stdio.eprintln("sigil projects: none yet; `sigil projects add NAME --status focus` adds one") }
+                for x in mine { sigil.acp.say_out("${x.standing.name()}${" ".repeat(8 - x.standing.name().len())}${x.name}${if x.about.is_empty() { "" } else { " · ${x.about}" }}\n") }
+            }
+            .Add { status, about, folder, name } => sigil.acp.say_out("${add_project(p, std.text.join(name, " "), Standing.read(status)?, about, folder)?}\n")
+            .Set { name, field, value } => {
+                let f = ProjectField.read(field)?
+                let .Some(x) = load_projects(p)?.all.find({ x => x.name.lower() == name.trim().lower() }) else { fail Refused { why: "no project ${name}; `sigil projects` lists them" } }
+                edit_project(x.path, f, value)?
+            }
+        }
+        0
+    } catch { Refused { why } => fail Refused { why }, Trouble.Config { why, .. } => fail Refused { why }, e => fail Refused { why: "${e}" } }
+}

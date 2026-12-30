@@ -45,6 +45,23 @@ pub fn read_chord(text: str) -> Chord fails { Refused } {
     Chord { code: found, mods }
 }
 
+/// A chord as macOS menus show it: `⌘⇧Space` for `cmd+shift+space`.
+pub fn chord_words(text: str) -> str {
+    let mods = ""
+    let key = ""
+    for part in text.split("+") {
+        let name = part.trim().lower()
+        match name {
+            "cmd" | "command" | "super" | "meta" => mods.push("⌘")
+            "shift" => mods.push("⇧")
+            "alt" | "opt" | "option" => mods.push("⌥")
+            "ctrl" | "control" => mods.push("⌃")
+            _ => key = capitalized(name)
+        }
+    }
+    "${mods}${key}"
+}
+
 /// What a key press records as a chord, or none while it isn't one yet.
 pub fn chord_of(k: Press) -> Option<str> {
     let name = match k.key {

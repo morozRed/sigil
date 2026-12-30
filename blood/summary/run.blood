@@ -41,13 +41,28 @@ impl Show for RunTrouble { fn show(t: Self, mut s: str) { match t { .Busy => s.p
 pub fn run(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<str>, ask: |str| -> Option<Result<str, str>>, landed: |Published| -> ()) -> Ran needs { std.sys.Fs, std.sys.Clock, sigil.acp.Caller } fails { RunTrouble } {
     if how is .Advance { .. } {
         let s = saved(p)
-        if s.updated.is_some() { landed(publish(s, at, waiting)) }
+        if s.updated.is_some() { landed(shown(p, s, at, waiting)) }
     }
     if how == .At { return reduce(p, at, how, waiting, ask, landed)? }
     let lock = take_lock(p, !(how is .Advance { throttle: .Some(_) }))?
     let ran = try reduce(p, at, how, waiting, ask, landed)
     std.sys.Fs.close_quiet(move lock)
     match move ran { .Ok(r) => move r, .Err(e) => fail e }
+}
+
+/// What to show of `s`, with each project standing as the user set it: a parked one is set aside and
+/// the ones in focus come first. The saved state keeps what the notes said.
+priv fn shown(p: sigil.Paths, s: State, at: std.time.Timestamp, waiting: Vec<str>) -> Published needs { std.sys.Fs, std.sys.Clock } {
+    let read: Result<sigil.Projects, sigil.Trouble> = try { sigil.load_projects(p)? }
+    let .Ok(projects) = read else { return publish(s, at, waiting) }
+    let st = s.clone()
+    for x in mut st.streams { for q in projects.all { if q.standing != .Ignored && q.name.lower() == x.name.lower() { x.parked = q.standing == .Parked } } }
+    let out = publish(st, at, waiting)
+    let focus = [q.name.lower() for q in projects.all if q.standing == .Focus]
+    let first = [r.clone() for r in out.brief.streams if focus.contains(r.name.lower())]
+    for r in out.brief.streams { if !focus.contains(r.name.lower()) { first.push(r.clone()) } }
+    out.brief.streams = first
+    out
 }
 
 priv fn reduce(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<str>, ask: |str| -> Option<Result<str, str>>, landed: |Published| -> ()) -> Ran needs { std.sys.Fs, std.sys.Clock } fails { RunTrouble } {
@@ -57,7 +72,7 @@ priv fn reduce(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<st
     // Deleted notes leave at once, whether or not this run asks the agent anything.
     let pruned = prune(mut s, in)
     if skip_empty(mut s, in) || pruned { save(file, s)? }
-    if pruned && how is .Advance { .. } { landed(publish(s, at, waiting)) }
+    if pruned && how is .Advance { .. } { landed(shown(p, s, at, waiting)) }
     let dropped = 0u64
     let stopped = false
     if !in.records.is_empty() && !throttled(s, how, at) {
@@ -72,14 +87,14 @@ priv fn reduce(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<st
             dropped += d.dropped.len()
             apply(mut s, d, at)
             save(file, s)?
-            landed(publish(s, at, waiting))
+            landed(shown(p, s, at, waiting))
         }
     }
     if how == .Rebuild && !stopped {
         save(file, s)?
         promote(p)?
     }
-    Ran { published: publish(s, at, waiting), state: s, dropped }
+    Ran { published: shown(p, s, at, waiting), state: s, dropped }
 }
 
 /// What the saved state shows, for `--no-refresh`. Deleted notes are left out in memory. Asks no
@@ -87,7 +102,7 @@ priv fn reduce(p: sigil.Paths, at: std.time.Timestamp, how: Run, waiting: Vec<st
 pub fn cached(p: sigil.Paths, at: std.time.Timestamp, waiting: Vec<str>) -> Ran needs { std.sys.Fs, std.sys.Clock } fails { sigil.Trouble } {
     let s = saved(p)
     let _ = prune(mut s, gather(list_notes(p)?, s, at))
-    Ran { published: publish(s, at, waiting), state: s, dropped: 0 }
+    Ran { published: shown(p, s, at, waiting), state: s, dropped: 0 }
 }
 
 /// The first prompt [[run]] would send, or `.None` when no note is new. Locks and writes nothing.

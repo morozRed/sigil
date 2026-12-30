@@ -54,6 +54,12 @@ pub enum Job {
     TurnHook { path: str, on: bool }
     SetHookField { path: str, field: str, value: str, config: Config }
     CreateHook { title: str }
+    ReadProjects
+    /// `said` is the toast when it works.
+    SetProject { path: str, field: ProjectField, value: str, said: str }
+    /// With `open` the new project shows its fields, to be filled in.
+    AddProject { name: str, standing: Standing, folder: str, open: bool }
+    TrashProject { path: str }
     /// Both run this program again, so a slow hook never holds up the panel.
     RunHook { id: str }
     SyncHooks
@@ -116,6 +122,9 @@ pub enum Done {
     /// `sync` says that the schedule changed.
     HookSaved { words: str, sync: bool, made: Option<str> }
     HookRan { id: str }
+    ProjectsRead { read: ProjectsTab }
+    /// `made` is a new project's file, and whether to open it.
+    ProjectSaved { said: str, made: Option<(str, bool)> }
     SessionsRead { rows: Vec<Session> }
     FrontApp { context: Option<Context> }
     Nothing
@@ -233,6 +242,25 @@ pub fn run_job(at: Place, mut found: NotesFound, move job: Job) -> Done needs { 
         .CreateHook { title } => {
             let done: Result<str, sigil.hooks.EditError> = try { sigil.hooks.create_hook(p.hooks(), title, .Scheduled)? }
             match done { .Ok(path) => .HookSaved { words: "Created, off until you turn it on", sync: false, made: .Some(path) }, .Err(e) => .Refused { why: hook_reason(e) } }
+        }
+        .ReadProjects => {
+            let got: Result<ProjectsTab, Trouble> = try { read_projects(at, std.sys.Clock.wall())? }
+            match move got { .Ok(read) => .ProjectsRead { read: move read }, .Err(e) => .ReadFailed { what: "the projects", why: "${e}" } }
+        }
+        .SetProject { path, field, value, said } => {
+            let done: Result<(), Trouble> = try { edit_project(path, field, value)? }
+            match done { .Ok(_) => .ProjectSaved { said, made: .None }, .Err(e) => .Refused { why: bare_reason(e) } }
+        }
+        .AddProject { name, standing, folder, open } => {
+            let done: Result<str, Trouble> = try { add_project(p, name, standing, "", folder)? }
+            match done {
+                .Ok(path) => .ProjectSaved { said: if standing == .Ignored { "Won’t suggest ${name}" } else { "Added ${name}" }, made: if standing == .Ignored { .None } else { .Some((path.clone(), open)) } }
+                .Err(e) => .Refused { why: bare_reason(e) }
+            }
+        }
+        .TrashProject { path } => {
+            let done: Result<str, Refused> = try { sigil.index.trash_note(path, at.var("SIGIL_TRASH_DIR"))? }
+            match done { .Ok(_) => .ProjectSaved { said: "Moved to Trash", made: .None }, .Err(e) => .Refused { why: e.why.clone() } }
         }
         .RunHook { id } => { let _ = run_self(at, ["hooks", "run", id.clone()]); .HookRan { id } }
         .SyncHooks => { let why = run_self(at, ["hooks", "sync"]); if why.is_empty() { .Nothing } else { .ReadFailed { what: "the schedule", why } } }
@@ -380,8 +408,14 @@ priv fn read_options(at: Place, c: Config, agent: str, check: bool) -> Result<si
         if check { let _ = sigil.acp.check(at.paths, mut shell, l)? }
         sigil.acp.discover(at.paths, mut shell, l)?
     }
-    plain_result(got)
+    match got {
+        .Ok(o) => .Ok(o.clone())
+        .Err(e) => .Err(if c.agent(agent) is .Some(k) { e.plain(k) } else { "${e}" })
+    }
 }
+
+/// The reason alone, without the file's path.
+priv fn bare_reason(e: Trouble) -> str { match e { .Config { why, .. } | .Io { why, .. } => why.clone(), _ => "${e}" } }
 
 /// The reason alone. The file's path would take the room the field has for words.
 priv fn hook_reason(e: sigil.hooks.EditError) -> str {

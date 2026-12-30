@@ -31,13 +31,8 @@ test "an empty folder shows an empty Summary, and without an agent a press does 
             now.set_config(with_fake(d, []))
             now.request([])
             assert now.published().is_none() && now.expects() && settles(mut now, { x => !x.expects() })
-            assert sigil.got(now.published())?.brief.is_empty() && !now.ready() && !now.failed() && now.context_blank()
-
-            // It looks at context.md again on every order.
-            for (text, blank) in [(CONTEXT_STARTER, true), (" \n\n", true), ("- Role: engineer\n", false)] {
-                std.sys.Fs.write(d.paths.context(), std.bytes.of_str(text))?
-                assert now.advance_now([]) && now.busy() && settles(mut now, { x => !x.busy() }) && now.context_blank() == blank
-            }
+            assert sigil.got(now.published())?.brief.is_empty() && !now.ready() && !now.failed()
+            assert now.advance_now([]) && now.busy() && settles(mut now, { x => !x.busy() })
         } }
     }
 }

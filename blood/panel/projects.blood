@@ -1,0 +1,344 @@
+/// The Projects tab: what the user works on and what has their focus, and the projects Sigil noticed
+/// that they may want to add.
+namespace sigil
+
+/// A repository that coding agents worked in lately.
+@derive(Eq)
+pub struct WorkedIn { pub name: str, pub folder: str, pub sessions: u64 }
+
+/// Something that looks like a project and is none yet.
+@derive(Eq)
+pub struct Noticed { pub name: str, pub folder: str = "", pub why: str }
+
+pub struct ProjectsTab {
+    pub all: Vec<Project> = []
+    pub damaged: Vec<(str, str)> = []
+    pub worked: Vec<WorkedIn> = []
+    /// The user's own folder, which `~` in a project's folder stands for.
+    pub user: str = ""
+    pub loaded: bool = false
+    /// Neither a project nor `context.md` says anything about the user.
+    pub unknown: bool = false
+    /// The picked item's id.
+    pub picked: Option<str> = .None
+    /// The file of the one project that shows its fields.
+    pub open: Option<str> = .None
+    /// A project just made, and whether to open it, once the list with it lands.
+    pub made: Option<(str, bool)> = .None
+}
+
+@derive(Eq)
+pub enum ProjectKind {
+    /// A section's name. Not pickable.
+    Label { words: str, about: str }
+    One { at: u64 }
+    Field { at: u64, field: ProjectField }
+    /// A file that does not read. Enter opens it.
+    Damaged { at: u64 }
+    Noticed { what: Noticed }
+    New
+}
+
+@derive(Eq)
+pub struct ProjectItem { pub id: str, pub kind: ProjectKind }
+
+priv const NEW_PROJECT: str = "new"
+/// More than this would bury the user's own.
+priv const NOTICED_MOST: u64 = 4
+
+pub fn Panel.projects_in(p: Panel, s: Standing) -> Vec<str> { [x.name.clone() for x in p.proj.all if x.standing == s] }
+
+/// The user has named nothing they work on.
+pub fn ProjectsTab.none(t: ProjectsTab) -> bool { t.loaded && t.damaged.is_empty() && !t.all.any({ x => x.standing != .Ignored }) }
+
+/// Streams of the Summary and repositories of agent sessions that no project covers. One the user
+/// turned down stays away.
+pub fn Panel.noticed(p: Panel) -> Vec<Noticed> {
+    let out: Vec<Noticed> = []
+    let t = p.proj
+    for w in t.worked {
+        if t.all.any({ x => x.name.lower() == w.name.lower() || x.holds(full_folder(w.folder, t.user), t.user) }) { continue }
+        out.push(Noticed { name: w.name.clone(), folder: w.folder.clone(), why: if w.sessions == 1 { "1 agent session" } else { "${w.sessions} agent sessions" } })
+    }
+    if p.brief.shown is .Some(s) {
+        for r in s.brief.streams {
+            if r.stream.is_none() || t.all.any({ x => x.name.lower() == r.name.lower() }) { continue }
+            let same = false
+            for n in mut out { if n.name.lower() == r.name.lower() { n.name = r.name.clone(); n.why = "in your notes · ${n.why}"; same = true } }
+            if !same { out.push(Noticed { name: r.name.clone(), why: "in your notes" }) }
+        }
+    }
+    // What the user wrote about comes before what only agents touched.
+    let mine = [n.clone() for n in out if n.why.starts_with("in your notes")]
+    for n in out { if !mine.contains(n) { mine.push(n.clone()) } }
+    mine.slice(0, std.num.min(mine.len(), NOTICED_MOST))
+}
+
+pub fn Panel.project_items(p: Panel) -> Vec<ProjectItem> {
+    let out: Vec<ProjectItem> = []
+    let t = p.proj
+    if !t.loaded { return out }
+    for (s, words, about) in [(Standing.Focus, "In focus", "First in the Summary"), (.Active, "Active", ""), (.Parked, "Parked", "Set aside in the Summary")] {
+        let any = false
+        for i in 0..t.all.len() {
+            let x = t.all[i]
+            if x.standing != s { continue }
+            if !any { out.push(ProjectItem { id: "label-${s.name()}", kind: .Label { words: words.clone(), about: about.clone() } }); any = true }
+            out.push(ProjectItem { id: x.path.clone(), kind: .One { at: i } })
+            if t.open == Option.Some(x.path.clone()) { for f in PROJECT_FIELDS { out.push(ProjectItem { id: "${x.path}·${f.key()}", kind: .Field { at: i, field: f } }) } }
+        }
+    }
+    for i in 0..t.damaged.len() { out.push(ProjectItem { id: t.damaged[i].0.clone(), kind: .Damaged { at: i } }) }
+    let seen = p.noticed()
+    if !seen.is_empty() { out.push(ProjectItem { id: "label-noticed", kind: .Label { words: "Are you working on these?", about: "" } }) }
+    for n in seen { out.push(ProjectItem { id: "noticed-${n.name}", kind: .Noticed { what: n.clone() } }) }
+    out.push(ProjectItem { id: NEW_PROJECT, kind: .New })
+    out
+}
+
+pub fn Panel.picked_project(p: Panel) -> Option<ProjectItem> {
+    let .Some(q) = p.proj.picked else { return .None }
+    p.project_items().find({ i => i.id == q })
+}
+
+pub fn Panel.land_projects(mut p: Panel, move read: ProjectsTab) {
+    let was = p.proj.picked.clone()
+    p.proj = ProjectsTab { picked: was, open: p.proj.open.clone(), made: p.proj.made.clone(), ..move read }
+    if p.proj.made.clone() is .Some(m) { if p.proj.all.any({ x => x.path == m.0 }) {
+        p.proj.picked = .Some(if m.1 { "${m.0}·about" } else { m.0.clone() })
+        p.proj.open = if m.1 { .Some(m.0.clone()) } else { .None }
+        p.proj.made = .None
+    } }
+    if p.proj.open is .Some(o) { if !p.proj.all.any({ x => x.path == o }) { p.proj.open = .None } }
+    if p.tab != .Projects || p.picked_project().is_some() { return }
+    p.proj.picked = .None
+    let _ = p.pick_project(false)
+}
+
+pub fn Panel.pick_project(mut p: Panel, back: bool) -> bool {
+    let ids = [i.id.clone() for i in p.project_items() if !(i.kind is .Label { .. })]
+    if ids.is_empty() { return false }
+    let at: Option<u64> = .None
+    if p.proj.picked is .Some(q) { at = ids.find_index({ x => x == q }) }
+    let id = ids[step_row(at, ids.len(), back)].clone()
+    p.proj.picked = .Some(id.clone())
+    p.out.push(.Reveal { row: id })
+    true
+}
+
+priv fn Panel.open_project(mut p: Panel, open: bool) -> bool {
+    match p.picked_project() {
+        .Some(ProjectItem { kind: .One { at } | .Field { at, .. }, .. }) => {
+            let path = p.proj.all[at].path.clone()
+            if !open { p.proj.picked = .Some(path.clone()) }
+            p.proj.open = if open { .Some(path) } else { .None }
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn Panel.projects_key(mut p: Panel, k: Press) -> bool {
+    if p.tab != .Projects || !p.edit.blank() { return false }
+    let bare = k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    if bare && (k.key == .Up || k.key == .Down) { return p.pick_project(k.key == .Up) }
+    if bare && (k.key == .Right || k.key == .Left) { return p.open_project(k.key == .Right) }
+    let .Some(i) = p.picked_project() else { return false }
+    if bare && k.key == .Enter { p.enter_project(i.kind); return true }
+    if bare && k.key == .Space {
+        // On another row Space does nothing, so a picked row never puts a stray space in the field.
+        match i.kind {
+            .One { at } => p.stand(at, if p.proj.all[at].standing == .Focus { .Active } else { .Focus })
+            .Noticed { what } => p.take_noticed(what, .Focus)
+            _ => {}
+        }
+        return true
+    }
+    if cmd && k.key == .Backspace {
+        match i.kind {
+            .One { at } => p.work(.TrashProject { path: p.proj.all[at].path.clone() })
+            .Noticed { what } => p.take_noticed(what, .Ignored)
+            _ => {}
+        }
+        return true
+    }
+    if cmd && is_char(k, 'e') {
+        match i.kind {
+            .One { at } | .Field { at, .. } => p.out.push(.Open { path: p.proj.all[at].path.clone() })
+            .Damaged { at } => p.out.push(.Open { path: p.proj.damaged[at].0.clone() })
+            _ => {}
+        }
+        return true
+    }
+    false
+}
+
+pub fn Panel.press_project(mut p: Panel, id: str) {
+    if p.holds() { return }
+    p.leave()
+    p.proj.picked = .Some(id.clone())
+    if p.picked_project() is .Some(i) { p.enter_project(i.kind) }
+}
+
+priv fn Panel.enter_project(mut p: Panel, kind: ProjectKind) {
+    match kind {
+        .Label { .. } => {}
+        .One { at } => { let _ = p.open_project(p.proj.open != Option.Some(p.proj.all[at].path.clone())) }
+        .Field { at, field } => {
+            let x = p.proj.all[at].clone()
+            if field == .Status { p.stand(at, match x.standing { .Focus => .Active, .Active => .Parked, _ => .Focus }); return }
+            p.start_edit(.ProjectField { path: x.path.clone(), field }, field.of(x))
+        }
+        .Damaged { at } => p.out.push(.Open { path: p.proj.damaged[at].0.clone() })
+        .Noticed { what } => p.take_noticed(what, .Active)
+        .New => p.start_edit(.NewProject, "")
+    }
+}
+
+priv fn Panel.stand(mut p: Panel, at: u64, s: Standing) {
+    let x = p.proj.all[at].clone()
+    p.work(.SetProject { path: x.path.clone(), field: .Status, value: s.name(), said: match s { .Focus => "${x.name} is in focus", .Active => "${x.name} is active", _ => "${x.name} is parked" } })
+}
+
+priv fn Panel.take_noticed(mut p: Panel, n: Noticed, s: Standing) { p.work(.AddProject { name: n.name.clone(), standing: s, folder: n.folder.clone(), open: false }) }
+
+/// A change landed. The list is read again, since the files are the truth.
+pub fn Panel.project_saved(mut p: Panel, said: str, made: Option<(str, bool)>) {
+    if p.saving { p.leave() }
+    p.problem = ""
+    p.say(said)
+    if made.is_some() { p.proj.made = made.clone() }
+    p.work(.ReadProjects)
+}
+
+/// How a project stands in the Summary: where it is, and how many threads are open.
+priv fn Panel.stream_for(p: Panel, x: Project) -> Option<sigil.summary.StreamRow> {
+    let .Some(s) = p.brief.shown else { return .None }
+    for rows in [s.brief.streams.clone(), s.brief.parked.clone()] { for r in rows { if r.stream.is_some() && r.name.lower() == x.name.lower() { return .Some(r.clone()) } } }
+    .None
+}
+
+/// What the right end of a project's row says, and whether it asks for the user.
+pub fn Panel.project_tail(p: Panel, x: Project) -> (str, bool) {
+    let mine = [s.stage for s in p.agents.rows if x.holds(s.dir, p.proj.user)]
+    if mine.any({ s => s == .Waiting }) { return ("agent needs you", true) }
+    let running = mine.count({ s => s == .Running })
+    if running > 0 { return (if running == 1 { "1 agent running" } else { "${running} agents running" }, false) }
+    let open = match p.stream_for(x) { .Some(r) => r.threads.len(), .None => 0 }
+    (if open == 0 { "" } else { "${open} open" }, false)
+}
+
+pub fn read_projects(at: Place, now: std.time.Timestamp) -> ProjectsTab needs { std.sys.Fs } fails { Trouble } {
+    let user = at.var("HOME") ?? ""
+    let read = load_projects(at.paths)?
+    let worked: Vec<WorkedIn> = []
+    for l in sigil.agents.load_live(at.paths, now)?.sessions {
+        // Two weeks back is what the user may still be on.
+        if now.ns - l.last_event.ns > 14 * 86_400_000_000_000 { continue }
+        let .Some(root) = repository_of(l.cwd) else { continue }
+        let folder = short_folder(root, user)
+        let known = false
+        for w in mut worked { if w.folder == folder { w.sessions += 1; known = true } }
+        if !known { worked.push(WorkedIn { name: leaf(root), folder, sessions: 1 }) }
+    }
+    ProjectsTab { all: read.all, damaged: read.damaged, worked, user, loaded: true, unknown: sigil.summary.is_context_blank(at.paths) }
+}
+
+// The view.
+
+/// What Enter does to the picked row, for the footer.
+pub fn Panel.projects_foot(p: Panel, mut out: Vec<(str, str, Option<Press>)>) -> bool {
+    let cmd = ui.Mods { cmd: true }
+    let .Some(i) = p.picked_project() else { return true }
+    match i.kind {
+        .One { at } => {
+            let focus = p.proj.all[at].standing == .Focus
+            out.push(("␣", if focus { "unfocus" } else { "focus" }, .Some(Press { key: .Space })))
+            out.push(("↵", if p.proj.open == Option.Some(i.id.clone()) { "close" } else { "details" }, .Some(Press { key: .Enter })))
+            out.push(("⌘⌫", "remove", .Some(Press { key: .Backspace, mods: cmd })))
+            false
+        }
+        .Field { field, .. } => { out.push(("↵", if field == .Status { "switch" } else { "change" }, .Some(Press { key: .Enter }))); out.push(("←", "back", .Some(Press { key: .Left }))); true }
+        .Noticed { .. } => {
+            out.push(("↵", "add", .Some(Press { key: .Enter })))
+            out.push(("␣", "add in focus", .Some(Press { key: .Space })))
+            out.push(("⌘⌫", "dismiss", .Some(Press { key: .Backspace, mods: cmd })))
+            false
+        }
+        .Damaged { .. } => { out.push(("↵", "open", .Some(Press { key: .Enter }))); true }
+        .New => { out.push(("↵", "name it", .Some(Press { key: .Enter }))); true }
+        .Label { .. } => true
+    }
+}
+
+pub fn draw_projects(p: Panel, mut v: ui.View<Msg>) {
+    if !p.proj.loaded { return }
+    if p.proj.none() {
+        let words = v.style(type_style(14.5, 21.0, INK_2))
+        v.row("intro", ui.Box { pad: ui.Insets { left: PICK_PAD, right: PICK_PAD, bottom: 6.0 } }) { mut v =>
+            v.text_box("t", "Name what you’re working on. Sigil shows your focus first, spots projects in your notes, and tells the Summary agent about them.", .Fill, .Hug, words)
+        }
+    }
+    v.scroll("list", ui.Box { max_h: 288.0 }) { mut v => for i in p.project_items() {
+        let picked = p.proj.picked == Option.Some(i.id.clone())
+        match i.kind {
+            .Label { words, about } => { draw_section(mut v, i.id, words, about); continue }
+            .One { at } => {
+                let x = p.proj.all[at].clone()
+                let said = x.about.clone()
+                if p.stream_for(x) is .Some(r) { if !r.gist.is_empty() { said = r.gist.clone() } }
+                let (tail, warn) = p.project_tail(x)
+                draw_project(mut v, i.id, x.name, if x.standing == .Parked { INK_2 } else { INK }, said, tail, warn, picked)
+            }
+            .Field { at, field } => {
+                let value = field.of(p.proj.all[at])
+                let empty = match field { .About => "Add a line, so the Summary agent knows", .Folder => "Add one to see its agents here", _ => "" }
+                draw_small(mut v, i.id, field.title(), if value.is_empty() { empty } else { value }, picked, 16.0)
+            }
+            .Damaged { at } => draw_project(mut v, i.id, leaf(p.proj.damaged[at].0), INK, first_text(p.proj.damaged[at].1), "can’t read", true, picked)
+            .Noticed { what } => draw_project(mut v, i.id, what.name, INK_2, what.folder, what.why, false, picked)
+            .New => draw_small(mut v, i.id, "New project or focus…", "", picked, 0.0)
+        }
+        v.on_click(.Project { id: i.id.clone() })
+    } }
+}
+
+/// The name, what is known of it, and at the right end what it needs now.
+priv fn draw_project(mut v: ui.View<Msg>, key: str, name: str, rgb: u32, said: str, tail: str, warn: bool, picked: bool) {
+    let shade = v.style(row_fill(picked))
+    let words = type_style(14.5, 20.0, rgb)
+    let inner = LIST_W - PICK_PAD * 2.0
+    let title = clipped(mut v, name, words.font, 220.0)
+    let held = v.measure_text(title, words.font) + (if tail.is_empty() { 0.0 } else { v.measure_text(tail, words.font) + ROW_GAP + 2.0 })
+    let (left, mid, right) = (v.style(words), v.style(type_style(14.5, 20.0, if picked { INK_2 } else { INK_3 })), v.style(type_style(14.5, 20.0, if warn { ORANGE } else { INK_3 })))
+    v.row(key, ui.Box { min_h: 34.0, gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 7.0), style: shade }) { mut v =>
+        v.text_box("name", title, .Hug, .Fixed { pt: 20.0 }, left)
+        let shown = if picked { said.clone() } else { clipped(mut v, said, words.font, inner - held - ROW_GAP - 4.0) }
+        v.text_box("said", shown, .Fill, .Hug, mid)
+        if !tail.is_empty() { v.text_box("tail", tail, .Hug, .Fixed { pt: 20.0 }, right) }
+    }
+    v.describe_label(name)
+}
+
+/// The line above a Summary that says what has the user's focus, or asks for it.
+pub fn draw_focus(p: Panel, mut v: ui.View<Msg>) {
+    let t = p.proj
+    let names = p.projects_in(.Focus)
+    if names.is_empty() {
+        // Someone who described their projects in context.md already is not asked again.
+        if t.unknown { v.row("focus", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => quiet_button(mut v, "ask", "What are you working on? Tell Sigil  ›", .Show { tab: .Projects }) } }
+        return
+    }
+    let shade = v.style(ui.Style { radius: 7.0, hover_bg: .Some(white(0.025)) })
+    let small = type_style(13.0, 19.0, INK_3)
+    let (dim, bright) = (v.style(small), v.style(type_style(13.0, 19.0, INK)))
+    let shown = clipped(mut v, std.text.join(names, " · "), small.font, LIST_W - PICK_PAD * 2.0 - 60.0)
+    v.row("focus", ui.Box { gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 3.0), style: shade }) { mut v =>
+        v.text_box("label", "Focus", .Hug, .Fixed { pt: 19.0 }, dim)
+        v.text_box("names", shown, .Fill, .Fixed { pt: 19.0 }, bright)
+    }
+    v.on_click(.Show { tab: .Projects })
+    v.describe_label("Projects in focus")
+    gap(mut v, "focus-gap", 8.0)
+}

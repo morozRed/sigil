@@ -56,6 +56,11 @@ test "a command is found on the profile's PATH, the process's, then the login sh
         for (k, said) in [(agent("no-such-agent"), "it is not on PATH or your login shell's PATH"), (agent("/nowhere/x"), "no such file"), (pinned, "it is not on PATH"), (agent("/etc/hosts"), "it is not an executable file")] {
             let .Err(e) = (try launch(mut shell, k)) else { std.test.fail_msg("found"); return }
             assert "${e}" == "agent mine: cannot run its command ${k.agent.command}: ${said}"
+            assert e.plain(k).starts_with("mine ") && !e.plain(k).contains("PATH")
+        }
+        let c = sigil.Config {}
+        for (id, command, said) in [("gemini", "gemini", "Gemini CLI isn’t installed on this Mac"), ("pi", "pi", "Pi isn’t installed on this Mac"), ("claude", "npx", "Claude Code needs Node.js, which isn’t installed")] {
+            assert AgentTrouble.Command { agent: id.clone(), command: command.clone(), reason: "" }.plain(c.agent(id) ?? fail std.NotFound {}) == said
         }
         assert sigil.read_file("${root}/asked")? == Option.Some("x\n")
         let off = Shell.of([("PATH", "/usr/bin"), ("SHELL", zsh.clone()), ("SIGIL_LOGIN_PATH", "off")])

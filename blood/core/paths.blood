@@ -40,6 +40,8 @@ pub fn Paths.resolve() -> Paths needs { std.sys.Env, std.sys.Fs } fails { Troubl
 pub fn Paths.config(p: Paths) -> str { std.path.join(p.home, "config.yaml") }
 /// What the user wrote about themselves for agents to read.
 pub fn Paths.context(p: Paths) -> str { std.path.join(p.home, "context.md") }
+/// The user's projects and focuses, one Markdown file each.
+pub fn Paths.projects(p: Paths) -> str { std.path.join(p.home, "projects") }
 pub fn Paths.hooks(p: Paths) -> str { std.path.join(p.home, "hooks") }
 pub fn Paths.prompts(p: Paths) -> str { std.path.join(p.home, "prompts") }
 pub fn Paths.inbox(p: Paths) -> str { std.path.join(p.notes, "inbox") }
