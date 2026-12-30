@@ -1,11 +1,11 @@
 /// The threads that do the panel's work.
 namespace sigil
 
-pub enum Lane { Write, Read, Settings, Own }
+@derive(Copy, Eq) pub enum Lane { Write, Read, Settings, Own }
 
 /// What one thread owns: its jobs, and where the answers go.
-priv linear struct Desk { jobs: std.sync.Channel<Job>, done: std.sync.Sink<Done>, paths: Paths }
-priv linear struct Errand { job: Job, done: std.sync.Sink<Done>, paths: Paths }
+priv linear struct Desk { jobs: std.sync.Channel<Job>, done: std.sync.Sink<Answer>, place: Place, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+priv linear struct Errand { job: Job, done: std.sync.Sink<Answer>, place: Place, stop: std.sync.Shared<std.sync.Atomic<bool>> }
 
 /// Three threads that take their jobs in order, so a slow read never delays a save. A job that can
 /// take many seconds gets a thread of its own.
@@ -13,65 +13,102 @@ pub linear struct Lanes {
     priv write: std.sync.Sink<Job>
     priv read: std.sync.Sink<Job>
     priv settings: std.sync.Sink<Job>
-    priv done: std.sync.Channel<Done>
+    priv done: std.sync.Channel<Answer>
     priv threads: Vec<std.sys.Thread<()>>
-    priv paths: Paths
+    /// The threads of slow jobs, one each.
+    priv errands: Vec<std.sys.Thread<()>>
+    priv place: Place
+    /// Set when the panel quits, so a slow agent is stopped rather than waited for.
+    priv stop: std.sync.Shared<std.sync.Atomic<bool>>
     /// Jobs not answered yet. While there are any, the panel looks for answers.
     pub waiting: u64
+    /// Slow jobs not answered yet, which it looks for less often.
+    pub slow: u64
 }
 
-priv fn serve(move d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let Desk { jobs, done, paths } = move d
+priv struct Answer { slow: bool, done: Done }
+
+priv fn serve(move d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
+    let Desk { jobs, done, place, stop } = move d
+    let found = NotesFound {}
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
-        let _ = done.send(run_job(paths, move job))
+        let _ = done.send(Answer { slow: false, done: provide { sigil.acp.Caller.Flag(stop.share()) } { run_job(place, mut found, move job) } })
     }
     std.sync.Channel.release(move jobs)
     std.sync.Sink.release(move done)
+    std.sync.Shared.release_atomic(move stop)
 }
 
-priv fn start(paths: Paths, done: std.sync.Channel<Done>, mut threads: Vec<std.sys.Thread<()>>) -> std.sync.Sink<Job> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn run_errand(move e: Errand) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
+    let Errand { job, done, place, stop } = move e
+    let found = NotesFound {}
+    let _ = done.send(Answer { slow: true, done: provide { sigil.acp.Caller.Flag(stop.share()) } { run_job(place, mut found, move job) } })
+    std.sync.Sink.release(move done)
+    std.sync.Shared.release_atomic(move stop)
+}
+
+priv fn start(place: Place, stop: std.sync.Shared<std.sync.Atomic<bool>>, done: std.sync.Channel<Answer>, mut threads: Vec<std.sys.Thread<()>>) -> std.sync.Sink<Job> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
     let jobs = std.sync.Channel.unbounded<Job>()
     let sink = jobs.sink()
-    match move std.sys.Thread.spawn(Desk { jobs: move jobs, done: done.sink(), paths: paths.clone() }, { move d => serve(move d) }) {
+    match move std.sys.Thread.spawn(Desk { jobs: move jobs, done: done.sink(), place: place.clone(), stop: stop.share() }, { move d => serve(move d) }) {
         .Ok(t) => threads.push_linear(move t)
         .Err(e) => {
             // The jobs run where they are sent from instead. See `Lanes.send`.
             let std.sys.Thread.SpawnError { arg, .. } = move e
-            let Desk { jobs: j, done: d, .. } = move arg
+            let Desk { jobs: j, done: d, stop: s, .. } = move arg
             std.sync.Channel.release(move j)
             std.sync.Sink.release(move d)
+            std.sync.Shared.release_atomic(move s)
         }
     }
     move sink
 }
 
-pub fn Lanes.open(paths: Paths) -> Lanes needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let done = std.sync.Channel.unbounded<Done>()
+pub fn Lanes.open(place: Place) -> Lanes needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
+    let done = std.sync.Channel.unbounded<Answer>()
+    let stop = std.sync.Shared.new_atomic<bool>(false)
     let threads: Vec<std.sys.Thread<()>> = Vec.new_linear()
-    let write = start(paths, done, mut threads)
-    let read = start(paths, done, mut threads)
-    let settings = start(paths, done, mut threads)
-    Lanes { write: move write, read: move read, settings: move settings, done: move done, threads: move threads, paths: paths.clone(), waiting: 0 }
+    let write = start(place, stop, done, mut threads)
+    let read = start(place, stop, done, mut threads)
+    let settings = start(place, stop, done, mut threads)
+    Lanes { write: move write, read: move read, settings: move settings, done: move done, threads: move threads, errands: Vec.new_linear(), place: place.clone(), stop: move stop, waiting: 0, slow: 0 }
 }
 
-pub fn Lanes.send(mut l: Lanes, move job: Job, lane: Lane) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    l.waiting += 1
-    let sent = match lane { .Write | .Own => l.write.send(move job), .Read => l.read.send(move job), .Settings => l.settings.send(move job) }
-    if move sent is .Err(.Closed { item } | .Full { item }) { let _ = l.done.send(run_job(l.paths, move item)) }
+pub fn Lanes.send(mut l: Lanes, move job: Job, lane: Lane) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash } {
+    if lane == .Own { l.slow += 1 } else { l.waiting += 1 }
+    let found = NotesFound {}
+    if lane == .Own {
+        match move std.sys.Thread.spawn(Errand { job: move job, done: l.done.sink(), place: l.place.clone(), stop: l.stop.share() }, { move e => run_errand(move e) }) {
+            .Ok(t) => l.errands.push_linear(move t)
+            .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; run_errand(move arg) }
+        }
+        return
+    }
+    let sent = match lane { .Read => l.read.send(move job), .Settings => l.settings.send(move job), _ => l.write.send(move job) }
+    if move sent is .Err(.Closed { item } | .Full { item }) {
+        let _ = l.done.send(Answer { slow: false, done: provide { sigil.acp.Caller.Flag(l.stop.share()) } { run_job(l.place, mut found, move item) } })
+    }
 }
 
 /// The next answer that has come in, if any.
 pub fn Lanes.take(mut l: Lanes) -> Option<Done> {
-    match move l.done.try_recv() { .Ok(d) => { l.waiting -= 1; .Some(move d) }, .Err(_) => .None }
+    match move l.done.try_recv() { .Ok(a) => {
+        let Answer { slow, done } = move a
+        if slow { l.slow -= 1 } else { l.waiting -= 1 }
+        .Some(move done)
+    }, .Err(_) => .None }
 }
 
-/// Lets every job given so far finish, then ends the threads.
+/// Lets every save given so far finish and stops an agent still at work, then ends the threads.
 pub fn Lanes.close(move l: Lanes) {
-    let Lanes { write, read, settings, done, threads, .. } = move l
+    let Lanes { write, read, settings, done, threads, errands, stop, .. } = move l
+    stop.with { s => s.store(true, .Release) }
     std.sync.Sink.release(move write)
     std.sync.Sink.release(move read)
     std.sync.Sink.release(move settings)
     Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    Vec.drain_with(move errands) { move t => std.sys.Thread.join(move t) }
     std.sync.Channel.release(move done)
+    std.sync.Shared.release_atomic(move stop)
 }

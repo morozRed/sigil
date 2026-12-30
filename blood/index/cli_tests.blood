@@ -127,7 +127,7 @@ test "a trashed note can be put back" {
     provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("SIGIL_TRASH_DIR", "/trash")])?), NoTrash } {
         let p = home()
         let path = scrap(p, 1, "back again")?
-        let landed = trash_note(removable(p, path)?)?
+        let landed = trash_note(removable(p, path)?, .Some("/trash"))?
         assert landed == "/trash/1.md" && !sigil.there(path)?
         sigil.restore_note(p, landed, path, "undo")?
         assert sigil.read_note(path)?.parsed.body() == "back again\n" && !sigil.there(landed)?

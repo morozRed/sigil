@@ -1,0 +1,268 @@
+/// One thought through time: a note with every note linked to it, and what may belong beside it.
+/// Only an explicit Continue writes a link.
+namespace sigil
+
+pub struct Told { pub id: NoteId, pub when: str, pub title: str }
+
+pub struct History {
+    pub anchor: NoteId
+    pub picked: NoteId
+    pub thread: Option<sigil.summary.ThreadId> = .None
+    pub title: str = "History"
+    /// Oldest first.
+    pub rows: Vec<Told> = []
+    /// Notes with words in common, which the user may look at but which never join.
+    pub near: Vec<(NoteId, str)> = []
+    /// When each agent session behind the thread changed.
+    pub sessions: Vec<str> = []
+    pub sessions_open: bool = false
+    /// The other threads of the same project.
+    pub beside: Vec<(sigil.summary.ThreadId, NoteId, str)> = []
+    /// What the button that cuts the picked note loose says, when it can be cut or tied back.
+    pub cut: str = ""
+}
+
+priv fn long_date(at: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let l = std.time.at_offset(at, std.sys.Clock.zone_offset(at) ?? 0)
+    "${short_day(l.date)} ${l.date.year} · ${std.time.format_civil(l, "%H:%M")}"
+}
+
+pub fn Panel.following(p: Panel) -> Option<NoteId> {
+    match p.mode { .Editing { target: .FollowUp { draft } } => draft.continues.clone(), _ => .None }
+}
+
+/// Reads the open history again, after the notes or the Summary changed.
+pub fn Panel.tell(mut p: Panel) needs { std.sys.Clock } {
+    let .Some(h) = p.history.clone() else { return }
+    let story = p.story(h.anchor, h.thread)
+    let rows: Vec<Told> = []
+    let near: Vec<(NoteId, str)> = []
+    let wanted: Vec<(NoteId, str)> = []
+    for i in 0..story.len() {
+        let id = story[story.len() - 1 - i].clone()
+        for other in p.thoughts.alike.lookup(id) ?? [] {
+            if near.len() < 2 && !story.contains(other) && !near.any({ n => n.0 == other }) { if p.thoughts.get(other) is .Some(c) { near.push((other.clone(), c.title.clone())) } }
+        }
+    }
+    for id in story {
+        let .Some(c) = p.thoughts.get(id) else { continue }
+        rows.push(Told { id: id.clone(), when: long_date(c.created), title: c.title.clone() })
+        if !p.originals.contains(id) { wanted.push((id.clone(), c.path.clone())) }
+    }
+    let sessions: Vec<str> = []
+    let beside: Vec<(sigil.summary.ThreadId, NoteId, str)> = []
+    let title = "History"
+    let shared = false
+    if h.thread is .Some(t) && p.brief.shown is .Some(s) {
+        if s.sources.lookup(t) is .Some(src) {
+            title = src.title.clone()
+            for at in src.sessions { sessions.push(long_date(at)) }
+            // The Summary put it beside other notes, which the user can undo as well.
+            shared = src.notes.contains(h.picked) && src.notes.any({ n => if n == h.picked { false } else { if p.thoughts.get(n) is .Some(c) { !c.separate && c.parent.is_none() } else { false } } })
+            for (other, o) in s.sources.entries() {
+                if !o.live || other == t || o.stream.is_none() || o.stream != src.stream { continue }
+                let last: Option<NoteId> = .None
+                for n in o.notes { if p.thoughts.at.contains(n) { last = .Some(n.clone()) } }
+                if last is .Some(n) { beside.push((other, n.clone(), o.title.clone())) }
+            }
+        }
+    }
+    let cut = ""
+    if p.thoughts.get(h.picked) is .Some(c) {
+        if p.cut_loose is .Some(was) { if was.0 == h.picked && c.separate { cut = "Undo unlink" } }
+        if cut.is_empty() && (c.parent.is_some() || (shared && !c.separate)) { cut = "Unlink" }
+    }
+    p.history = .Some(History { rows, near, sessions, beside, title, cut, ..h })
+    if !wanted.is_empty() { p.work(.ReadOriginals { notes: wanted }) }
+}
+
+pub fn Panel.open_history(mut p: Panel, id: NoteId, thread: Option<sigil.summary.ThreadId> = .None) needs { std.sys.Clock } {
+    if p.holds() || !p.thoughts.at.contains(id) { return }
+    p.leave()
+    let from: Option<sigil.summary.ThreadId> = if thread.is_some() { thread } else { p.picked_source(id) }
+    p.history = .Some(History { anchor: id.clone(), picked: id.clone(), thread: from })
+    p.originals = Map.new<NoteId, str>()
+    p.tell()
+    p.out.push(.Reveal { row: "source-${id.text}" })
+}
+
+/// The thread picked in the Summary when it holds the note, else the one the note fed.
+priv fn Panel.picked_source(p: Panel, id: NoteId) -> Option<sigil.summary.ThreadId> {
+    if p.tab == .Notes && p.side_shown() == .Summary && !p.reading_now() && p.brief.picked is .Some(.Thread { id: t }) && p.brief.shown is .Some(s) {
+        if s.sources.lookup(t) is .Some(src) { if p.thoughts.root(id) is .Some(root) { if src.notes.contains(root) { return .Some(t) } } }
+    }
+    p.source_for(id)
+}
+
+/// Back to the list or the Summary, with what was picked there in view.
+pub fn Panel.close_history(mut p: Panel) {
+    p.history = .None
+    p.reveal_pick()
+}
+
+pub fn Panel.follow(mut p: Panel, parent: NoteId) needs { std.sys.Clock, std.sys.Random } {
+    if p.holds() || !p.thoughts.at.contains(parent) { return }
+    let d = Draft { continues: .Some(parent.clone()), ..p.fresh() }
+    p.start_edit(.FollowUp { draft: move d }, "")
+}
+
+/// A follow-up that could not be saved comes back into the field.
+pub fn Panel.recover_follow_up(mut p: Panel) {
+    if p.mode != .Capture || p.unsaved_follow_ups.is_empty() { return }
+    let d = p.unsaved_follow_ups.pop() catch { _ => return }
+    let text = d.text.clone()
+    p.start_edit(.FollowUp { draft: move d }, text)
+    let end = p.value.text.len()
+    p.value.select(end, end)
+}
+
+pub fn Panel.save_follow_up(mut p: Panel, draft: Draft) {
+    if p.value.blank() { return }
+    let d = draft.clone()
+    if d.text != p.value.text { d.text = p.value.text.clone(); d.revision += 1 }
+    d.intent = infer(d.text)
+    p.leave()
+    p.say(SAVED)
+    p.work(.Commit { draft: move d })
+    if p.history.is_some() { p.close_history() }
+}
+
+/// The note Command-Enter acts on.
+priv fn Panel.focus_note(p: Panel) -> Option<NoteId> {
+    let id: Option<NoteId> = match p.mode {
+        .Capture => if p.history is .Some(h) { .Some(h.picked.clone()) } else if p.picked_note() is .Some(r) { r.id.clone() } else { p.brief_note() }
+        .Searching => if p.search.asked == p.search.answered { if p.picked_note() is .Some(r) { r.id.clone() } else { .None } } else { .None }
+        _ => .None
+    }
+    if id is .Some(n) { if p.thoughts.at.contains(n) { return .Some(n.clone()) } }
+    .None
+}
+
+pub fn Panel.pick_told(mut p: Panel, id: NoteId) needs { std.sys.Clock } {
+    if p.history is .Some(h) { p.history = .Some(History { picked: id.clone(), ..h.clone() }); p.tell() }
+}
+
+pub fn Panel.history_key(mut p: Panel, k: Press) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let bare = k.mods == ui.Mods {}
+    let cmd = k.mods == ui.Mods { cmd: true }
+    if cmd && k.key == .Enter && p.focus_note() is .Some(id) {
+        let from_list = p.history.is_some() || (p.mode == .Capture && p.side_shown() == .Summary && p.reading_now())
+        if from_list { p.follow(id) } else { p.open_history(id) }
+        return true
+    }
+    let .Some(h) = p.history.clone() else { return false }
+    if p.mode != .Capture { return false }
+    let empty = p.edit.blank()
+    if bare && empty && (k.key == .Up || k.key == .Down) {
+        let at = 0u64
+        for i in 0..h.rows.len() { if h.rows[i].id == h.picked { at = i } }
+        let to = if k.key == .Up { if at > 0 { at - 1 } else { 0 } } else { at + 1 }
+        if to < h.rows.len() { let id = h.rows[to].id.clone(); p.pick_told(id); p.out.push(.Reveal { row: "source-${id.text}" }) }
+        return true
+    }
+    if bare && empty && k.key == .Enter { p.follow(h.picked); return true }
+    if cmd && is_char(k, 'c') && p.edit.text.is_empty() {
+        let text = p.originals.lookup(h.picked) ?? (if p.thoughts.get(h.picked) is .Some(c) { c.title.clone() } else { "" })
+        if !text.is_empty() { p.out.push(.Copy { text }); p.say("Copied") }
+        return true
+    }
+    if k.mods.cmd && (k.key == .Backspace || is_char(k, 'd') || is_char(k, 'o') || is_char(k, 'e') || is_char(k, 'r') || is_char(k, 'R')) { return true }
+    if empty && (k.key == .Left || k.key == .Right) { return true }
+    if cmd && is_char(k, 'f') { p.history = .None }
+    false
+}
+
+/// Cuts the picked note from what it follows, or ties it back.
+pub fn Panel.cut_or_tie(mut p: Panel) {
+    let .Some(h) = p.history else { return }
+    let .Some(c) = p.thoughts.get(h.picked) else { return }
+    let was: Option<NoteId> = if p.cut_loose is .Some(w) { if w.0 == h.picked { w.1.clone() } else { .None } } else { .None }
+    let undo = h.cut == "Undo unlink"
+    p.work(.CutLink { path: c.path.clone(), id: h.picked.clone(), parent: if undo { was } else { c.parent.clone() }, undo })
+}
+
+pub fn Panel.link_cut(mut p: Panel, id: NoteId, parent: Option<NoteId>, undo: bool, why: str) needs { std.sys.Clock } {
+    if !why.is_empty() { p.out.push(.Say { why: "note not separated: ${why}" }); p.say("Couldn’t separate note"); return }
+    p.cut_loose = if undo { .None } else { .Some((id.clone(), parent.clone())) }
+    let notes = p.thoughts.notes.clone()
+    for i in 0..notes.len() { if notes[i].id == Option.Some(id.clone()) { notes[i].separate = !undo; notes[i].parent = if undo { parent.clone() } else { .None } } }
+    p.thoughts = Thoughts.of(move notes)
+    if p.history is .Some(h) { if h.picked == id { p.history = .Some(History { anchor: id.clone(), picked: id.clone(), thread: p.source_for(id) }); p.tell() } }
+    p.say(if undo { "Link restored" } else { "Note separated" })
+    p.read_notes()
+}
+
+// The view.
+
+/// Quiet words that act when clicked.
+pub fn quiet_button(mut v: ui.View<Msg>, key: str, words: str, move msg: Msg, filled: bool = false, width: f32 = LIST_W) {
+    let shade = v.style(ui.Style { radius: 6.0, bg: .Some(if filled { ink(SEG) } else { ui.Color.clear() }), hover_bg: .Some(ink(SEG_ON)) })
+    let text = type_style(13.0, 19.0, INK_2)
+    let style = v.style(text)
+    let shown = clipped(mut v, words, text.font, width - 16.0)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, align: .Center, pad: ui.Insets.xy(8.0, 3.0), style: shade }) { mut v => v.text_box("t", shown, .Hug, .Fixed { pt: 19.0 }, style) }
+    v.on_click(move msg)
+    v.describe_label(words)
+}
+
+pub fn draw_history(p: Panel, mut v: ui.View<Msg>) {
+    let small = v.style(type_style(13.0, 19.0, INK_3))
+    let bright = v.style(type_style(15.0, 22.0, INK))
+    let dim = v.style(type_style(15.0, 22.0, INK_2))
+    if p.following() is .Some(up) {
+        let title = if p.thoughts.get(up) is .Some(c) { c.title.clone() } else { "Original unavailable" }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("continuing", ui.Box { gap: 8.0, pad: ui.Insets.xy(PICK_PAD, 0.0) }) { mut v =>
+            v.text_box("label", "Continuing", .Fill, .Fixed { pt: 19.0 }, small)
+            v.col("parent", ui.Box { max_h: 88.0, style: clip }) { mut v => v.text_box("t", title, .Fill, .Hug, bright) }
+        }
+        return
+    }
+    let .Some(h) = p.history else { return }
+    let named = type_style(13.0, 19.0, INK_2)
+    let name = v.style(named)
+    let title = clipped(mut v, h.title, named.font, 360.0)
+    v.row("top", ui.Box { h: .Fixed { pt: 25.0 }, gap: 10.0, align: .Center }) { mut v =>
+        quiet_button(mut v, "back", "‹  Back", .Read { act: .Back })
+        v.text_box("title", title, .Hug, .Fixed { pt: 19.0 }, name)
+        v.space()
+        if !h.cut.is_empty() { quiet_button(mut v, "separate", h.cut, .Read { act: .Cut }) }
+        if p.thoughts.at.contains(h.picked) { quiet_button(mut v, "continue", "Continue", .Read { act: .Follow { id: h.picked.clone() } }, true) }
+    }
+    gap(mut v, "g", 8.0)
+    v.scroll("list", ui.Box { max_h: LIST_MAX, gap: 4.0 }) { mut v =>
+        if h.rows.is_empty() { v.text_box("gone", "Original unavailable", .Fill, .Fixed { pt: 19.0 }, name) }
+        for r in h.rows {
+            let on = r.id == h.picked
+            let fill = v.style(ui.Style { radius: 7.0, bg: .Some(if on { ink(SEG) } else { ui.Color.clear() }), hover_bg: .Some(ink(SEG_ON)) })
+            let text = p.originals.lookup(r.id) ?? r.title.clone()
+            v.col("source-${r.id.text}", ui.Box { gap: 3.0, pad: ui.Insets.xy(9.0, 6.0), style: fill }) { mut v =>
+                v.text_box("when", r.when, .Fill, .Fixed { pt: 19.0 }, small)
+                v.text_box("text", text, .Fill, .Hug, if on { bright } else { dim })
+            }
+            v.on_click(.Read { act: .Told { id: r.id.clone() } })
+        }
+        if !h.near.is_empty() {
+            v.row("near", ui.Box { pad: ui.Insets { left: 9.0, top: 10.0 } }) { mut v => v.text_box("t", "Possibly related", .Fill, .Fixed { pt: 19.0 }, small) }
+            for n in h.near { quiet_button(mut v, "near-${n.0.text}", n.1, .Read { act: .History { id: n.0.clone(), thread: .None } }) }
+        }
+        if !h.sessions.is_empty() {
+            quiet_button(mut v, "activity", "${if h.sessions_open { "▾" } else { "▸" }}  Agent activity · ${h.sessions.len()}", .Read { act: .Activity })
+            if h.sessions_open { for i in 0..h.sessions.len() { v.row("session-${i}", ui.Box { pad: ui.Insets { left: 9.0 } }) { mut v => v.text_box("t", "Agent session · ${h.sessions[i]}", .Fill, .Fixed { pt: 19.0 }, small) } } }
+        }
+        for b in h.beside { quiet_button(mut v, "beside-${b.0.n}", "Same project · ${b.2}", .Read { act: .History { id: b.1.clone(), thread: .Some(b.0) } }) }
+    }
+}
+
+/// The follow-up buttons in the footer: a lost one to recover, or what the picked note offers.
+pub fn draw_foot_actions(p: Panel, mut v: ui.View<Msg>) {
+    if p.mode == .Capture && !p.unsaved_follow_ups.is_empty() { quiet_button(mut v, "recover", "Recover unsaved follow-up", .Read { act: .Recover }); return }
+    if !p.offers_history() { return }
+    let .Some(id) = p.focus_note() else { return }
+    quiet_button(mut v, "history", "History  ⌘↵", .Read { act: .History { id: id.clone(), thread: .None } })
+    quiet_button(mut v, "continue", "Continue", .Read { act: .Follow { id: id.clone() } }, true)
+}
+
+pub fn Panel.offers_history(p: Panel) -> bool {
+    p.history.is_none() && p.focus_note().is_some() && !(p.mode == .Capture && p.side_shown() == .Summary && p.reading_now())
+}

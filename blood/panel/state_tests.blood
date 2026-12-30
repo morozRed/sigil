@@ -124,9 +124,11 @@ test "Command-Z puts a removed note back for five seconds, while nothing is type
     provide { std.sys.Host, ui.WindowHost } {
         let p = open_with("")?
         p.step(.Did { done: .Trashed { from: "/n/a.md", to: "/t/a.md" } })
+        let _ = std.mem.take(mut p.out)
         hit(mut p, .Char { ch: 'z' }, CMD)
         assert last_job(mut p) is .Some(.Restore { from, to, .. }) && from == "/t/a.md" && to == "/n/a.md"
         p.step(.Did { done: .Trashed { from: "/n/a.md", to: "/t/a.md" } })
+        let _ = std.mem.take(mut p.out)
         p.now += 5 * SEC
         p.step(.Due)
         hit(mut p, .Char { ch: 'z' }, CMD)

@@ -1,0 +1,70 @@
+/// One row of a list, the same in every tab: a lead column, the title on one line, and a short tail
+/// beside it. The picked row opens: its whole title, then its detail under it.
+namespace sigil
+
+/// The text of `s` cut to `width` points, with "…" where it was cut.
+pub fn clipped(mut v: ui.View<Msg>, s: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 { return "" }
+    // No letter is narrower than two points, so a long text need not be measured whole.
+    let most = s.floor_char_boundary(std.num.min(s.len(), (width * 2.0).round().to_u64()))
+    let text = s[..most].clone()
+    if most == s.len() && v.measure_text(text, font) <= width { return text }
+    let room = width - v.measure_text("…", font)
+    let lo = 0u64
+    let hi = text.len()
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi + 1) / 2)
+        if mid <= lo { break }
+        if v.measure_text(text[..mid], font) <= room { lo = mid } else { hi = text.floor_char_boundary(mid - 1) }
+    }
+    "${text[..lo].trim_end()}…"
+}
+
+/// The width of a list's rows, which reach `PICK_PAD` past the text on both sides.
+pub const LIST_W: f32 = 696.0
+pub const LEAD_W: f32 = 56.0
+pub const ROW_GAP: f32 = 12.0
+
+pub struct Line {
+    pub lead: str
+    pub title: str
+    pub rgb: u32 = INK
+    pub tail: str = ""
+    pub detail: str = ""
+    pub tail_rgb: u32 = INK_3
+    pub picked: bool = false
+}
+
+pub fn row_fill(picked: bool) -> ui.Style {
+    ui.Style { radius: 7.0, bg: .Some(if picked { ink(SEG) } else { ui.Color.clear() }), hover_bg: .Some(if picked { ink(SEG_ON) } else { white(0.025) }) }
+}
+
+/// Draws the row. What a click on it does is for the caller to add.
+pub fn draw_line(mut v: ui.View<Msg>, key: str, l: Line) {
+    let row = v.style(row_fill(l.picked))
+    let lead = v.style(type_style(14.5, 20.0, INK_3, FACE_DIGITS))
+    let title = v.style(type_style(14.5, 20.0, l.rgb))
+    let tail = v.style(type_style(14.5, 20.0, l.tail_rgb))
+    let detail = v.style(type_style(13.0, 18.0, l.tail_rgb))
+    let clip = v.style(ui.Style { clip_children: true })
+    let font = type_style(14.5, 20.0, INK).font
+    let room = LIST_W - PICK_PAD * 2.0 - LEAD_W - ROW_GAP
+    v.row(key, ui.Box { gap: ROW_GAP, pad: ui.Insets.xy(PICK_PAD, 7.0), style: row }) { mut v =>
+        v.text_box("lead", l.lead, .Fixed { pt: LEAD_W }, .Fixed { pt: 20.0 }, lead)
+        if l.picked {
+            v.col("whole", ui.Box { gap: 2.0, max_h: 236.0, style: clip }) { mut v =>
+                v.text_box("title", l.title, .Fill, .Hug, title)
+                let more = if l.tail.is_empty() || l.detail.is_empty() { "${l.tail}${l.detail}" } else { "${l.tail} · ${l.detail}" }
+                if !more.is_empty() { v.text_box("detail", more, .Fill, .Hug, detail) }
+            }
+            return
+        }
+        let end = if l.tail.is_empty() { "" } else { " · ${l.tail}" }
+        let held = v.measure_text(end, font)
+        v.row("words", ui.Box { h: .Fixed { pt: 20.0 } }) { mut v =>
+            let name = clipped(mut v, l.title, font, room - held - 2.0)
+            v.text_box("title", name, .Hug, .Fixed { pt: 20.0 }, title)
+            if !end.is_empty() { v.text_box("tail", end, .Hug, .Fixed { pt: 20.0 }, tail) }
+        }
+    }
+}

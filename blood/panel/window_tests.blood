@@ -30,12 +30,12 @@ priv fn by_step(mut p: Panel, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 }
 
 test "the threads save a draft and a note, in order, and answer each job" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, sigil.index.MacTrash } {
         let home = std.path.join(std.sys.temp_dir(), "sigil-test-${NoteId.generate()?}")
         defer remove_tree(home)
         let paths = Paths.new(home, .None)
         paths.ensure()?
-        let lanes = Lanes.open(paths)
+        let lanes = Lanes.open(Place { paths: paths.clone() })
         defer lanes.close()
         let d = Draft.new("one line")?
         d.revision = 1

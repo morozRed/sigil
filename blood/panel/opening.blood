@@ -11,7 +11,7 @@ pub const OPEN_SECS: f32 = 580.0 * K
 pub const CLOSE_SECS: f32 = 0.3
 /// A field at opacity 0 takes no focus, so a key typed on the first frame would be lost.
 priv const HIDDEN: f32 = 0.01
-priv const STAR_LEFT: f32 = 14.0
+pub const STAR_LEFT: f32 = 14.0
 
 @derive(Copy, Eq) pub enum Going { Open, Rest, Close, Hidden }
 

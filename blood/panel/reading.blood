@@ -1,0 +1,118 @@
+/// A short reading list made from the notes alone. Each row points at a capture, so a missing or
+/// failing summary agent never stands in the way of picking a thought up again.
+namespace sigil
+
+@derive(Copy, Eq) pub enum Shelf { Continue, Revisit, Questions }
+
+pub struct Thought {
+    pub id: NoteId
+    pub shelf: Shelf
+    pub title: str
+    pub date: str
+    pub about: str
+}
+
+const RECENT: u64 = 3
+const EARLIER: u64 = 2
+const QUESTIONS: u64 = 2
+/// Only the newest notes start a row, which bounds the work. A row's history still goes all the way back.
+const READ_BACK: u64 = 256
+
+/// The thread a note fed, by the note its chain starts with.
+pub fn Panel.source_for(p: Panel, id: NoteId) -> Option<sigil.summary.ThreadId> {
+    let .Some(root) = p.thoughts.root(id) else { return .None }
+    let .Some(s) = p.brief.shown else { return .None }
+    s.by_original.lookup(root)
+}
+
+/// Every note of a thread and every note linked to one, oldest first.
+pub fn Panel.story(p: Panel, id: NoteId, thread: Option<sigil.summary.ThreadId>) -> Vec<NoteId> {
+    let ids = Set.new<NoteId>()
+    let _ = ids.insert(id.clone())
+    if thread is .Some(t) && p.brief.shown is .Some(s) && p.thoughts.root(id).is_some() {
+        if s.sources.lookup(t) is .Some(src) { for n in src.notes { if p.thoughts.get(n) is .Some(c) { if !c.separate && c.parent.is_none() { let _ = ids.insert(n.clone()) } } } }
+    }
+    p.thoughts.link(mut ids)
+    p.thoughts.in_order(ids)
+}
+
+/// What the user has closed. A closing note never buries a thought written after it.
+priv fn Panel.finished(p: Panel) -> Set<NoteId> {
+    let t = p.thoughts
+    let out = Set.new<NoteId>()
+    let by_title = Map.new<str, std.time.Timestamp>()
+    let names = Map.new<str, u64>()
+    if p.brief.shown is .Some(s) {
+        for src in s.sources.values() { if src.live { let i = names.ensure_default(src.title.clone()); names.with_value_mut(i, { mut n => n += 1 }) } }
+    }
+    for c in t.notes {
+        let .Some(title) = closes_title(c.title) else { continue }
+        if c.parent is .Some(up) {
+            let chain = Set.new<NoteId>()
+            let _ = chain.insert(up.clone())
+            t.link(mut chain)
+            for id in chain.items() { if t.get(id) is .Some(n) { if n.created <= c.created { let _ = out.insert(id.clone()) } } }
+        } else if !c.separate && names.lookup(title) == Option.Some(1) && !by_title.contains(title) { let _ = by_title.put(title.clone(), c.created) }
+    }
+    let .Some(s) = p.brief.shown else { return out }
+    for (thread, src) in s.sources.entries() {
+        let last: Option<std.time.Timestamp> = .None
+        for n in src.notes { if t.get(n) is .Some(c) { if last is .Some(l) { if c.created <= l { continue } }; last = .Some(c.created) } }
+        let shut = by_title.lookup(src.title)
+        let over = if shut is .Some(at) { if last is .Some(l) { at >= l } else { true } } else { false }
+        let closed = p.brief.today.close_kind(thread).is_some()
+        if src.live && !src.parked && !closed && !over { continue }
+        let family = Set.new<NoteId>()
+        for n in src.notes { if t.get(n) is .Some(c) { if !c.separate { let _ = family.insert(n.clone()) } } }
+        t.link(mut family)
+        let until: Option<std.time.Timestamp> = if shut.is_some() { shut } else { s.updated }
+        for id in family.items() {
+            let old = if t.get(id) is .Some(c) { if until is .Some(u) { c.created <= u } else { false } } else { false }
+            if closed || old || src.notes.contains(id) { let _ = out.insert(id.clone()) }
+        }
+    }
+    out
+}
+
+/// What to pick up again: the last thoughts, then older ones worth another look, then questions
+/// nobody has answered.
+pub fn Panel.reading_list(p: Panel, now: std.time.Timestamp) -> Vec<Thought> needs { std.sys.Clock } {
+    let t = p.thoughts
+    let done = p.finished()
+    let used = Set.new<NoteId>()
+    let echoes = Set.new<NoteId>()
+    let recent: Vec<Thought> = []
+    let earlier: Vec<Thought> = []
+    let questions: Vec<Thought> = []
+    let today = sigil.index.local_day(now)
+    for i in 0..std.num.min(READ_BACK, t.notes.len()) {
+        if recent.len() == RECENT && earlier.len() == EARLIER && questions.len() == QUESTIONS { break }
+        let c = t.notes[i]
+        let .Some(id) = c.id else { continue }
+        if used.contains(id) || done.contains(id) || c.title.trim().is_empty() { continue }
+        let sort = thinks(c)
+        let story = p.story(id, p.source_for(id))
+        if sort == .Closed { for n in story { let _ = used.insert(n.clone()) }; continue }
+        let at = std.time.at_offset(c.created, std.sys.Clock.zone_offset(c.created) ?? 0)
+        let days = std.time.days_from_civil(today) - std.time.days_from_civil(at.date)
+        let shelf = Shelf.Continue
+        if sort == .Question {
+            // A question somebody answered later stays shut, even when the answer found no room.
+            if questions.len() >= QUESTIONS || story.any({ n => if t.get(n) is .Some(x) { x.created > c.created } else { false } }) { continue }
+            shelf = .Questions
+        } else if (days <= 7 || recent.is_empty()) && recent.len() < RECENT {
+            for n in story { for near in t.alike.lookup(n) ?? [] { let _ = echoes.insert(near.clone()) } }
+        } else if earlier.len() < EARLIER && days > 7 && (echoes.contains(id) || story.len() > 1 || sort == .Idea || sort == .Decision) { shelf = .Revisit }
+        else { continue }
+        for n in story { let _ = used.insert(n.clone()) }
+        let about = ""
+        if shelf == .Revisit && echoes.contains(id) { about = "Shares words with a recent note" }
+        else if story.len() > 1 { if t.get(story[0]) is .Some(first) { about = "${story.len()} notes · ${first.title}" } }
+        let date = if days == 0 { std.time.format_civil(at, "%H:%M") } else if days == 1 { "Yesterday" } else if at.date.year == today.year { short_day(at.date) } else { "${short_day(at.date)} ${at.date.year}" }
+        let row = Thought { id: id.clone(), shelf, title: c.title.clone(), date, about }
+        match shelf { .Continue => recent.push(row), .Revisit => earlier.push(row), .Questions => questions.push(row) }
+    }
+    recent.append_move(earlier)
+    recent.append_move(questions)
+    recent
+}

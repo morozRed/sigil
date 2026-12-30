@@ -1,0 +1,158 @@
+namespace sigil
+
+const DAY_NS: i64 = 86_400_000_000_000
+/// Noon UTC on 20 November 2026.
+const NOON: i64 = 1_795_176_000_000_000_000
+
+priv fn nid(n: u64) -> NoteId { NoteId { ms: 0, text: "01K000000000000000000000${if n < 10 { "0" } else { "" }}${n}" } }
+
+/// A note made on the morning of that day of November.
+priv fn told(day: u64, title: str, parent: u64 = 0) -> sigil.index.Capture {
+    let at = std.time.Timestamp { ns: NOON - (20 - day.to_i64()) * DAY_NS - 4 * 3_600_000_000_000 }
+    let up: Option<NoteId> = if parent == 0 { .None } else { .Some(nid(parent)) }
+    sigil.index.Capture { id: .Some(nid(day)), path: "/n/${day}.md", created: at, stamp: at, parent: up, separate: false, title: title.clone(), intent: .None }
+}
+
+/// A settled panel that has read `notes`, newest first.
+priv fn with_notes(move notes: Vec<sigil.index.Capture>) -> Panel needs { std.sys.Clock, std.sys.Random, ui.WindowHost } fails { Trouble } {
+    let p = Panel.new(.None)?
+    p.now = 1_000_000_000
+    p.step(.Toggle)
+    p.keys = true
+    p.step(.Did { done: .ThoughtsRead { all: Thoughts.of(move notes) } })
+    p.brief.list = p.reading_list(std.time.Timestamp { ns: NOON })
+    p.out.clear()
+    p
+}
+
+priv fn press(mut p: Panel, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } { p.step(.Key { press: Press { key, mods } }) }
+
+test "a shared subject is only suggested, and one shared word is too weak" {
+    let t = Thoughts.of([told(4, "Reporting query scans every account"), told(3, "Maybe filter the reporting query first"), told(2, "Maybe filter the river water first"), told(1, "Maybe switch to another account")])
+    assert t.alike.lookup(nid(4)) == Option.Some([nid(3)])
+    assert !t.alike.contains(nid(2)) && !t.alike.contains(nid(1))
+}
+
+test "links that go in a ring end, and a missing parent is no bridge" {
+    let t = Thoughts.of([told(4, "Could we build a bridge?", 3), told(3, "We decided to use a ferry", 4), told(2, "Idea: collect tickets", 19), told(1, "The water is cold")])
+    assert [thinks(c) for c in t.notes] == [Thinks.Question, .Decision, .Idea, .Plain]
+    let ids = Set.new<NoteId>()
+    let _ = ids.insert(nid(4))
+    t.link(mut ids)
+    assert t.in_order(ids) == [nid(3), nid(4)]
+    assert t.root(nid(4)).is_none() && t.root(nid(1)) == Option.Some(nid(1))
+}
+
+test "a note that closes a chain hides it until something new is written" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let chain: Vec<sigil.index.Capture> = [told(18, "Done: First draft", 14), told(16, "The margins should be wider", 14), told(14, "What makes the layout uneven?")]
+        let p = with_notes(chain.clone())?
+        assert p.brief.list.is_empty()
+        let more: Vec<sigil.index.Capture> = [told(19, "Try a smaller page", 16)]
+        more.append_cloned(chain)
+        let q = with_notes(move more)?
+        assert q.brief.list.len() == 1 && q.brief.list[0].id == nid(19)
+    }
+}
+
+test "an answer leads back to its question, and older notes on the subject come back" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = with_notes([told(19, "Soft rock erodes faster", 1), told(1, "Why does the river bend?")])?
+        assert p.brief.list.len() == 1 && p.brief.list[0].shelf == .Continue && p.brief.list[0].about == "2 notes · Why does the river bend?"
+        let q = with_notes([told(20, "The reporting query can be tested"), told(15, "A separate subject"), told(1, "Reporting query scans every month")])?
+        assert [t.shelf for t in q.brief.list] == [Shelf.Continue, .Continue, .Revisit]
+        assert q.brief.list[2].about == "Shares words with a recent note"
+    }
+}
+
+test "Enter opens a thought, Command-Enter follows it up, and the draft in the field is left alone" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = with_notes([told(19, "Soft rock erodes faster", 1), told(1, "Why does the river bend?")])?
+        p.side = .Some(.Summary)
+        press(mut p, .Down)
+        press(mut p, .Enter)
+        assert p.history is .Some(h) && [r.id.clone() for r in h.rows] == [nid(1), nid(19)] && h.picked == nid(19) && h.cut == "Unlink"
+        let draft = p.draft.id.clone()
+        press(mut p, .Enter, ui.Mods { cmd: true })
+        assert p.following() == Option.Some(nid(19))
+        p.step(.Text { text: "and clay slower" })
+        assert p.edit.text.is_empty()
+        p.out.clear()
+        press(mut p, .Enter)
+        let saved: Option<Draft> = .None
+        for d in move std.mem.take(mut p.out) { if move d is .Work { job: .Commit { draft: got } } { saved = .Some(move got) } }
+        assert saved is .Some(d) && d.text == "and clay slower" && d.continues == Option.Some(nid(19)) && d.id != draft
+        assert p.draft.id == draft && p.mode == .Capture && p.history.is_none()
+    }
+}
+
+test "Esc leaves a follow-up, then the history, and only then the panel" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = with_notes([told(19, "Soft rock erodes faster")])?
+        p.open_history(nid(19))
+        p.follow(nid(19))
+        press(mut p, .Escape)
+        assert p.mode == .Capture && p.history.is_some()
+        press(mut p, .Escape)
+        assert p.history.is_none() && p.shown()
+    }
+}
+
+test "a follow-up that could not be saved comes back into the field" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = with_notes([told(19, "Soft rock erodes faster")])?
+        p.follow(nid(19))
+        p.step(.Text { text: "why?" })
+        p.unsaved_follow_ups.push(Draft { text: "kept", continues: .Some(nid(19)), ..p.fresh() })
+        p.recover_follow_up()
+        assert p.value.text == "why?"
+        press(mut p, .Escape)
+        p.recover_follow_up()
+        assert p.value.text == "kept" && p.following() == Option.Some(nid(19))
+    }
+}
+
+test "a note cut loose leaves its chain and can be tied back" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = with_notes([told(19, "Soft rock erodes faster", 1), told(1, "Why does the river bend?")])?
+        p.open_history(nid(19))
+        p.link_cut(nid(19), .Some(nid(1)), false, "")
+        assert p.history is .Some(h) && h.rows.len() == 1 && h.cut == "Undo unlink"
+        p.link_cut(nid(19), .Some(nid(1)), true, "")
+        assert p.history is .Some(h) && h.rows.len() == 2 && h.cut == "Unlink"
+    }
+}
+
+const STEP: u64 = 600_000_000
+const REST: u64 = 300_000_000
+
+test "a star at rest asks for nothing, and work turns it a sixth at a time" {
+    let s = Spin {}
+    s.tick(false, 5, false)
+    assert !s.moving(5) && s.due(5).is_none() && s.turn(5) == 0.0
+    s.tick(true, 5, false)
+    let mid = s.turn(5 + STEP / 2)
+    assert s.moving(5) && mid > 0.0 && mid < 1.0 / 6.0
+    let rest = 5 + STEP + REST / 2
+    assert !s.moving(rest) && s.due(rest) == Option.Some(5 + STEP + REST) && std.f32.abs(s.turn(rest) - 1.0 / 6.0) < 0.0001
+}
+
+test "a star that stops finishes its sixth first" {
+    let s = Spin {}
+    s.tick(true, 0, false)
+    s.tick(false, STEP / 2, false)
+    assert s.moving(STEP / 2)
+    s.tick(false, STEP + 1, false)
+    assert !s.moving(STEP + 1) && s.due(STEP + 1).is_none() && s.turn(STEP + 1) == 0.0
+}
+
+test "under Reduce Motion a press fills the star for a moment and nothing turns" {
+    let s = Spin {}
+    s.nudge(0, true)
+    s.tick(false, STEP / 2, true)
+    assert s.fill.now(STEP / 2) == 1.0 && s.turn(STEP / 2) == 0.0 && !s.moving(STEP / 2) && s.due(STEP / 2) == Option.Some(STEP)
+    s.tick(false, STEP, true)
+    assert s.fill.now(STEP) == 0.0 && s.due(STEP).is_none()
+    s.tick(true, STEP * 2, true)
+    assert s.fill.now(STEP * 2) == 1.0 && !s.moving(STEP * 2)
+}

@@ -46,9 +46,25 @@ pub fn draw(p: Panel, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.canvas("star", ui.Size { w: WIDTH, h: FIELD_ROW }) { mut c, _t => paint_star(pose.star, mut c) }
+        let star = Star { turn: pose.star.turn - p.spin.turn(p.now), ..pose.star }
+        let fill = p.spin.fill.now(p.now)
+        v.canvas("star", ui.Size { w: WIDTH, h: FIELD_ROW }) { mut c, _t => paint_star(star, fill, mut c) }
+        if p.opening.going == .Rest { v.row("star-place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: STAR_LEFT, top: STAR_TOP } }) { mut v => draw_star_button(mut v, p.spin.over) } }
     }
     v.key(.Hotkey { id: HOTKEY }, ui.Mods {}, .Toggle)
+}
+
+/// The star asks the Summary to catch up. Under the pointer it fills with orange from the middle.
+priv fn draw_star_button(mut v: ui.View<Msg>, over: bool) {
+    let none = v.style(ui.Style {})
+    v.row("star-button", ui.Box { w: .Fixed { pt: STAR }, h: .Fixed { pt: STAR }, style: none }) { mut _v => }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Leave)) { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(.Star)
+        .Move if !over => .Send(.StarOver { over: true })
+        .Leave => .Send(.StarOver { over: false })
+        _ => .Pass
+    } }
+    v.describe_label("Refresh the summary")
 }
 
 pub fn hairline(mut v: ui.View<Msg>, key: str) {
@@ -142,7 +158,7 @@ priv fn draw_below(p: Panel, mut v: ui.View<Msg>) {
     draw_tabs(p, mut v)
     let clip = v.style(ui.Style { clip_children: true })
     v.col("clip", ui.Box { h: .Fill, style: clip }) { mut v =>
-        v.col("body", ui.Box { min_h: 120.0, pad: ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 26.0 } }) { mut v => draw_body(p, mut v) }
+        v.col("body", ui.Box { min_h: 120.0, pad: ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 26.0 } }) { mut v => draw_body(p, mut v) }
     }
     hairline(mut v, "foot-line")
     draw_foot(p, mut v)
@@ -209,6 +225,7 @@ priv fn paint_gear(mut c: ui.canvas.Ctx, rgb: u32) {
 priv fn draw_foot(p: Panel, mut v: ui.View<Msg>) {
     let words = v.style(type_style(12.5, 0.0, INK_3))
     v.row("foot", ui.Box { h: .Fixed { pt: FOOT_ROW - 1.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, right: 16.0 } }) { mut v =>
+        draw_foot_actions(p, mut v)
         v.text_box("status", p.status(), .Fill, .Fixed { pt: 16.0 }, words)
         for (glyphs, does, press) in p.foot_keys() {
             if press is .Some(k) { key_button(mut v, glyphs, does, k) } else {

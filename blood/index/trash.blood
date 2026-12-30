@@ -7,7 +7,7 @@ namespace sigil.index
 
 priv const UTF8: u64 = 4
 
-priv extern service Foundation {
+priv shareable extern service Foundation {
     fn pool_push() -> u64 = "objc_autoreleasePoolPush"
     fn pool_pop(pool: u64) = "objc_autoreleasePoolPop"
     @objc_class("NSString") fn strings() -> Obj
@@ -26,7 +26,7 @@ priv extern service Foundation {
 
 /// Moves one file to the Trash and says where it landed, which differs from its name when the Trash
 /// already held one like it. A test provides its own, so it never fills the real Trash.
-pub service Trash default MacTrash { fn take(path: str) -> str fails { sigil.Refused } }
+pub shareable service Trash default MacTrash { fn take(path: str) -> str fails { sigil.Refused } }
 
 priv fn text_from(s: Obj) -> str needs { Foundation } {
     // Longer than any path macOS allows.
@@ -54,9 +54,9 @@ pub layer MacTrash: Trash needs { Foundation } {
 }
 
 /// Moves a note to the Trash and returns where it landed, which [[sigil.restore_note]] takes to undo it.
-/// `SIGIL_TRASH_DIR` names a folder to use instead of the Trash.
-pub fn trash_note(path: str) -> str needs { std.sys.Fs, std.sys.Env, Trash } fails { sigil.Refused } {
-    if std.sys.Env.var_non_empty("SIGIL_TRASH_DIR") is .Some(dir) { return plain(try move_into(dir, path))? }
+/// `into`, which `SIGIL_TRASH_DIR` gives, names a folder to use instead of the Trash.
+pub fn trash_note(path: str, into: Option<str>) -> str needs { std.sys.Fs, Trash } fails { sigil.Refused } {
+    if into is .Some(dir) { return plain(try move_into(dir, path))? }
     Trash.take(path) catch { sigil.Refused { why } => fail sigil.Refused { why: "${path}: ${why}" } }
 }
 

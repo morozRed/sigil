@@ -1,0 +1,87 @@
+/// The star turns while Sigil works in the background: the summary agent reads, or a hook the user
+/// started runs. It turns a sixth at a time, and it has six arms, so every rest looks the same and
+/// starting or stopping never jumps. Under Reduce Motion it is filled instead.
+namespace sigil
+
+priv const STEP_NS: u64 = 600_000_000
+priv const REST_NS: u64 = 300_000_000
+priv const TURN_NS: u64 = STEP_NS + REST_NS
+priv const FILL_MS: u64 = 220
+priv const EMPTY_MS: u64 = 200
+
+@derive(Copy)
+pub struct Spin {
+    priv since: Option<u64> = .None
+    /// How far the orange has spread from the middle.
+    pub fill: Slide = Slide {}
+    pub over: bool = false
+    /// Under Reduce Motion a press shows as a filled star until then.
+    priv until: Option<u64> = .None
+}
+
+/// Shows a press at once, whatever comes of it.
+pub fn Spin.nudge(mut s: Spin, now: u64, reduced: bool) {
+    if reduced { s.until = .Some(now + STEP_NS); s.fill = Slide.at_rest(1.0); return }
+    if s.since is .Some(t) { if (now - t) % TURN_NS < STEP_NS { return } }
+    s.since = .Some(now)
+}
+
+pub fn Spin.hover(mut s: Spin, over: bool, now: u64, reduced: bool) {
+    s.over = over
+    s.fill.go(if over || s.until.is_some() { 1.0 } else { 0.0 }, now, if reduced { 0u64 } else if over { FILL_MS } else { EMPTY_MS })
+}
+
+/// Starts or ends the turning. A sixth that has begun is finished first.
+pub fn Spin.tick(mut s: Spin, busy: bool, now: u64, reduced: bool) {
+    if reduced {
+        s.since = .None
+        if s.until is .Some(t) { if t <= now { s.until = .None } }
+        s.fill = Slide.at_rest(if s.over || busy || s.until.is_some() { 1.0 } else { 0.0 })
+        return
+    }
+    s.until = .None
+    if s.since is .Some(t) { if !busy && (now - t) % TURN_NS >= STEP_NS { s.since = .None } }
+    else if busy { s.since = .Some(now) }
+}
+
+/// Whether the next frame differs from this one.
+pub fn Spin.moving(s: Spin, now: u64) -> bool {
+    let turns = if s.since is .Some(t) { now < t || (now - t) % TURN_NS < STEP_NS } else { false }
+    turns || s.fill.moving(now)
+}
+
+/// When it has to be looked at again although nothing moves: the end of a rest, or of a press.
+pub fn Spin.due(s: Spin, now: u64) -> Option<u64> {
+    if s.since is .Some(t) { if now >= t { return .Some(now + TURN_NS - (now - t) % TURN_NS) } }
+    s.until
+}
+
+/// The turn to add, in whole turns.
+pub fn Spin.turn(s: Spin, now: u64) -> f32 {
+    let .Some(t) = s.since else { return 0.0 }
+    if now < t { return 0.0 }
+    let done = ((now - t) / TURN_NS % 6).to_f32()
+    let into = motion.ease_at(.Bezier { x1: 0.2, y1: 0.8, x2: 0.2, y2: 1.0 }, ui.clamp01((((now - t) % TURN_NS).to_f64() / STEP_NS.to_f64()).to_f32()))
+    (done + into) / 6.0
+}
+
+/// Something runs in the background that the user should see.
+pub fn Panel.busy(p: Panel) -> bool { p.brief.today.busy() || !p.hook.running.is_empty() }
+
+/// A click on the star asks the Summary to catch up, and with Shift to start over. Without a
+/// summary agent it goes to the setting that names one.
+pub fn Panel.press_star(mut p: Panel) {
+    if p.summary_on() {
+        let how: sigil.summary.Refresh = if p.held.shift { .Rebuild } else { .Advance }
+        p.refresh_brief(how)
+        p.spin.nudge(p.now, p.reduced)
+        if p.reduced { p.say(if how == .Rebuild { "Rebuilding summary" } else { "Refreshing summary" }) }
+        return
+    }
+    if p.editing_note() { p.say("Choose a summary agent in Settings"); return }
+    p.show_tab(.Settings)
+    let row = "set-${Setting.SummaryAgent.key()}"
+    p.set.picked = .Some(row.clone())
+    p.out.push(.Reveal { row })
+    p.say("Choose a summary agent")
+}

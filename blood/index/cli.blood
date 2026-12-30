@@ -214,7 +214,7 @@ pub fn rm(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, 
         if a.permanent {
             plain(try sigil.remove_file(path))?
             plain(try sigil.sync_dir(sigil.folder(path)))?
-        } else { let _ = trash_note(path)? }
+        } else { let _ = trash_note(path, std.sys.Env.var_non_empty("SIGIL_TRASH_DIR"))? }
         let code = print_out("rm", "${if a.permanent { "removed" } else { "trashed" }} ${target}\n")
         // The note is gone either way, and the next search brings a stale index up to date.
         let updated: Result<Report, sigil.Trouble> = try { refresh(p)? }

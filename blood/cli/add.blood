@@ -1,0 +1,52 @@
+/// `sigil add`.
+namespace sigil
+
+@derive(cli.Command)
+@cli.Command(name: "sigil add", about: "Save a note and print its path. Takes the text as arguments, or from stdin when there are none")
+priv struct AddArgs {
+    @cli.Command(help: "Who wrote it: cli, panel, hook:<id>, agent:<agent>:<session> or ingest:<tool>:<session>", default: "cli")
+    source: Source
+    @cli.Command(positional: true, help: "The note's text. Several arguments join with spaces. Stdin is saved byte for byte")
+    text: Vec<str>
+}
+
+impl cli.Value for Source {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = texts[texts.len() - 1]
+        Source.read(text) catch { Refused { why } => fail cli.ValueError { text: text.clone(), detail: why } }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+const STDIN_MOST: u64 = 16 << 20
+
+pub fn add_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let a = match sigil.acp.read_args<AddArgs>(args) { .Ok(a) => a.clone(), .Err(code) => return code }
+    sigil.acp.exit_code("sigil add", try {
+        let text = if a.text.is_empty() { read_stdin()? } else { std.text.join(a.text, " ") }
+        sigil.acp.say_out("${save_note(a.source, text)?}\n")
+        0u8
+    })
+}
+
+priv fn read_stdin() -> str needs { std.sys.Stdio, std.sys.Fs } fails { Refused } {
+    // A terminal is a character device, and nobody means to type a note into this.
+    if std.sys.Stdio.stdin_stat() is .Some(st) && (st.mode & 0o170000) == 0o020000 { fail Refused { why: "give the text as arguments or pipe it in" } }
+    let bytes = std.sys.Stdio.read_all_bytes(STDIN_MOST) catch { std.sys.IoError { kind, .. } => fail Refused { why: "stdin: ${kind.message()}" } }
+    bytes.to_str() catch { std.Malformed { .. } => fail Refused { why: "stdin is not UTF-8 text" } }
+}
+
+/// Saves `text` as a note and returns its path, from the Sigil home when it is in there.
+pub fn save_note(source: Source, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if text.trim().is_empty() { fail Refused { why: "nothing to save, the text is empty" } }
+    try {
+        let paths = Paths.resolve()?
+        paths.ensure()?
+        let note = Note.new(source, text)?
+        note.intent = infer(text)
+        let path = commit(paths, note)?
+        let root = "${paths.home}/"
+        if path.starts_with(root) { path[root.len()..].clone() } else { path }
+    } catch { e => fail Refused { why: "${e}" } }
+}

@@ -32,6 +32,53 @@ pub enum Job {
     TrashNote { path: str }
     Restore { from: str, to: str, tag: str }
     ReadNote { path: str }
+    /// The note list `steps` days with notes away from `from`, or from today.
+    ReadDay { ask: u64, from: Option<std.time.Date>, steps: i64 }
+    /// The notes that hold every word, or the newest ones when there are none.
+    /// `also` are notes of threads whose title matches, which their own words may not.
+    Find { ask: u64, words: str, also: Vec<(NoteId, str)> }
+    /// Every capture, for the Summary and the histories.
+    ReadThoughts
+    /// The whole text of notes a history shows.
+    ReadOriginals { notes: Vec<(NoteId, str)> }
+    CutLink { path: str, id: NoteId, parent: Option<NoteId>, undo: bool }
+    /// One `stat` of `config.yaml`, and a read when it isn't the file `seen`.
+    CheckConfig { seen: Option<Stamp> }
+    EditConfig { edit: ConfigEdit }
+    ReadTracking
+    Track { tool: Tool, on: bool }
+    ReadAgents { config: Config }
+    ReadOptions { agent: str, config: Config }
+    CheckAgent { agent: str, config: Config }
+    ReadHooks
+    TurnHook { path: str, on: bool }
+    SetHookField { path: str, field: str, value: str, config: Config }
+    CreateHook { title: str }
+    /// Both run this program again, so a slow hook never holds up the panel.
+    RunHook { id: str }
+    SyncHooks
+    ReadSessions
+    /// Hands a file or a web address to the app that opens it.
+    OpenFile { path: str }
+    OpenNote { id: NoteId }
+    OpenWeb { url: str }
+    /// `context.md`, made from the starter when there is none.
+    OpenContext
+    /// Which app is in front, for the context of the next note.
+    FindFront
+}
+
+/// Where the work is done, read before a thread starts, since a thread can't read the environment.
+pub struct Place {
+    pub paths: Paths
+    pub vars: Vec<(str, str)> = []
+    /// This program.
+    pub exe: str = ""
+}
+
+pub fn Place.var(p: Place, name: str) -> Option<str> {
+    for v in p.vars { if v.0 == name && !v.1.is_empty() { return .Some(v.1.clone()) } }
+    .None
 }
 
 /// What came of a job.
@@ -49,11 +96,34 @@ pub enum Done {
     /// The note is no text the field can edit, so the default app opens it.
     NoteForeign { path: str }
     NoteGone { path: str, why: str }
+    DayRead { ask: u64, list: DayList }
+    Found { ask: u64, rows: Vec<NoteRow> }
+    ThoughtsRead { all: Thoughts }
+    OriginalsRead { texts: Vec<(NoteId, str)> }
+    /// `why` is empty when it worked.
+    LinkCut { id: NoteId, parent: Option<NoteId>, undo: bool, why: str }
+    /// A read failed, which leaves the list on screen as it is.
+    ReadFailed { what: str, why: str }
+    ConfigRead { stamp: Option<Stamp>, config: Result<Config, str> }
+    ConfigWritten { stamp: Option<Stamp>, config: Config }
+    /// A change to the settings, the tracking or a hook was refused.
+    Refused { why: str }
+    TrackingRead { read: TrackingRead }
+    AgentsRead { states: Vec<AgentState>, options: Vec<(str, sigil.acp.AgentOptions)> }
+    OptionsRead { agent: str, options: Result<sigil.acp.AgentOptions, str> }
+    AgentChecked { agent: str, label: str, options: Result<sigil.acp.AgentOptions, str> }
+    HooksRead { rows: Vec<HookLine> }
+    /// `sync` says that the schedule changed.
+    HookSaved { words: str, sync: bool, made: Option<str> }
+    HookRan { id: str }
+    SessionsRead { rows: Vec<Session> }
+    FrontApp { context: Option<Context> }
     Nothing
 }
 
 /// Runs one job on the thread it was given to.
-pub fn run_job(p: Paths, move job: Job) -> Done needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn run_job(at: Place, mut found: NotesFound, move job: Job) -> Done needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, sigil.index.Trash, sigil.acp.Caller } {
+    let p = at.paths.clone()
     match move job {
         .SaveDraft { draft } => {
             let done: Result<(), Trouble> = try { save_draft(p, draft)? }
@@ -85,6 +155,285 @@ pub fn run_job(p: Paths, move job: Job) -> Done needs { std.sys.Fs, std.sys.Cloc
                 .Err(e) => .NoteGone { path, why: "${e}" }
             }
         }
-        .TrashNote { path } => .TrashFailed { path, why: "not ported" }
+        .TrashNote { path } => {
+            let done: Result<str, Refused> = try { sigil.index.removable(p, path)?; sigil.index.trash_note(path, at.var("SIGIL_TRASH_DIR"))? }
+            match done { .Ok(to) => .Trashed { from: path, to }, .Err(e) => .TrashFailed { path, why: e.why.clone() } }
+        }
+        .ReadDay { ask, from, steps } => {
+            let got: Result<DayList, Trouble> = try { read_day(p, from, steps)? }
+            match move got { .Ok(list) => .DayRead { ask, list: move list }, .Err(e) => .ReadFailed { what: "the day's notes", why: "${e}" } }
+        }
+        .Find { ask, words, also } => {
+            let got: Result<Vec<NoteRow>, Trouble> = try { find_notes(p, words, also)? }
+            match move got { .Ok(rows) => .Found { ask, rows: move rows }, .Err(e) => .ReadFailed { what: "a search", why: "${e}" } }
+        }
+        .ReadThoughts => {
+            let got: Result<Vec<sigil.index.Capture>, Trouble> = try { sigil.index.captures(p, std.sys.Clock.wall())? }
+            match move got { .Ok(all) => .ThoughtsRead { all: Thoughts.of(move all) }, .Err(e) => .ReadFailed { what: "the notes", why: "${e}" } }
+        }
+        .ReadOriginals { notes } => {
+            let texts: Vec<(NoteId, str)> = []
+            for n in notes {
+                let got: Result<Found, Trouble> = try { read_note(n.1)? }
+                if got is .Ok(f) { if f.parsed is .Note { note } { if note.id == n.0 && !note.body.trim().is_empty() { texts.push((n.0.clone(), note.body.trim().clone())) } } }
+            }
+            .OriginalsRead { texts }
+        }
+        .CutLink { path, id, parent, undo } => {
+            let done: Result<(), Trouble> = try { change_link(p, path, id, parent, undo, std.sys.Clock.wall())? }
+            .LinkCut { id, parent, undo, why: match done { .Ok(_) => "", .Err(e) => "${e}" } }
+        }
+        .CheckConfig { seen } => {
+            // The stamp comes first, so a write during the read is seen on the next summon.
+            let stamp = stamp_of(p.config())
+            if stamp == seen { return .Nothing }
+            let got: Result<Config, Trouble> = try { Config.load(p.config())? }
+            .ConfigRead { stamp, config: plain_result(got) }
+        }
+        .EditConfig { edit } => match move change_config(at, move edit) {
+            .Ok(c) => .ConfigWritten { stamp: stamp_of(p.config()), config: c.clone() }
+            .Err(e) => .Refused { why: match e { .Config { why, .. } => why.clone(), _ => "${e}" } }
+        }
+        .ReadTracking => .TrackingRead { read: read_tracking(at) }
+        .Track { tool, on } => {
+            let home = at.var("HOME") ?? "/"
+            let path = sigil.agents.settings_path(tool, home, at.var("CLAUDE_CONFIG_DIR"))
+            let done: Result<(), Trouble> = try { sigil.agents.edit_settings(path, tool, if on { .Some(at.exe.clone()) } else { .None })? }
+            match done { .Ok(_) => .TrackingRead { read: read_tracking(at) }, .Err(e) => .Refused { why: match e { .Io { path, why } => "${leaf(path)}: ${why}", _ => "${e}" } } }
+        }
+        .ReadAgents { config } => {
+            let shell = sigil.acp.Shell.of(at.vars.clone())
+            let states: Vec<AgentState> = []
+            let options: Vec<(str, sigil.acp.AgentOptions)> = []
+            for a in config.known_agents() {
+                states.push(AgentState { id: a.agent.id.clone(), status: sigil.acp.status(p, mut shell, config, a.agent.id) })
+                if sigil.acp.cached_options(p, a.agent.id) is .Some(o) { options.push((a.agent.id.clone(), o.clone())) }
+            }
+            .AgentsRead { states, options }
+        }
+        .ReadOptions { agent, config } => .OptionsRead { agent: agent.clone(), options: read_options(at, config, agent, false) }
+        .CheckAgent { agent, config } => {
+            let label = if config.agent(agent) is .Some(k) { k.label.clone() } else { agent.clone() }
+            .AgentChecked { agent: agent.clone(), label, options: read_options(at, config, agent, true) }
+        }
+        .ReadHooks => .HooksRead { rows: read_hooks(p, std.sys.Clock.wall()) }
+        .TurnHook { path, on } => {
+            let done: Result<sigil.hooks.Hook, sigil.hooks.EditError> = try { sigil.hooks.edit_hook(path, { text => try sigil.hooks.set_enabled(text, on) })? }
+            match done { .Ok(_) => .HookSaved { words: if on { "Turned on" } else { "Turned off" }, sync: true, made: .None }, .Err(e) => .Refused { why: hook_reason(e) } }
+        }
+        .SetHookField { path, field, value, config } => {
+            let f = try {
+                let read = sigil.hooks.Field.read(field)?
+                if read == .Agent && config.agent(value).is_none() { fail Refused { why: "no agent ${value}" } }
+                read
+            } catch { Refused { why } => return .Refused { why } }
+            let wrote: Result<sigil.hooks.Hook, sigil.hooks.EditError> = try { sigil.hooks.edit_hook(path, { text => try sigil.hooks.set_field(text, f, value) })? }
+            match wrote { .Ok(_) => .HookSaved { words: "Saved", sync: f == .Enabled || f == .At || f == .Weekdays, made: .None }, .Err(e) => .Refused { why: hook_reason(e) } }
+        }
+        .CreateHook { title } => {
+            let done: Result<str, sigil.hooks.EditError> = try { sigil.hooks.create_hook(p.hooks(), title, .Scheduled)? }
+            match done { .Ok(path) => .HookSaved { words: "Created, off until you turn it on", sync: false, made: .Some(path) }, .Err(e) => .Refused { why: hook_reason(e) } }
+        }
+        .RunHook { id } => { let _ = run_self(at, ["hooks", "run", id.clone()]); .HookRan { id } }
+        .SyncHooks => { let why = run_self(at, ["hooks", "sync"]); if why.is_empty() { .Nothing } else { .ReadFailed { what: "the schedule", why } } }
+        .ReadSessions => {
+            let got: Result<Vec<Session>, Trouble> = try { read_sessions(p, mut found)? }
+            match move got { .Ok(rows) => .SessionsRead { rows: move rows }, .Err(e) => .ReadFailed { what: "the agent sessions", why: "${e}" } }
+        }
+        .OpenFile { path } => open_file(path)
+        .OpenNote { id } => {
+            let got: Result<str, Trouble> = try { find_note(p, id)? }
+            match got { .Ok(path) => open_file(path), .Err(e) => .ReadFailed { what: "the note of a link", why: "${e}" } }
+        }
+        .OpenWeb { url } => { let why = hand_over("-u", url); if why.is_empty() { .Nothing } else { .ReadFailed { what: "the web address", why } } }
+        .OpenContext => {
+            let made: Result<(), Trouble> = try { if !there(p.context())? { let _ = write_new(p.context(), "context", sigil.summary.CONTEXT_STARTER)? } }
+            if made is .Err(e) { return .ReadFailed { what: "context.md", why: "${e}" } }
+            open_file(p.context())
+        }
+        .FindFront => .FrontApp { context: front_app() }
     }
+}
+
+/// Agent sessions have the Agents tab, so a day with only those is skipped.
+const LISTED: [Kind; 2] = [.Scrap, .HookOutput]
+const FIND_LIMIT: u64 = 50
+/// Today's list goes back over this many days with notes.
+const DAYS_SHOWN: u64 = 3
+
+/// `17 Nov`.
+pub fn short_day(d: std.time.Date) -> str { "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+
+/// Names `day` as seen on `today`. A day of another year says its year.
+pub fn day_name(day: std.time.Date, today: std.time.Date) -> str {
+    if day == today { return "Today" }
+    if day == std.time.add_days(today, -1) { return "Yesterday" }
+    "${std.time.weekday_short(std.time.weekday(day))} ${short_day(day)}${if day.year == today.year { "" } else { " ${day.year}" }}"
+}
+
+priv fn row_from(h: sigil.index.Hit, today: Option<std.time.Date>) -> NoteRow needs { std.sys.Clock } {
+    let at = std.time.at_offset(h.created, std.sys.Clock.zone_offset(h.created) ?? 0)
+    let old = today is .Some(d) && at.date != d
+    let body = h.body.trim()
+    NoteRow {
+        path: h.path.clone(), id: h.id.clone(), text: if body.is_empty() { h.first_line.trim().clone() } else { body.clone() }
+        time: if old { short_day(at.date) } else { std.time.format_civil(at, "%H:%M") }
+    }
+}
+
+priv fn day_rows(p: Paths, day: std.time.Date) -> Vec<NoteRow> needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    [row_from(h, .None) for h in sigil.index.peek(p, sigil.index.on_day(day, LISTED.to_vec()))?]
+}
+
+/// A step past today lands on today, and one past the first note stays there.
+pub fn read_day(p: Paths, from: Option<std.time.Date>, steps: i64) -> DayList needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let newest = sigil.index.search(p, sigil.index.Query { kinds: LISTED.to_vec(), limit: .Some(1) })?.hits.clone()
+    let today = sigil.index.local_day(std.sys.Clock.wall())
+    let on = from ?? today
+    let toward: sigil.index.Toward = if steps < 0 { .Earlier } else { .Later }
+    for _ in 0..steps.abs() {
+        let next = sigil.index.day_beside(p, on, toward, LISTED.to_vec())?
+        if next is .Some(t) { let d = sigil.index.local_day(t); if d < today { on = d; continue } }
+        if toward == .Later { on = today }
+        break
+    }
+    if on > today { on = today }
+    let rows = day_rows(p, on)?
+    let header = day_name(on, today)
+    if on == today {
+        let at = on
+        let days = if rows.is_empty() { 0u64 } else { 1 }
+        while days < DAYS_SHOWN {
+            let .Some(t) = sigil.index.day_beside(p, at, .Earlier, LISTED.to_vec())? else { break }
+            at = sigil.index.local_day(t)
+            if rows.is_empty() { header = "Recent" }
+            let more = day_rows(p, at)?
+            if !more.is_empty() { more[0].heading = .Some(day_name(at, today)) }
+            rows.append_cloned(more)
+            days += 1
+        }
+    }
+    DayList { rows, day: if on == today { .None } else { .Some(on) }, header, newest: if newest.is_empty() { .None } else { .Some(newest[0].path.clone()) } }
+}
+
+/// Results span days, so an older note shows its date where today's shows its time.
+pub fn find_notes(p: Paths, words: str, also: Vec<(NoteId, str)>) -> Vec<NoteRow> needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let q = sigil.index.Query { terms: words.clone(), kinds: LISTED.to_vec(), limit: .Some(FIND_LIMIT) }
+    let today = sigil.index.local_day(std.sys.Clock.wall())
+    let rows = [row_from(h, .Some(today)) for h in sigil.index.search(p, q)?.hits]
+    for (id, path) in also {
+        if rows.len() >= FIND_LIMIT { break }
+        if rows.any({ r => r.path == path }) { continue }
+        let got: Result<Found, Trouble> = try { read_note(path)? }
+        let .Ok(f) = got else { continue }
+        let .Note { note } = f.parsed else { continue }
+        if note.id != id { continue }
+        let at = std.time.at_offset(note.created, std.sys.Clock.zone_offset(note.created) ?? 0)
+        rows.push(NoteRow { path: path.clone(), id: .Some(id.clone()), text: note.body.trim().clone(), time: if at.date != today { short_day(at.date) } else { std.time.format_civil(at, "%H:%M") } })
+    }
+    rows
+}
+
+priv fn plain_result<T: std.Clone, E: Show>(r: Result<T, E>) -> Result<T, str> { match r { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err("${e}") } }
+
+/// Modification time and length, for one `stat` on each summon.
+pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(Stamp { ns: st.modified.ns, len: st.len })
+}
+
+priv fn change_config(at: Place, move edit: ConfigEdit) -> Result<Config, Trouble> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let path = at.paths.config()
+    try {
+        match move edit {
+            .Values { set } => edit_config(path, { text => try { let t = text.clone(); for s in set { t = set_setting(t, s.0, s.1)? }; t } })?
+            .AddAgent { agent } => {
+                // A command that isn't there is refused, so a typo never lands in the file.
+                let shell = sigil.acp.Shell.of(at.vars.clone())
+                let where = try { let _ = sigil.acp.launch(mut shell, KnownAgent { agent: agent.clone(), label: agent.id.clone() })? }
+                if where is .Err(e) { fail Trouble.Config { path: path.clone(), why: "${e}" } }
+                edit_config(path, { text => try add_agent(text, agent) })?
+            }
+            .RemoveAgent { id } => edit_config(path, { text => try remove_agent(text, id) })?
+            .AgentPolicy { id, policy } => edit_config(path, { text => try set_agent_policy(text, id, policy) })?
+        }
+    }
+}
+
+priv fn tracked_in(at: Place, home: str, tool: Tool) -> sigil.agents.Tracked needs { std.sys.Fs } {
+    let text: Result<Option<str>, Trouble> = try { read_file(sigil.agents.settings_path(tool, home, at.var("CLAUDE_CONFIG_DIR")))? }
+    match text { .Ok(t) => sigil.agents.tracked(tool, t.clone() ?? "", at.exe), .Err(e) => sigil.agents.Tracked.Unreadable { why: "${e}" } }
+}
+
+priv fn read_tracking(at: Place) -> TrackingRead needs { std.sys.Fs } {
+    let home = at.var("HOME") ?? "/"
+    let codex: Option<str> = read_file(sigil.agents.codex_config_path(home)) ?? .None
+    TrackingRead { claude: tracked_in(at, home, .ClaudeCode), codex: tracked_in(at, home, .Codex), codex_on: sigil.agents.codex_hooks_on(codex ?? "") }
+}
+
+/// What an agent offers, read from the agent itself and kept for the next time. With `check` it must
+/// also answer a prompt first.
+priv fn read_options(at: Place, c: Config, agent: str, check: bool) -> Result<sigil.acp.AgentOptions, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, sigil.acp.Caller } {
+    let shell = sigil.acp.Shell.of(at.vars.clone())
+    let got: Result<sigil.acp.AgentOptions, sigil.acp.AgentTrouble> = try {
+        let l = sigil.acp.launch(mut shell, sigil.acp.find_agent(c, .Some(agent.clone()))?)?
+        if check { let _ = sigil.acp.check(at.paths, mut shell, l)? }
+        sigil.acp.discover(at.paths, mut shell, l)?
+    }
+    plain_result(got)
+}
+
+/// The reason alone. The file's path would take the room the field has for words.
+priv fn hook_reason(e: sigil.hooks.EditError) -> str {
+    match e { .Exists { .. } => "a hook with that name exists already", _ => "${e}" }
+}
+
+/// Runs this program with `args` and waits. Returns why it failed, or nothing.
+priv fn run_self(at: Place, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(at.exe)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let ran = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return kind.message() }
+    if ran.status is .Code { code: 0 } { "" } else { first_text(ran.stderr) }
+}
+
+priv fn ask_front(args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/lsappinfo")
+    for a in args { std.sys.arg(mut cmd, a) }
+    try { std.sys.Process.run_status(cmd)?.stdout.clone() } catch { std.sys.IoError { .. } => "" }
+}
+
+/// The app in front. The panel never becomes that, so this can run right after a summon.
+priv fn front_app() -> Option<Context> needs { std.sys.Process } {
+    let asn = ask_front(["front"]).trim().clone()
+    if asn.is_empty() { return .None }
+    let out = ask_front(["info", "-only", "bundleid,name", asn])
+    let name = quoted_after(out, "")
+    let id = quoted_after(out, "bundleID=")
+    if name.is_empty() || id.is_empty() || id == "com.apple.loginwindow" || name == "Sigil Notes" { return .None }
+    .Some(Context { app: name, bundle_id: id })
+}
+
+/// The text in the first pair of quotes after `mark`.
+priv fn quoted_after(text: str, mark: str) -> str {
+    try {
+        let from = text.find(mark)? + mark.len()
+        let lo = text.find_from("\"", from)? + 1
+        text[lo..text.find_from("\"", lo)?].clone()
+    } catch { std.NotFound { .. } => "" }
+}
+
+/// Runs `open` and waits until it has handed `what` over. Returns why it failed, or nothing.
+priv fn hand_over(flag: str, what: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/open")
+    if !flag.is_empty() { std.sys.arg(mut cmd, flag) }
+    std.sys.arg(mut cmd, what)
+    let ran = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return kind.message() }
+    if ran.status is .Code { code: 0 } { "" } else { first_text(ran.stderr) }
+}
+
+priv fn open_file(path: str) -> Done needs { std.sys.Fs, std.sys.Process } {
+    let here: Result<bool, Trouble> = try { there(path)? }
+    if here is .Ok(false) { return .NoteGone { path: path.clone(), why: "no such file" } }
+    let why = hand_over("", path)
+    if why.is_empty() { .Nothing } else { .ReadFailed { what: path.clone(), why } }
 }

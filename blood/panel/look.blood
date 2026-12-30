@@ -43,7 +43,7 @@ pub fn plate_style(opacity: f32) -> ui.Style {
 }
 
 pub const STAR: f32 = 28.0
-priv const STAR_TOP: f32 = 10.0
+pub const STAR_TOP: f32 = 10.0
 /// The design draws the star in a 26 unit box and shows it at 28 pt.
 priv const STAR_SCALE: f32 = 1.0769231
 priv const ARM_RADIUS: f32 = 2.3
@@ -59,11 +59,17 @@ priv fn star_pt(mid: ui.canvas.Pt, scale: f32, turn: f32, x: f32, y: f32) -> ui.
 
 /// The outlined star: six arms around the centre, each a side, a half-circle tip and a side.
 /// The pen has gone `s.drawn` of the way along the whole outline.
-pub fn paint_star(s: Star, mut c: ui.canvas.Ctx) {
+/// The orange has spread `fill` of the way from the middle, 0 to 1.
+pub fn paint_star(s: Star, fill: f32, mut c: ui.canvas.Ctx) {
     c.set_alpha(s.opacity)
     let pen = ui.canvas.StrokeStyle { width: 1.3 * s.scale, ink: ink(ORANGE), caps: ui.CAP_ROUND }
     let scale = STAR_SCALE * s.scale
     let mid = ui.canvas.Pt.new(s.left + STAR / 2.0, STAR_TOP + STAR / 2.0)
+    if fill > 0.01 {
+        // One round-ended stroke from the middle covers an arm.
+        let full = ui.canvas.StrokeStyle { width: 2.0 * ARM_RADIUS * scale * std.num.min<f32>(fill * 2.0, 1.0), ink: ink(ORANGE), caps: ui.CAP_ROUND }
+        for arm in 0..6u64 { c.line(mid, star_pt(mid, scale, arm.to_f32() * std.f32.PI / 3.0 - s.turn * 2.0 * std.f32.PI, 0.0, -11.6 * fill), full) }
+    }
     let left = s.drawn * 6.0 * (SIDE + TIP + SIDE)
     for arm in 0..6u64 {
         let turn = arm.to_f32() * std.f32.PI / 3.0 - s.turn * 2.0 * std.f32.PI
@@ -100,3 +106,8 @@ pub fn next_prompt(last: u64, hour: u64, roll: u64) -> u64 {
     }
     bag[roll % bag.len()]
 }
+
+/// A pick's fill reaches this far past the text, so the text keeps its place under the field.
+pub const PICK_PAD: f32 = 8.0
+/// Eight rows of 34 points. A longer list scrolls, so the panel stops growing.
+pub const LIST_MAX: f32 = 272.0

@@ -1,48 +1,88 @@
+/// The `sigil` program: one command per word, and the panel when there is none.
 namespace sigil
 
+const HELP: str = "One line, saved as a Markdown note.
+
+usage: sigil [COMMAND]
+
+  panel       Run the capture panel. Starting Sigil Notes.app does the same
+  add         Save a note and print its path
+  search      Find notes by words, kind, tool or time
+  show        Print a note
+  rm          Move notes to the Trash
+  summary     Print where things stand across all notes
+  ask         Ask an agent, read-only, and keep the transcript
+  agents      List, check and change the agents, and track their sessions
+  sessions    List the Claude Code and Codex sessions
+  hooks       List, run and change the scheduled hooks
+  config      Read and change the settings
+  index       Look at the search index or build it again
+  install     Start Sigil at login
+  uninstall   Remove the login item and the hooks' schedules
+  quit        Quit the running panel
+  version     Print the version
+
+`sigil COMMAND --help` says more about one.
+"
+
 pub fn main() -> u8 needs { std.sys.Threads } {
-    provide { std.sys.Host, ui.WindowHost } {
-        let args = std.os.args()
-        if args.len() == 2 && args[0] == "add" { return add(args[1]) }
-        if args.len() == 1 && args[0] == "panel" { return panel() }
-        // For design checks: one offscreen frame of the panel, holding TEXT, MS into the opening.
-        if args.len() >= 2 && args.len() <= 4 && args[0] == "snap" {
-            let text = if args.len() > 2 { args[2].clone() } else { "" }
-            let ms = if args.len() > 3 { args[3].parse_u64() ?? 0 } else { 10_000 }
-            return snap_text(args[1], text, ms)
+    provide { std.sys.Host, ui.WindowHost, sigil.index.MacTrash, AcpAsk } {
+        let all = std.os.args()
+        // LaunchServices starts the bundle with no arguments.
+        if all.is_empty() { return panel() }
+        let args = all.slice(1, all.len())
+        match all[0] {
+            "panel" => panel_command(args)
+            "add" => add_command(args)
+            "search" => sigil.index.search_command(args)
+            "show" => sigil.index.show(args)
+            "rm" => sigil.index.rm(args)
+            "index" => sigil.index.index(args)
+            "summary" => sigil.summary.summary_command(args, waiting_now())
+            "ask" => sigil.acp.ask_command(args)
+            "agents" if !args.is_empty() && args[0] == "track" => sigil.agents.track(args.slice(1, args.len()))
+            "agents" => sigil.acp.agents_command(args)
+            "config" => sigil.acp.config_command(args)
+            "ingest" => sigil.agents.ingest(args)
+            "sessions" => sigil.agents.sessions(args)
+            "hooks" => sigil.hooks.hooks(args)
+            "install" => sigil.install.install(args)
+            "uninstall" => sigil.install.uninstall(args)
+            "quit" => sigil.install.quit(args)
+            "version" | "--version" | "-V" => sigil.install.version(args)
+            "help" | "--help" | "-h" => { sigil.acp.say_out(HELP); 0 }
+            _ => { std.sys.Stdio.eprintln("sigil: no command \"${all[0]}\"; `sigil --help` lists them"); 2 }
         }
-        std.sys.Stdio.eprintln("usage: sigil add TEXT | sigil panel")
-        2
     }
 }
 
-priv fn snap_text(path: str, text: str, ms: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } {
-    let made: Result<Panel, Trouble> = try { Panel.new(.None)? }
-    let .Ok(p) = move made else { return 1 }
-    p.edit = Edit.holding(text)
-    p.intent = infer(text)
-    if snap(path, mut p, ms) { 0 } else { std.sys.Stdio.eprintln("sigil: could not draw ${path}"); 1 }
+priv fn panel_command(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, sigil.index.Trash } {
+    if args.is_empty() { return panel() }
+    if args[0] == "--snap" { return snap_command(args.slice(1, args.len())) }
+    let asked = args[0] == "--help" || args[0] == "-h"
+    let usage = "usage: sigil panel [--snap OUT.png [KEYS]...]\n\nRuns the capture panel. --snap draws it once into a picture instead, after typing KEYS, and changes nothing.\n"
+    if asked { sigil.acp.say_out(usage); 0 } else { std.sys.Stdio.eprintln("sigil panel: does not take \"${args[0]}\""); 2 }
 }
 
-priv fn add(text: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let out: Result<str, str> = save(.Cli, text)
-    match out {
-        .Ok(path) => {
-            let shown: Result<(), std.sys.IoError> = try { std.sys.Stdio.write_out("${path}\n")? }
-            if shown.is_err() { 1 } else { 0 }
+/// Each coding agent waiting on the user, as "tool in project".
+priv fn waiting_now() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let live: Result<sigil.agents.Loaded, Trouble> = try { sigil.agents.load_live(Paths.resolve()?, now)? }
+    match live { .Ok(l) => ["${s.tool.name()} in ${s.project()}" for s in l.sessions if s.state is .WaitingOnYou && s.last_event <= now], .Err(_) => [] }
+}
+
+/// Hooks ask their agents through the Agent Client Protocol, read-only and inside the notes folder.
+layer AcpAsk: sigil.hooks.AskAgent needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    fn ask(r: sigil.hooks.AgentRequest) -> str fails { sigil.hooks.AgentFailure } { ask_for_hook(r)? }
+}
+
+priv fn ask_for_hook(r: sigil.hooks.AgentRequest) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { sigil.hooks.AgentFailure } {
+    let (p, c) = sigil.acp.read_home() catch { e => fail sigil.hooks.AgentFailure.Failed { why: "${e}" } }
+    let shell = sigil.acp.Shell.here()
+    provide { sigil.acp.Caller.Alone } {
+        sigil.acp.ask_unattended(p, mut shell, c, r.agent, r.prompt, r.cwd, r.timeout.ns.to_u64()) catch {
+            sigil.acp.UnattendedTrouble.TimedOut => fail sigil.hooks.AgentFailure.TimedOut
+            sigil.acp.UnattendedTrouble.Failed { why } => fail sigil.hooks.AgentFailure.Failed { why }
         }
-        .Err(why) => { std.sys.Stdio.eprintln("sigil: ${why}"); 1 }
     }
-}
-
-/// Saves one line and returns its path, or a message to show.
-pub fn save(source: Source, text: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    if text.trim().is_empty() { return .Err("nothing to save") }
-    try {
-        let paths = Paths.resolve()?
-        paths.ensure()?
-        let note = Note.new(source, text)?
-        note.intent = infer(text)
-        Result<str, str>.Ok(commit(paths, note)?)
-    } catch { e => .Err("${e}") }
 }
