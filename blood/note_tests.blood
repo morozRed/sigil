@@ -1,0 +1,23 @@
+namespace sigil
+
+test "an id encodes its time and keeps the ULID alphabet" {
+    // 2016-07-30T23:54:10.259Z, the example in the ULID spec.
+    let id = NoteId.from_parts(1469922850259, Vec.filled(16, 31u8))
+    assert id.text == "01ARZ3NDEKZZZZZZZZZZZZZZZZ"
+    assert std.time.format_rfc3339(id.created()) == "2016-07-30T23:54:10Z"
+}
+
+test "a commit writes one note, repeats safely and never replaces another" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        let paths = Paths { home: "/h", notes: "/h/notes" }
+        let id = NoteId.from_parts(1469922850259, Vec.filled(16, 0u8))
+        let first = commit(paths, id, "panel", "buy milk")?
+        assert first == "/h/notes/inbox/2016/07/20160730T235410Z-000000.md"
+        assert commit(paths, id, "panel", "buy milk")? == first
+        let other = commit(paths, id, "panel", "another")?
+        assert other != first
+        assert std.sys.Fs.read_text(first)?.ends_with("---\nbuy milk")
+        assert std.sys.Fs.list("/h/notes/inbox/2016/07")?.len() == 2
+    }
+}

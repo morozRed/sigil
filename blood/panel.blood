@@ -1,0 +1,278 @@
+/// The capture panel. Enter saves and stays open, Esc hides and keeps the text.
+namespace sigil
+
+pub enum Msg { Change(ui.FieldChange), Enter, Esc, Toggle, Tick, Blink, ToastGone(u64) }
+@derive(Copy, Eq) pub enum Win { Capture }
+
+@derive(Copy, Eq) pub struct Span { pub anchor: u32 = 0, pub caret: u32 = 0 }
+
+pub struct Panel {
+    pub field: ui.TextField = ui.TextField {}
+    pub toast: str = ""
+    /// The toast is a failure, so it stays until the next edit.
+    pub warn: bool = false
+    /// Counts toasts, so a timer only clears the one it was set for.
+    pub toasts: u64 = 0
+    pub prompt: u64 = 0
+    pub opening: Opening = Opening {}
+    /// The time of the message being handled, in monotonic nanoseconds.
+    pub now: u64 = 0
+    /// macOS asks for less motion: no opening, no close and a steady caret.
+    pub reduced: bool = false
+    /// Caret flips since the last key. The caret shows on even counts.
+    pub flips: u64 = 0
+    /// Counts keys and summons. Each one names a new blink timer, so the caret starts solid.
+    pub touches: u64 = 0
+    /// The caret and the other end of the selection, as last seen on screen.
+    pub caret_at: Span = Span {}
+}
+
+pub const SAVED: str = "Saved locally"
+priv const TOAST_MS: i64 = 1050
+priv const TICK_MS: i64 = 8
+/// AppKit's own caret period.
+priv const BLINK_MS: i64 = 560
+/// After about a minute untouched the caret rests solid, so a forgotten panel stops drawing.
+pub const LAST_FLIP: u64 = 106
+priv const HOTKEY: u32 = 1
+/// Command-Shift-Space, as in the Rust app.
+priv const KEY_SPACE: u32 = 49
+
+pub fn field_id() -> ui.Id { ui.key("stage").child("right").child("left").child("row").child("field") }
+pub fn Panel.visible(p: Panel) -> bool { p.opening.going != .Hidden }
+pub fn Panel.caret(p: Panel) -> bool { p.flips % 2 == 0 }
+/// The caret blinks once the panel has settled, while nothing is selected.
+pub fn Panel.blinks(p: Panel) -> bool {
+    p.opening.going == .Rest && !p.reduced && p.flips < LAST_FLIP && p.caret_at.anchor == p.caret_at.caret
+}
+
+/// Every pose has the same tree, so the field keeps its focus through the opening.
+pub fn draw(p: Panel, mut v: ui.View<Msg>) {
+    let pose = Pose.at(p.opening.place(p.now))
+    let side = (WIDTH - pose.width) / 2.0
+    let plate = v.style(plate_style(pose.plate))
+    let field = v.style(field_style(p.field.value.is_empty(), p.caret()))
+    let hint = v.style(hint_style())
+    let toast = v.style(toast_style(p.warn))
+    let clip = v.style(ui.Style { clip_children: true })
+    // Right to left, a child wider than its box overflows on the left. The row stays still in the
+    // window while the two boxes cut it to the bar.
+    let clip_left = v.style(ui.Style { clip_children: true, direction: .RightToLeft })
+    let content = v.style(ui.Style { opacity: pose.plate * pose.field, direction: .LeftToRight })
+    v.stack("stage", ui.Box { h: .Fill }) { mut v =>
+        v.row("under", ui.Box { h: .Fill, pad: ui.Insets { left: side } }) { mut v =>
+            v.row("plate", ui.Box { w: .Fixed { pt: pose.width }, h: .Fixed { pt: FIELD_ROW }, style: plate }) { mut _v => }
+        }
+        v.row("right", ui.Box { w: .Fixed { pt: WIDTH - side }, h: .Fixed { pt: FIELD_ROW }, style: clip, pad: ui.Insets { left: side } }) { mut v =>
+            v.row("left", ui.Box { w: .Fixed { pt: WIDTH - side }, h: .Fixed { pt: FIELD_ROW }, style: clip_left }) { mut v =>
+                v.row("row", ui.Box {
+                    w: .Fixed { pt: WIDTH }, h: .Fixed { pt: FIELD_ROW }, align: .Center, gap: FIELD_GAP, style: content
+                    pad: ui.Insets { left: FIELD_INSET, right: FIELD_PAD }
+                }) { mut v =>
+                    v.text_field("field", PROMPTS[p.prompt], p.field, ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }, { move c => Msg.Change(move c) })
+                    v.on_key(.Enter, ui.Mods {}, .Enter)
+                    v.on_key(.Escape, ui.Mods {}, .Esc)
+                    if p.toast.is_empty() { v.text_box("hint", "↵ save", .Hug, .Hug, hint) }
+                    else { v.text_box("toast", p.toast, .Hug, .Hug, toast) }
+                }
+            }
+        }
+        v.canvas("star", ui.Size { w: WIDTH, h: FIELD_ROW }) { mut c, _t => paint_star(pose.star, mut c) }
+    }
+    v.key(.Hotkey { id: HOTKEY }, ui.Mods {}, .Toggle)
+}
+
+/// The window, and the timers it needs now: frames while it moves, then the caret's blink.
+pub fn shell(p: Panel, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Capture, "Sigil", ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.Size { w: WIDTH, h: FIELD_ROW }, visible: p.visible() }
+    })
+    if p.opening.moving() { sh.every("frame", std.time.millis(TICK_MS), .Tick) }
+    if p.blinks() { sh.every("blink ${p.touches}", std.time.millis(BLINK_MS), .Blink) }
+}
+
+priv fn touch(mut p: Panel) {
+    p.flips = 0
+    p.touches += 1
+}
+
+priv fn show(mut p: Panel, move words: str, warn: bool) {
+    p.toast = move words
+    p.warn = warn
+    p.toasts += 1
+}
+
+/// Looks at where the window has the caret, which arrow keys and clicks move without a message.
+/// True when it moved, and then the caret shows solid again.
+pub fn Panel.follow(mut p: Panel, eph: ui.engine.Ephemera) -> bool {
+    let at = match (eph.selection, eph.caret) {
+        (.Some(s), _) => Span { anchor: s.anchor, caret: s.head }
+        (.None, .Some(c)) => Span { anchor: c.at, caret: c.at }
+        (.None, .None) => p.caret_at
+    }
+    if at == p.caret_at { return false }
+    p.caret_at = at
+    touch(mut p)
+    true
+}
+
+/// Applies `msg` at `p.now`. `save` runs on Enter. The text is cleared only when it succeeds.
+pub fn step(mut p: Panel, move msg: Msg, save: |str| -> Result<str, str>) {
+    match move msg {
+        .Change(c) => {
+            p.opening.snap()
+            touch(mut p)
+            if p.field.apply_change(c) == .Changed { p.toast = "" }
+        }
+        .Enter => {
+            p.opening.snap()
+            touch(mut p)
+            if !p.field.value.trim().is_empty() {
+                match save(p.field.value) {
+                    .Ok(_) => { p.field.set(""); show(mut p, SAVED.clone(), false) }
+                    .Err(why) => show(mut p, move why, true)
+                }
+            }
+        }
+        .Esc => p.opening.close(p.now, p.reduced)
+        .Toggle => {
+            touch(mut p)
+            match p.opening.going {
+                .Open | .Rest => p.opening.close(p.now, p.reduced)
+                .Close | .Hidden => p.opening.open(p.now, p.reduced)
+            }
+        }
+        .Tick => p.opening.tick(p.now)
+        .Blink => p.flips += 1
+        .ToastGone(n) => if n == p.toasts && !p.warn { p.toast = "" }
+    }
+}
+
+/// The Accessibility setting. The key is missing, and `defaults` fails, until it was ever set.
+priv fn reduces_motion() -> bool needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command("/usr/bin/defaults")
+        for a in ["read", "com.apple.universalaccess", "reduceMotion"] { std.sys.arg(mut cmd, a) }
+        std.sys.Process.run_status(cmd)?.stdout.trim() == "1"
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Inter sits in `fonts` beside the binary's folder, or in the app bundle's Resources.
+priv fn load_fonts(mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Env } {
+    let dir: str = try {
+        let exe = (std.os.argv0_bytes() ?? fail std.NotFound {}).to_str()?
+        exe[0..exe.rfind("/")?].clone()
+    } catch { std.NotFound { .. } => ".", std.Malformed { .. } => "." }
+    for place in ["${dir}/../fonts", "${dir}/../Resources/fonts"] {
+        if w.font(FACE_TEXT, "${place}/Inter-Regular.ttf", 0) {
+            return w.font_features(FACE_TEXT, "cv11,ss01")
+        }
+    }
+    false
+}
+
+/// The hour on the wall, or noon when the time zone is unknown.
+priv fn local_hour() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    try { ((t.ns / 1_000_000_000 + std.sys.Clock.zone_offset(t)?) / 3600 % 24).to_u64() } catch { std.sys.IoError { .. } => 12 }
+}
+
+/// No visible frost, but any at all makes the host drop its opaque backing, so only the bar shows
+/// while it rolls. Setting it again also redraws the window's shadow around the bar.
+priv fn clear_backing(mut w: ui.Window) needs { ui.WindowHost } {
+    let _ = w.set_glass(ui.GlassKnobs { corner_radius: CORNER, frost_opacity: 0.003, ..ui.GlassKnobs.off() })
+}
+
+pub fn caret_moved(mut r: ui.app.Runner<Win, Msg>, mut p: Panel) -> bool {
+    let .Some(ix) = r.find_slot(.Capture) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    let moved = p.follow(slot.session.scene.eph)
+    r.restore_slot(ix, move slot)
+    moved
+}
+
+/// `step`, with the clock, the disk and the window's timers around it.
+pub fn update(mut p: Panel, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    p.now = std.sys.Clock.now()
+    let toasts = p.toasts
+    let was_up = p.opening.going == .Open || p.opening.going == .Rest
+    step(mut p, move msg, { line => save("panel", line) })
+    if p.toasts != toasts { cmds.after(std.time.millis(TOAST_MS), .ToastGone(p.toasts)) }
+    if !was_up && (p.opening.going == .Open || p.opening.going == .Rest) {
+        p.prompt = next_prompt(p.prompt, local_hour(), p.now / 1000)
+        cmds.focus(field_id())
+    }
+    // Read while hidden, so a summon never waits for it.
+    if !was_up && p.opening.going == .Hidden { p.reduced = reduces_motion() }
+}
+
+pub fn panel() -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let p = Panel { reduced: reduces_motion() }
+    let ready = false
+    let reshade = 0u64
+    while r.next(mut p, shell,
+        { _w, p, mut v => draw(p, mut v) },
+        { mut p, move msg, mut cmds => update(mut p, move msg, mut cmds) })
+    {
+        if r.quit_requested() { break }
+        if !ready {
+            ready = true
+            let bound = false
+            let fonts = false
+            let _ = r.with_window(.Capture, { mut w =>
+                fonts = load_fonts(mut w)
+                clear_backing(mut w)
+                bound = w.register_hotkey(HOTKEY, KEY_SPACE, ui.Mods { cmd: true, shift: true })
+            })
+            if !fonts { std.sys.Stdio.eprintln("sigil: Inter not found, using the system font") }
+            if !bound { std.sys.Stdio.eprintln("sigil: could not register command-shift-space"); return 1 }
+            r.invalidate(.Capture)
+            let _ = r.send(mut p, .Capture, .Tick, { mut _p, move _m, mut cmds => cmds.focus(field_id()) })
+        }
+        if caret_moved(mut r, mut p) {
+            r.invalidate(.Capture)
+            r.wake_now()
+        }
+        // The shadow follows the bar, and once more after the settled frame is on screen.
+        if p.opening.moving() { reshade = 2 }
+        if reshade > 0 {
+            let _ = r.with_window(.Capture, { mut w => clear_backing(mut w) })
+            if !p.opening.moving() { reshade -= 1; r.wake_now() }
+        }
+    }
+    0
+}
+
+/// Draws one frame offscreen at 2x, `ms` into the opening, without a window or a hotkey.
+pub fn snap(path: str, text: str, ms: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(1)
+    let p = Panel {}
+    p.field.set(text)
+    p.opening.tick(1)
+    p.now = 1 + ms * 1_000_000
+    p.opening.tick(p.now)
+    let turns = 0u64
+    let ok = false
+    while turns < 6 && r.next(mut p,
+        { _p, mut sh => sh.window_with(.Capture, "Sigil", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size { w: WIDTH, h: FIELD_ROW } }, motion: .Instant
+        }) },
+        { _w, p, mut v => draw(p, mut v) },
+        { mut _p, move _msg, mut _cmds => })
+    {
+        if turns == 0 {
+            let _ = r.with_window(.Capture, { mut w => let _ = load_fonts(mut w) })
+            let _ = r.send(mut p, .Capture, .Tick, { mut _p, move _m, mut cmds => cmds.focus(field_id()) })
+        }
+        r.invalidate(.Capture)
+        r.wake_now()
+        turns += 1
+        if turns == 5 { let _ = r.with_window(.Capture, { mut w => ok = w.screenshot(path) }) }
+    }
+    if ok { 0 } else { std.sys.Stdio.eprintln("sigil: could not draw ${path}"); 1 }
+}

@@ -1,0 +1,38 @@
+/// Note ids and the Markdown format. Must stay readable by the Rust `sigil-core`.
+namespace sigil
+
+priv const CROCKFORD: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+/// A ULID: 48 bits of milliseconds, then 80 random bits.
+@derive(Eq)
+pub struct NoteId { pub text: str, pub ms: u64 }
+
+/// Builds an id from a time and 16 random bytes, of which each gives one 5-bit digit.
+pub fn NoteId.from_parts(ms: u64, random: [u8]) -> NoteId requires random.len() == 16 {
+    let out = std.bytes.Bytes.with_capacity(26)
+    loop (i: u64 = 0) {
+        if i < 10 {
+            out.push_byte(CROCKFORD.byte((ms >> (45 - i * 5)) & 31))
+            continue(i + 1)
+        }
+        break
+    }
+    for b in random { out.push_byte(CROCKFORD.byte(b.to_u64() & 31)) }
+    NoteId { text: out.to_str() ?? "", ms }
+}
+
+pub fn NoteId.generate() -> NoteId needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    let ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    NoteId.from_parts(ms, std.sys.Random.bytes(16)?)
+}
+
+/// The note's `created` time: the id's time cut to a whole second.
+pub fn NoteId.created(id: NoteId) -> std.time.Timestamp {
+    std.time.Timestamp { ns: (id.ms / 1000).to_i64() * 1_000_000_000 }
+}
+
+/// Renders a captured line exactly as the Rust app does for a scrap with no context.
+pub fn render(id: NoteId, source: str, body: str) -> str {
+    let created = std.time.format_rfc3339(id.created())
+    "---\nschema: 1\nid: ${id.text}\ncreated: ${created}\nkind: scrap\nsource: ${source}\n---\n${body}"
+}
