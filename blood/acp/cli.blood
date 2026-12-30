@@ -1,0 +1,428 @@
+/// `sigil ask`, `sigil agents` and `sigil config`.
+namespace sigil.acp
+
+/// The arguments after a command's name, or the exit code once its help or mistake is printed.
+pub fn read_args<T: cli.Command>(args: Vec<str>) -> Result<T, u8> needs { std.sys.Stdio } {
+    match move (try cli.parse<T>(args)) { .Ok(v) => .Ok(v), .Err(u) => .Err(cli.report(u)) }
+}
+
+/// Runs a command's body and prints why it failed.
+pub fn exit_code(name: str, move ran: Result<u8, sigil.Refused>) -> u8 needs { std.sys.Stdio } {
+    match ran { .Ok(code) => code, .Err(e) => { std.sys.Stdio.eprintln("${name}: ${e.why}"); 1 } }
+}
+
+/// The value, or its failure in words.
+pub fn or_say<T, E: Show>(move r: Result<T, E>) -> T fails { sigil.Refused } {
+    match move r { .Ok(v) => v, .Err(e) => fail sigil.Refused { why: "${e}" } }
+}
+
+/// Prints to a reader that may be gone, which is no reason to fail.
+pub fn say_out(text: str) needs { std.sys.Stdio } {
+    let shown: Result<(), std.sys.IoError> = try { std.sys.Stdio.write_out(text)? }
+    let _ = shown
+}
+
+/// Streams a run to the terminal and stops it on Ctrl-C. While it is there, a signal that would
+/// end Sigil stops the agent and saves the transcript first, even when the terminal closes.
+pub layer Caller.Terminal(move name: str, move show: bool): Caller needs { std.sys.Stdio, std.sys.Signals } {
+    let signals: Option<std.sys.SignalWatcher> = watch_signals()
+    let hit: std.sync.Shared<std.sync.Atomic<bool>> = std.sync.Shared.new_atomic(false)
+    defer drop_signals(move signals)
+
+    fn stopped() -> bool {
+        if signals is .Some(w) && (try std.sys.Signals.try_recv(w)) is .Ok(.Some(_)) { hit.with { h => h.store(true, .Relaxed) } }
+        hit.with { h => h.load(.Relaxed) }
+    }
+    fn heard(e: Event) {
+        match e {
+            .Warning { why } => std.sys.Stdio.eprintln("sigil: ${why}")
+            .Text { text } => if show { say_out(text) }
+            .Did { activity } => if show { std.sys.Stdio.eprintln("${name}: ${describe(activity)}") }
+        }
+    }
+}
+
+/// Where the signals cannot be watched they keep their default action.
+priv fn watch_signals() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    match move (try std.sys.Signals.open([.Int, .Term, .Hup, .Quit])) { .Ok(w) => .Some(w), .Err(_) => .None }
+}
+
+priv fn drop_signals(move signals: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    let .Some(w) = move signals else { return }
+    let closed: Result<(), std.sys.IoError> = try { std.sys.Signals.close(move w)? }
+    let _ = closed
+}
+
+/// The home and its settings. A command that only reads makes no folder.
+pub fn read_home() -> (sigil.Paths, sigil.Config) needs { std.sys.Env, std.sys.Fs } fails { sigil.Trouble } {
+    let p = sigil.Paths.resolve()?
+    let c = sigil.Config.load(p.config())?
+    (move p, move c)
+}
+
+@derive(cli.Command)
+@cli.Command(name: "sigil ask", about: "Ask an agent one question. The reply streams to stdout and is saved as a note under notes/agents. Agents run read-only: Sigil refuses every edit and command.")
+priv struct AskArgs {
+    @cli.Command(help: "The agent's id in config.yaml. Optional when it lists only one", value_name: "ID")
+    agent: Option<str>
+    @cli.Command(help: "Attach a note, by id or path, for the agent to read", value_name: "NOTE")
+    note: Option<str>
+    @cli.Command(help: "The session's working folder. Defaults to the current folder", value_name: "DIR")
+    cwd: Option<str>
+    @cli.Command(positional: true, help: "The question. Several arguments join with spaces")
+    prompt: Vec<str>
+}
+
+/// `sigil ask`. Exits 130 when the turn was cancelled, 1 when it failed or was refused.
+pub fn ask_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+    match read_args<AskArgs>(args) {
+        .Ok(a) => {
+            if a.prompt.is_empty() { std.sys.Stdio.eprintln("error: the question is missing"); return 2 }
+            exit_code("sigil ask", try ask_once(a))
+        }
+        .Err(code) => code
+    }
+}
+
+priv fn ask_once(a: AskArgs) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { sigil.Refused } {
+    let (p, c) = or_say(try read_home())?
+    or_say(try p.ensure())?
+    let known = or_say(try find_agent(c, a.agent))?
+    let q = or_say(try Ask.new(std.text.join(a.prompt, " "), a.cwd ?? "."))?
+    if a.note is .Some(note) { or_say(try q.attach(or_say(try attachment(p, note))?))? }
+    if home_warning(q.folder(), std.sys.Env.var("HOME")) {
+        std.sys.Stdio.eprintln("sigil ask: warning: the cwd is your home folder or holds it, so the agent may read any file in your home folder; pass --cwd to narrow it")
+    }
+    let shell = Shell.here()
+    let l = or_say(try launch(mut shell, known))?
+    let done = or_say(try on_terminal(p, mut shell, l, q))?
+    let s = done.session.clone()
+    if !s.said.reply.is_empty() && !s.said.reply.ends_with("\n") { say_out("\n") }
+    let (code, said): (u8, str) = match s.outcome {
+        .Some(.Stopped { reason: .Cancelled }) => (130, "cancelled")
+        .Some(.Stopped { reason: .Refusal }) => (1, "refused")
+        .Some(.Stopped { .. }) => (0, "saved")
+        .Some(.Failed { why }) => { std.sys.Stdio.eprintln("sigil ask: ${why}"); (1, "partial transcript") }
+        .None => (1, "unfinished")
+    }
+    if done.path is .Some(path) { std.sys.Stdio.eprintln("sigil ask: ${said}, ${below(path, p.home)}") }
+    code
+}
+
+priv fn on_terminal(p: sigil.Paths, mut shell: Shell, l: Launch, q: Ask) -> Finished needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { AgentTrouble } {
+    provide { Caller.Terminal("sigil ask", true) } { ask(p, mut shell, l, q)? }
+}
+
+priv fn below(path: str, dir: str) -> str { if is_inside(path, dir) && path != dir { path[dir.len() + 1..].clone() } else { path.clone() } }
+
+/// The agent may read anything under its cwd, and the home folder holds keys and tokens. A cwd
+/// that is the home folder or any folder above it covers them. `cwd` is resolved.
+priv fn home_warning(cwd: str, home: Option<str>) -> bool needs { std.sys.Fs } {
+    let .Some(named) = home else { return false }
+    let .Ok(real) = (try std.sys.Fs.resolve(named)) else { return false }
+    is_inside(real, cwd)
+}
+
+/// A note by id, by path, or by a path inside the Sigil home.
+priv fn attachment(p: sigil.Paths, note: str) -> Attached needs { std.sys.Fs } fails { sigil.Trouble } {
+    let path = note.clone()
+    if (try sigil.NoteId.read(note)) is .Ok(id) { path = sigil.find_note(p, id)? }
+    else if !note.starts_with("/") {
+        path = if sigil.there(note)? { std.sys.Fs.resolve(note) catch { e => fail sigil.trouble(e, note) } } else { std.path.join(p.home, note) }
+    }
+    Attached { id: sigil.read_note(path)?.parsed.id(), path }
+}
+
+impl cli.Value for sigil.Policy {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = texts[texts.len() - 1]
+        sigil.Policy.read(text) catch { sigil.Refused { .. } => fail cli.ValueError { text: text.clone(), expected: "notes_only or notes_and_cwd" } }
+    }
+    fn choices() -> Vec<str> { ["notes_only", "notes_and_cwd"] }
+}
+
+impl cli.Value for sigil.Setting {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = texts[texts.len() - 1]
+        sigil.Setting.read(text) catch { sigil.Refused { why } => fail cli.ValueError { text: text.clone(), detail: why } }
+    }
+    fn choices() -> Vec<str> { [s.key() for s in sigil.SETTINGS] }
+}
+
+@derive(cli.Command)
+@cli.Command(name: "sigil agents", about: "Add, remove, list or check the ACP agents in config.yaml")
+priv enum AgentsArgs {
+    @cli.Command(help: "Print each agent profile and whether its command is found")
+    List,
+    @cli.Command(help: "Start the agent and send ACP initialize only, then stop it")
+    Check {
+        @cli.Command(positional: true, help: "The agent's id in config.yaml, or a built-in one")
+        id: str,
+        @cli.Command(help: "Seconds to wait for the agent to answer", value_name: "SECS", default: "30")
+        timeout: u64,
+    },
+    @cli.Command(help: "Add an agent profile to config.yaml. Options go before the command")
+    Add {
+        @cli.Command(help: "What the agent may read: only notes, or notes and the working folder", default: "notes_and_cwd")
+        policy: sigil.Policy,
+        @cli.Command(help: "An environment variable written into the file", value_name: "KEY=VALUE")
+        env: Vec<str>,
+        @cli.Command(help: "An environment variable read from the Keychain", value_name: "KEY=service/account")
+        secret: Vec<str>,
+        @cli.Command(positional: true, help: "A name for the profile, such as my-agent")
+        id: str,
+        @cli.Command(positional: true, help: "The ACP agent's executable, then its arguments", trailing_var_arg: true, allow_hyphen_values: true)
+        command: Vec<str>,
+    },
+    @cli.Command(help: "Remove an agent profile. Refused while summary.agent names it")
+    Remove { @cli.Command(positional: true) id: str },
+    @cli.Command(help: "Change what an agent may read")
+    Policy { @cli.Command(positional: true) id: str, @cli.Command(positional: true) policy: sigil.Policy },
+    @cli.Command(help: "List the models an agent offers and the efforts each takes. Starts the agent without a prompt")
+    Models {
+        @cli.Command(positional: true) id: str,
+        @cli.Command(help: "Print what the last read cached instead of starting the agent")
+        cached: bool,
+    },
+}
+
+/// `sigil agents`, without `track`, which belongs to session tracking.
+pub fn agents_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals } {
+    match read_args<AgentsArgs>(args) {
+        .Ok(a) => {
+            if a is .Add { command, .. } && command.is_empty() { std.sys.Stdio.eprintln("error: the agent's command is missing"); return 2 }
+            exit_code("sigil agents", try agents(a))
+        }
+        .Err(code) => code
+    }
+}
+
+priv fn agents(a: AgentsArgs) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals } fails { sigil.Refused } {
+    match a {
+        .Add { policy, env, secret, id, command } => {
+            let agent = sigil.Agent { id: sigil.need_slug(id, "agent id")?, command: command[0].clone(), args: command.slice(1, command.len()), env: read_vars(env, secret)?, policy }
+            let config = or_say(try sigil.Paths.resolve())?.config()
+            let _ = or_say(try sigil.edit_config(config, { text => try sigil.add_agent(text, agent) }))?
+            if !Shell.here().has(agent) { std.sys.Stdio.eprintln("sigil agents: warning: ${agent.command} is not an executable file; the profile is saved anyway") }
+            for v in agent.env {
+                if v.value is .Plain { .. } && looks_secret(v.name) {
+                    say_out("${v.name} is saved in config.yaml as plain text. Keep API keys in the Keychain with --secret ${v.name}=service/account.\n")
+                }
+            }
+            say_out("added agent ${id}\n")
+        }
+        .Remove { id } => {
+            let config = or_say(try sigil.Paths.resolve())?.config()
+            let _ = or_say(try sigil.edit_config(config, { text => try sigil.remove_agent(text, id) }))?
+            say_out("removed agent ${id}\n")
+        }
+        .Policy { id, policy } => {
+            let config = or_say(try sigil.Paths.resolve())?.config()
+            let _ = or_say(try sigil.edit_config(config, { text => try sigil.set_agent_policy(text, id, policy) }))?
+            say_out("${id}  policy ${policy.name()}\n")
+        }
+        .List => {
+            let (p, c) = or_say(try read_home())?
+            let shell = Shell.here()
+            for k in c.known_agents() { say_out("${agent_line(k)}  ${status_words(status(p, mut shell, c, k.agent.id))}\n") }
+        }
+        .Check { id, timeout } => {
+            let (p, c) = or_say(try read_home())?
+            let shell = Shell.here()
+            let l = or_say(try launch(mut shell, or_say(try find_agent(c, .Some(id.clone())))?))?
+            let checked = or_say(try check_on_terminal(p, mut shell, l, timeout))?
+            let who = if checked.name is .Some(name) && checked.version is .Some(version) { "${name} ${version}" } else { "(the agent sent no agentInfo)" }
+            let auth = if checked.auth_methods.is_empty() { "none asked for" } else { std.text.join(checked.auth_methods, ", ") }
+            say_out("agent         ${id}: ${who}\ncommand       ${l.command}\nprotocol      ${checked.protocol.encode()}\ncapabilities  ${checked.capabilities.encode()}\nauth          ${auth}\nready in      ${checked.ready_ms} ms\n")
+        }
+        .Models { id, cached } => {
+            let (p, c) = or_say(try read_home())?
+            if cached {
+                say_out(models_table(cached_options(p, id) ?? fail sigil.Refused { why: "no models read for ${id} yet; run without --cached" }))
+                return 0
+            }
+            or_say(try p.ensure())?
+            let shell = Shell.here()
+            let l = or_say(try launch(mut shell, or_say(try find_agent(c, .Some(id.clone())))?))?
+            say_out(models_table(or_say(try discover_on_terminal(p, mut shell, l))?))
+        }
+    }
+    0
+}
+
+priv fn check_on_terminal(p: sigil.Paths, mut shell: Shell, l: Launch, timeout: u64) -> Checked needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals } fails { AgentTrouble } {
+    provide { Caller.Terminal("sigil agents", false) } { check(p, mut shell, l, timeout)? }
+}
+
+priv fn discover_on_terminal(p: sigil.Paths, mut shell: Shell, l: Launch) -> AgentOptions needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals } fails { AgentTrouble } {
+    provide { Caller.Terminal("sigil agents", false) } { discover(p, mut shell, l)? }
+}
+
+priv fn agent_line(k: sigil.KnownAgent) -> str {
+    let a = k.agent.clone()
+    if k.built_in { return "${a.id}  built in" }
+    let line = "${a.id}  ${a.command}"
+    for arg in a.args { line.push(" ${arg}") }
+    line.push("  policy ${a.policy.name()}")
+    let secrets = [v.name.clone() for v in a.env if v.value is .Keychain { .. }]
+    if !secrets.is_empty() { line.push("  keychain ${std.text.join(secrets, ",")}") }
+    line
+}
+
+priv fn status_words(s: AgentStatus) -> str {
+    match s {
+        .NotFound { why } => "not found: ${why}"
+        .Untried => "not tried yet"
+        .Worked { at } => "worked ${to_second(at)}"
+        .Failed { at, why } => "failed ${to_second(at)}: ${why}"
+    }
+}
+
+priv fn to_second(at: std.time.Timestamp) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: at.ns - at.ns % 1_000_000_000 }) }
+
+/// One line per model: its value, its name, and the efforts it takes.
+priv fn models_table(o: AgentOptions) -> str {
+    if o.models.is_empty() { return "no model choice; ${effort_words(o.efforts)}\n" }
+    let width: u64 = 0
+    for m in o.models { width = std.num.max(width, m.value.len()) }
+    let out = ""
+    for m in o.models {
+        out.push("${padded(m.value, width)}  ${m.name}  (${effort_words(o.efforts_for(.Some(m.value.clone())))})\n")
+    }
+    out
+}
+
+priv fn effort_words(levels: Vec<Level>) -> str {
+    if levels.is_empty() { "no effort choice" } else { "effort ${std.text.join([l.value.clone() for l in levels], " ")}" }
+}
+
+priv fn read_vars(env: Vec<str>, secret: Vec<str>) -> Vec<sigil.EnvVar> fails { sigil.Refused } {
+    let out: Vec<sigil.EnvVar> = []
+    for pair in env {
+        let (name, value) = split_pair(pair, "--env", "KEY=VALUE")?
+        add_var(mut out, name, .Plain { v: value })?
+    }
+    for pair in secret {
+        let (name, item) = split_pair(pair, "--secret", "KEY=service/account")?
+        let parts = item.split_once("/") catch { std.NotFound { .. } => std.text.Pair { before: "", after: "" } }
+        if parts.before.is_empty() || parts.after.is_empty() { fail sigil.Refused { why: "--secret takes KEY=service/account, not \"${pair}\"" } }
+        add_var(mut out, name, .Keychain { service: parts.before.clone(), account: parts.after.clone() })?
+    }
+    out
+}
+
+priv fn split_pair(pair: str, flag: str, shape: str) -> (str, str) fails { sigil.Refused } {
+    let parts = pair.split_once("=") catch { std.NotFound { .. } => std.text.Pair { before: "", after: "" } }
+    if parts.before.is_empty() { fail sigil.Refused { why: "${flag} takes ${shape}, not \"${pair}\"" } }
+    (parts.before.clone(), parts.after.clone())
+}
+
+priv fn add_var(mut out: Vec<sigil.EnvVar>, name: str, move value: sigil.EnvValue) fails { sigil.Refused } {
+    if out.any({ v => v.name == name }) { fail sigil.Refused { why: "${name} is given twice" } }
+    out.push(sigil.EnvVar { name: name.clone(), value: move value })
+}
+
+priv fn looks_secret(name: str) -> bool {
+    let upper = std.text.ascii_upper_str(name)
+    upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("SECRET")
+}
+
+@derive(cli.Command)
+@cli.Command(name: "sigil config", about: "Read and change settings in config.yaml without losing your comments")
+priv enum ConfigArgs {
+    @cli.Command(help: "Print every setting and its value")
+    List { @cli.Command(help: "Print one JSON object instead of columns") json: bool },
+    @cli.Command(help: "Print one setting's value alone")
+    Get { @cli.Command(positional: true, help: "A dotted key such as summary.agent") key: sigil.Setting },
+    @cli.Command(help: "Change a setting. The file is checked before it is written")
+    Set {
+        @cli.Command(help: "Confirm that naming an agent sends your note text to its provider")
+        yes: bool,
+        @cli.Command(positional: true) key: sigil.Setting,
+        @cli.Command(positional: true) value: str,
+    },
+    @cli.Command(help: "Return an optional setting to its default")
+    Unset { @cli.Command(positional: true) key: sigil.Setting },
+    @cli.Command(help: "Print the config file's path")
+    Path,
+    @cli.Command(help: "Open the config file in the default editor")
+    Edit,
+}
+
+/// `sigil config`.
+pub fn config_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    match read_args<ConfigArgs>(args) { .Ok(a) => exit_code("sigil config", try config(a)), .Err(code) => code }
+}
+
+priv fn config(a: ConfigArgs) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { sigil.Refused } {
+    // From the environment alone, so a file that does not parse can still be opened and fixed.
+    let path = std.path.join(or_say(try sigil.sigil_home())?, "config.yaml")
+    match a {
+        .List { json } => {
+            let c = or_say(try sigil.Config.load(path))?
+            if json {
+                say_out("{${std.text.join(["${std.json.encode(s.key())}: ${setting_json(s, c)}" for s in sigil.SETTINGS], ", ")}}\n")
+                return 0
+            }
+            for s in sigil.SETTINGS { say_out("${padded(s.key(), 23)}  ${or_dash(s.get(c))}\n") }
+        }
+        .Get { key } => say_out("${key.get(or_say(try sigil.Config.load(path))?)}\n")
+        .Set { key, value, yes } => put_setting(path, key, .Some(value.trim()), yes)?
+        .Unset { key } => put_setting(path, key, .None, true)?
+        .Path => say_out("${path}\n")
+        .Edit => {
+            // A missing file would fail in the editor. One that is there stays as it is, so a
+            // mistake in it can be fixed.
+            if !or_say(try sigil.there(path))? { let _ = or_say(try sigil.edit_config(path, { text => .Ok(text.clone()) }))? }
+            let open = std.sys.Command { args: [path.clone()], stdout: .Null, stderr: .Inherit, ..std.sys.command("/usr/bin/open") }
+            let out = std.sys.Process.run_status(open) catch { e => fail sigil.Refused { why: e.kind.message() } }
+            if out.status != (std.sys.Exit.Code { code: 0 }) { fail sigil.Refused { why: "the editor did not open ${path} (${exit_words(out.status)})" } }
+        }
+    }
+    0
+}
+
+priv fn padded(s: str, width: u64) -> str { "${s}${" ".repeat(width.saturating_sub(s.len()))}" }
+
+priv fn or_dash(value: str) -> str { if value.is_empty() { "-" } else { value.clone() } }
+
+/// Numbers keep their JSON type, and an unset setting is `null`.
+priv fn setting_json(s: sigil.Setting, c: sigil.Config) -> str {
+    let value = s.get(c)
+    if s.kind() == .Minutes || s.kind() == .Seconds { value }
+    else if value.is_empty() && s.optional() { "null" }
+    else { std.json.encode(value) }
+}
+
+priv fn put_setting(path: str, key: sigil.Setting, value: Option<str>, yes: bool) needs { std.sys.Fs, std.sys.Stdio } fails { sigil.Refused } {
+    let new = value ?? ""
+    if key.sends_notes() && !new.is_empty() && !yes {
+        fail sigil.Refused { why: "${key.key()} sends your note text to ${new}'s provider; run again with --yes to allow it" }
+    }
+    if key == .Hotkey && value.is_some() { check_chord(new)? }
+    let c = or_say(try sigil.edit_config(path, { text => try sigil.set_setting(text, key, value) }))?
+    say_out("${key.key()} = ${or_dash(key.get(c))}\n")
+    if key == .NotesDir { std.sys.Stdio.eprintln("notes_dir takes effect after a restart: run `sigil quit`, then open Sigil again.") }
+    if key == .Hotkey { std.sys.Stdio.eprintln("The running panel picks up the new hotkey at its next summon; most settings apply then.") }
+}
+
+priv const MODIFIERS: [str; 10] = ["cmd", "command", "super", "meta", "ctrl", "control", "alt", "option", "opt", "shift"]
+priv const NAMED_KEYS: [str; 20] = [
+    "space", "enter", "return", "tab", "esc", "escape", "backspace", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "comma", "period", "plus", "minus"
+]
+
+/// Refuses a hotkey macOS would take from ordinary typing: a chord needs cmd, ctrl or alt, or a
+/// function key, which needs none.
+pub fn check_chord(chord: str) fails { sigil.Refused } {
+    let parts = std.text.ascii_lower_str(chord).split("+")
+    let key = parts[parts.len() - 1]
+    let mods = parts.slice(0, parts.len() - 1)
+    let number = if key.starts_with("f") && key.len() > 1 { key[1..].clone().parse_u64() ?? 0 } else { 0 }
+    let is_function = number >= 1 && number <= 24
+    let bad = !(is_function || std.text.char_count(key) == 1 || sigil.one_of(NAMED_KEYS, key))
+    for m in mods { if !sigil.one_of(MODIFIERS, m) { bad = true } }
+    if bad { fail sigil.Refused { why: "\"${chord}\" is not a chord such as cmd+shift+space" } }
+    if !is_function && !mods.any({ m => m != "shift" }) { fail sigil.Refused { why: "\"${chord}\": add cmd, ctrl or alt, or typing would trigger it" } }
+}

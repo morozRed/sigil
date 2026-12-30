@@ -1,0 +1,342 @@
+/// The agent's process, and JSON-RPC over its standard streams, one message per line.
+///
+/// Nothing here waits longer than a moment without looking whether the caller wants to stop, and a
+/// [[Wire]] is linear, so every path that starts an agent also ends its whole process group.
+namespace sigil.acp
+
+/// What Sigil hears while an agent works, and how it says stop. A layer decides both.
+pub service Caller {
+    /// Once true it stays true.
+    fn stopped() -> bool
+    fn heard(e: Event)
+}
+
+@derive(Eq)
+pub enum Event {
+    Text { text: str },
+    Did { activity: Activity },
+    /// Something the user should know that does not stop the run.
+    Warning { why: str },
+}
+
+/// Runs to the end and tells nobody.
+pub layer Caller.Alone: Caller {
+    fn stopped() -> bool { false }
+    fn heard(_e: Event) {}
+}
+
+/// Stops when another thread sets the flag.
+pub layer Caller.Flag(move stop: std.sync.Shared<std.sync.Atomic<bool>>): Caller {
+    fn stopped() -> bool { stop.with { flag => flag.load(.Acquire) } }
+    fn heard(_e: Event) {}
+}
+
+/// How long one look for a message lasts, so also how late a stop can be noticed.
+priv const LOOK_NS: u64 = 20_000_000
+/// With the two below, a stuck agent is gone two seconds after `session/cancel`.
+priv const CANCEL_GRACE_NS: u64 = 1_000_000_000
+priv const EXIT_GRACE_NS: u64 = 500_000_000
+priv const TERM_GRACE_NS: u64 = 500_000_000
+/// A message this long is a fault, and would fill the memory.
+priv const LONGEST_MESSAGE: u64 = 67_108_864
+
+/// Why a request got no answer.
+@derive(Eq)
+priv enum Broke {
+    /// The agent, or Sigil on reading its answer, refused.
+    Refused { code: i64, why: str },
+    /// The agent ended or closed its output.
+    Closed,
+    /// The caller, or the deadline.
+    Stopped,
+}
+
+priv fn broke(why: str) -> Broke { Broke.Refused { code: -32603, why: why.clone() } }
+
+priv linear struct Wire {
+    child: std.sys.IoChild
+    log: str
+    /// Bytes read and not yet a whole line, and how many of them hold no newline.
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    looked: u64 = 0
+    last_id: u64 = 0
+    /// What the agent may read. Without one, this is no prompt turn and every request is refused.
+    fence: Option<Fence> = .None
+    /// What the agent did before `session/new` answered is kept for the transcript too.
+    said: Said = Said {}
+    begun: bool = false
+    deadline: Option<u64> = .None
+    timed_out: bool = false
+}
+
+priv fn time_is_up(mut w: Wire) -> bool needs { std.sys.Clock, Caller } {
+    if w.deadline is .Some(at) && std.sys.Clock.now() >= at { w.timed_out = true }
+    w.timed_out || Caller.stopped()
+}
+
+priv fn js(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+priv fn yes(b: bool) -> std.json.Value { std.json.Value.Bool { value: b } }
+
+priv fn obj(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for f in fields { o.push(f.0, f.1) }
+    o.finish()
+}
+
+priv fn agent_log(p: sigil.Paths, agent: str) -> str { std.path.join(p.state, "logs/agent-${agent}.log") }
+
+/// Opens the log for its owner only, because an agent can print a token on its way down. A log
+/// that cannot be tightened is still used: it must never stop the agent from starting.
+priv fn open_log(path: str, command: str) needs { std.sys.Fs, std.sys.Clock, Caller } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(sigil.folder(path))?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // The mode applies only to a new file, and an older run may have left it looser.
+    if (try std.sys.set_file_mode(fd, 0o600)) is .Err(e) {
+        Caller.heard(.Warning { why: "cannot restrict the agent log ${path} to its owner (${e.kind.message()}); appending to it anyway" })
+    }
+    std.sys.Fs.write_all(fd, "== ${std.time.format_rfc3339(std.sys.Clock.wall())} ${command}\n")?
+}
+
+priv fn start(p: sigil.Paths, mut shell: Shell, l: Launch) -> Wire needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Caller } fails { AgentTrouble } {
+    let log = agent_log(p, l.agent)
+    open_log(log, l.command) catch { e => fail AgentTrouble.Agent { agent: l.agent.clone(), reason: "cannot open its log ${log}: ${e.kind.message()}" } }
+    let env = l.env.clone()
+    if pi_wrapper(p, mut shell, l)? is .Some(script) { env.push(("PI_ACP_PI_COMMAND", script.clone())) }
+    let command = std.sys.Command { args: l.args.clone(), env: .Some(child_env(shell, env)), ..std.sys.command(l.command) }
+    // Its own process group, so the end also reaches what a launcher such as npx started.
+    let options = std.sys.SpawnOptions { stderr: .File { path: log.clone(), append: true }, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(command, options) catch {
+        e => fail AgentTrouble.Command { agent: l.agent.clone(), command: l.command.clone(), reason: e.kind.message() }
+    }
+    Wire { child: move child, log: move log }
+}
+
+priv enum Exit {
+    Clean,
+    /// How it ended and where its stderr is, never what it said, which can hold secrets.
+    Failed { why: str },
+    /// Still running when its input closed.
+    Killed,
+}
+
+priv fn exit_words(e: std.sys.Exit) -> str {
+    match e {
+        .Code { code } => "exit status: ${code}"
+        .Signal { number } => "signal: ${number}"
+        .Unknown => "an unknown status"
+    }
+}
+
+/// Ends the agent: closes its input, waits a moment, then asks its process group to stop and
+/// kills what is left. The turn comes back as far as it got.
+priv fn finish(move w: Wire) -> (Exit, Said) needs { std.sys.Process } {
+    let Wire { child, log, said, .. } = move w
+    child.close_stdin()
+    let exit: Exit = match try child.wait_within(EXIT_GRACE_NS) {
+        .Ok(.Some(.Code { code: 0 })) => .Clean
+        .Ok(.Some(ended)) => .Failed { why: "the agent ended with ${exit_words(ended)}; its stderr is in ${log}" }
+        .Ok(.None) | .Err(_) => {
+            // `Process.kill` refuses a whole group, so the system's own `kill` sends the signal.
+            let pid = child.pid()
+            if pid != 0 {
+                let ask = std.sys.Command { args: ["-TERM", "--", "-${pid}"], stdout: .Null, stderr: .Null, ..std.sys.command("/bin/kill") }
+                let _ = try std.sys.Process.run_status(ask)
+                let _ = try child.wait_within(TERM_GRACE_NS)
+            }
+            .Killed
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    (move exit, move said)
+}
+
+/// Writes one message. A full pipe is no reason to hang: the agent may be waiting for Sigil to
+/// read first, so each wait reads.
+priv fn send(mut w: Wire, message: std.json.Value) needs { std.sys.Clock, Caller } fails { Broke } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(message.encode())
+    bytes.push_byte('\n')
+    let at: u64 = 0
+    while at < bytes.len() {
+        match try w.child.write_some(bytes.view_of()[at..bytes.len()]) {
+            .Ok(n) => at += n
+            .Err(e) => {
+                if e.kind != .WouldBlock {
+                    // What the agent said before it closed its input still counts, for a moment.
+                    let last = std.sys.Clock.now() + EXIT_GRACE_NS
+                    w.deadline = .Some(std.num.min(w.deadline ?? last, last))
+                    return
+                }
+                if time_is_up(mut w) { fail Broke.Stopped }
+                let _ = take_in(mut w)?
+            }
+        }
+    }
+}
+
+/// Reads what has arrived, waiting a moment for it. False at the end of the agent's output.
+priv fn take_in(mut w: Wire) -> bool fails { Broke } {
+    if w.inbox.len() > LONGEST_MESSAGE { fail broke("the agent sent a message over ${LONGEST_MESSAGE / 1_048_576} MB") }
+    let n = w.child.read_stdout_within(mut w.inbox, LOOK_NS) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return true
+        std.sys.IoError { .. } => fail Broke.Closed
+    }
+    n > 0
+}
+
+/// The next whole line in the inbox.
+priv fn next_line(mut w: Wire) -> Option<str> {
+    let all = w.inbox.view_of()
+    let end = std.bytes.find_byte(all, w.looked, all.len(), '\n')
+    if end >= all.len() { w.looked = all.len(); return .None }
+    let line = std.text.from_utf8_lossy(all[0..end])
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(all[end + 1..all.len()])
+    w.inbox = move rest
+    w.looked = 0
+    .Some(line)
+}
+
+/// Sends a request and answers what the agent asks until its answer comes.
+priv fn call(mut w: Wire, method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let id = post(mut w, method, params)?
+    answer_to(mut w, id, .None)?
+}
+
+priv fn post(mut w: Wire, method: str, params: std.json.Value) -> u64 needs { std.sys.Clock, Caller } fails { Broke } {
+    w.last_id += 1
+    let id = w.last_id
+    send(mut w, obj([("jsonrpc", js("2.0")), ("id", std.json.Value.from_u64(id)), ("method", js(method)), ("params", params.clone())]))?
+    id
+}
+
+/// Waits for the answer to `id`. With `until`, a stop has been asked for already and only that
+/// time ends the wait.
+priv fn answer_to(mut w: Wire, id: u64, until: Option<u64>) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    while true {
+        while next_line(mut w) is .Some(line) {
+            // A launcher may print a line of its own first.
+            let .Ok(message) = (try std.json.Value.parse(line)) else { continue }
+            if str_at(message, "method") is .Some(method) { hear(mut w, method, message)?; continue }
+            if message.get_view("id") is .Some(got) && got.as_u64() == Option.Some(id) { return result_of(message)? }
+        }
+        let up = match until { .Some(at) => std.sys.Clock.now() >= at, .None => time_is_up(mut w) }
+        if up { fail Broke.Stopped }
+        if !take_in(mut w)? {
+            // The last line may lack its newline.
+            if w.inbox.is_empty() { fail Broke.Closed }
+            w.inbox.push_byte('\n')
+        }
+    }
+    fail Broke.Closed
+}
+
+priv fn result_of(message: std.json.Value) -> std.json.Value fails { Broke } {
+    if message.get_view("error") is .Some(e) && !e.is_null() {
+        let code: i64 = if e.get_view("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+        let why = str_at(e, "message") ?? "error ${code}"
+        if e.get_view("data") is .Some(data) && !data.is_null() { why.push(": ${data.encode()}") }
+        fail Broke.Refused { code, why }
+    }
+    field(message, "result")
+}
+
+/// Something the agent sent on its own: news about the turn, or a request.
+priv fn hear(mut w: Wire, method: str, message: std.json.Value) needs { std.sys.Fs, std.sys.Clock, Caller } fails { Broke } {
+    let params = field(message, "params")
+    let .Ok(id) = (try message.get("id")) else {
+        if method == "session/update" && params.get_view("update") is .Some(update) { hear_update(mut w, update) }
+        return
+    }
+    let answer = answer_for(mut w, method, params)
+    let (key, value) = match answer {
+        .Ok(result) => ("result", result.clone())
+        .Err(e) => ("error", obj([("code", std.json.Value.from_i64(e.0)), ("message", js(e.1))]))
+    }
+    send(mut w, obj([("jsonrpc", js("2.0")), ("id", id.clone()), (key, value)]))?
+}
+
+/// Reads obey the fence. Everything else an agent can ask for is refused.
+priv fn answer_for(mut w: Wire, method: str, params: std.json.Value) -> Result<std.json.Value, (i64, str)> needs { std.sys.Fs, Caller } {
+    let unknown: (i64, str) = (-32601, "Method not found")
+    if w.fence.is_none() { return .Err(unknown) }
+    if method == "session/request_permission" {
+        let tool = "a tool"
+        if params.get_view("toolCall") is .Some(c) { tool = str_at(c, "title") ?? str_at(c, "toolCallId") ?? tool }
+        did(mut w, .Permission { tool, verdict: .Deny { why: NO_PERMISSION } })
+        return .Ok(obj([("outcome", rejection(params))]))
+    }
+    if method == "fs/write_text_file" {
+        did(mut w, .Write { path: str_at(params, "path") ?? "" })
+        return .Err(unknown)
+    }
+    if method != "fs/read_text_file" { return .Err(unknown) }
+    let path = str_at(params, "path") ?? ""
+    let text = match w.fence { .Some(fence) => try fence.read(path), .None => return .Err(unknown) }
+    match text {
+        .Ok(text) => {
+            did(mut w, .Read { path, verdict: .Allow })
+            .Ok(obj([("content", js(some_lines(text, count_at(params, "line"), count_at(params, "limit"))))]))
+        }
+        .Err(sigil.Refused { why }) => {
+            did(mut w, .Read { path, verdict: .Deny { why: why.clone() } })
+            .Err((-32001, "Sigil denied the read: ${why}"))
+        }
+    }
+}
+
+/// The agent's own "reject once" choice, or a cancelled request when it offers none.
+priv fn rejection(params: std.json.Value) -> std.json.Value {
+    if params.get_view("options") is .Some(list) {
+        for i in 0..list_len(list) {
+            let .Some(o) = list.at_view(i) else { continue }
+            if (str_at(o, "kind") ?? "") == "reject_once" && str_at(o, "optionId") is .Some(id) {
+                return obj([("outcome", js("selected")), ("optionId", js(id))])
+            }
+        }
+    }
+    obj([("outcome", js("cancelled"))])
+}
+
+priv fn count_at(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(n) { n.as_u64() } else { .None } }
+
+/// `line` counts from one, as ACP defines it.
+priv fn some_lines(text: str, line: Option<u64>, limit: Option<u64>) -> str {
+    if line.is_none() && limit.is_none() { return text.clone() }
+    let first = (line ?? 1).saturating_sub(1)
+    let last = first.saturating_add(limit ?? std.u64.MAX)
+    let from: u64 = if first == 0 { 0 } else { text.len() }
+    let to = text.len()
+    let n: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != '\n' { continue }
+        n += 1
+        if n == first { from = i + 1 }
+        if n == last { to = i + 1; break }
+    }
+    if last == 0 || from >= to { "" } else { text[from..to].clone() }
+}
+
+priv fn did(mut w: Wire, move a: Activity) needs { Caller } {
+    Caller.heard(.Did { activity: a.clone() })
+    w.said.activity.push(move a)
+}
+
+priv fn hear_update(mut w: Wire, update: std.json.Value) needs { Caller } {
+    let kind = str_at(update, "sessionUpdate") ?? ""
+    if !w.begun { return }
+    if kind == "agent_message_chunk" {
+        let .Some(content) = update.get_view("content") else { return }
+        if str_at(content, "text") is .Some(text) && (str_at(content, "type") ?? "") == "text" {
+            add_text(mut w.said, text)
+            Caller.heard(.Text { text: text.clone() })
+        }
+        return
+    }
+    if kind != "tool_call" && kind != "tool_call_update" { return }
+    let .Some(id) = str_at(update, "toolCallId") else { return }
+    let status = str_at(update, "status")
+    if status.is_none() && kind == "tool_call" { status = .Some("pending") }
+    if add_tool(mut w.said, id, str_at(update, "title"), status) { Caller.heard(.Did { activity: w.said.activity[w.said.activity.len() - 1].clone() }) }
+}

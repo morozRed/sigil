@@ -1,0 +1,47 @@
+/// Sigil's Agent Client Protocol client. It starts an agent from a settings profile, runs one
+/// read-only prompt turn, and saves the turn as an `agent_session` note.
+namespace sigil.acp
+
+@derive(Eq)
+pub enum AgentTrouble {
+    UnknownAgent { id: str, known: Vec<str> },
+    NoAgentChosen { known: Vec<str> },
+    /// The agent's command cannot run.
+    Command { agent: str, command: str, reason: str },
+    Secret { agent: str, name: str, reason: str },
+    Cwd { path: str, reason: str },
+    /// The agent ran and failed before a session started.
+    Agent { agent: str, reason: str },
+    /// The caller stopped the run before a session started. It says nothing about the agent.
+    Stopped { agent: str, reason: str },
+    Store { trouble: sigil.Trouble },
+}
+
+priv fn known_list(known: Vec<str>) -> str {
+    if known.is_empty() { "no agents are known" } else { "known agents: ${std.text.join(known, ", ")}" }
+}
+
+impl Show for AgentTrouble {
+    fn show(t: Self, mut s: str) {
+        match t {
+            .UnknownAgent { id, known } => s.push("no agent ${id}; ${known_list(known)}")
+            .NoAgentChosen { known } => s.push("name an agent with --agent; ${known_list(known)}")
+            .Command { agent, command, reason } => s.push("agent ${agent}: cannot run its command ${command}: ${reason}")
+            .Secret { agent, name, reason } => s.push("agent ${agent}: cannot read ${name}: ${reason}")
+            .Cwd { path, reason } => s.push("cwd ${path}: ${reason}")
+            .Agent { agent, reason } | .Stopped { agent, reason } => s.push("agent ${agent}: ${reason}")
+            .Store { trouble } => s.push("${trouble}")
+        }
+    }
+}
+
+/// The first line that says something. Enough of an error for one row of a list.
+priv fn first_line(text: str) -> str {
+    for line in text.lines() { if !line.trim().is_empty() { return line.trim() } }
+    ""
+}
+
+/// Folders Sigil only caches or logs in, so they need no sync.
+priv fn make_state_dir(dir: str) needs { std.sys.Fs } fails { AgentTrouble } {
+    sigil.make_dir(dir) catch { trouble => fail AgentTrouble.Store { trouble } }
+}
