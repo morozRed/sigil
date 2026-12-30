@@ -1,0 +1,219 @@
+/// What the panel looks like. Nothing is decided here.
+namespace sigil
+
+priv fn main_id() -> ui.Id { ui.key("stage").child("panel") }
+pub fn field_id() -> ui.Id { main_id().child("right").child("left").child("row").child("field") }
+/// The body of the tab, at its full height however little of it shows.
+pub fn body_id() -> ui.Id { main_id().child("below").child("inner").child("clip").child("body") }
+pub fn list_id() -> ui.Id { body_id().child("list") }
+
+pub fn Panel.row_h(p: Panel) -> f32 { p.tall.now(p.now) + FIELD_ROW - FIELD_LINE }
+
+/// The window's height now. The rows below shrink by what the field grows, so it stays put.
+pub fn Panel.height(p: Panel) -> f32 {
+    std.num.max(p.row_h(), FIELD_ROW + p.rows.now(p.now) * p.fold.now(p.now)).round()
+}
+
+/// Every pose has the same tree, so the field keeps its focus through the opening.
+pub fn draw(p: Panel, mut v: ui.View<Msg>) {
+    let pose = Pose.at(p.opening.place(p.now))
+    let side = (WIDTH - pose.width) / 2.0
+    let plate = v.style(plate_style(pose.plate))
+    let clip = v.style(ui.Style { clip_children: true })
+    // Right to left, a child wider than its box overflows on the left. The row stays still in the
+    // window while the two boxes cut it to the bar.
+    let clip_left = v.style(ui.Style { clip_children: true, direction: .RightToLeft })
+    let content = v.style(ui.Style { opacity: pose.plate * pose.field, direction: .LeftToRight })
+    let h = p.row_h()
+    let folded = p.fold.now(p.now)
+    v.stack("stage", ui.Box { h: .Fill }) { mut v =>
+        v.row("under", ui.Box { h: .Fill, pad: ui.Insets { left: side } }) { mut v =>
+            v.row("plate", ui.Box { w: .Fixed { pt: pose.width }, h: .Fill, style: plate }) { mut _v => }
+        }
+        v.col("panel", ui.Box { h: .Fill }) { mut v =>
+            v.row("right", ui.Box { w: .Fixed { pt: WIDTH - side }, h: .Fixed { pt: h }, style: clip, pad: ui.Insets { left: side } }) { mut v =>
+                v.row("left", ui.Box { w: .Fixed { pt: WIDTH - side }, h: .Fixed { pt: h }, style: clip_left }) { mut v =>
+                    v.row("row", ui.Box {
+                        w: .Fixed { pt: WIDTH }, h: .Fixed { pt: h }, style: content
+                        pad: ui.Insets { left: FIELD_INSET, top: 12.0, right: FIELD_PAD }
+                    }) { mut v => draw_field_row(p, mut v) }
+                }
+            }
+            if h > FIELD_ROW + 0.5 { hairline(mut v, "lift") }
+            if folded > 0.0 {
+                v.col("below", ui.Box { h: .Fill, style: clip }) { mut v =>
+                    v.col("inner", ui.Box { h: .Fixed { pt: std.num.max<f32>(p.rows.now(p.now) - (h - FIELD_ROW), 0.0) } }) { mut v => draw_below(p, mut v) }
+                }
+            }
+        }
+        v.canvas("star", ui.Size { w: WIDTH, h: FIELD_ROW }) { mut c, _t => paint_star(pose.star, mut c) }
+    }
+    v.key(.Hotkey { id: HOTKEY }, ui.Mods {}, .Toggle)
+}
+
+pub fn hairline(mut v: ui.View<Msg>, key: str) {
+    let hair = v.style(ui.Style { bg: .Some(ink(HAIR)) })
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: hair })
+}
+
+priv fn draw_field_row(p: Panel, mut v: ui.View<Msg>) {
+    if p.chip() is .Some(words) {
+        let box_style = v.style(ui.Style { bg: .Some(ink(SEG_ON)), border: .Some(ui.Color.from_rgb(ORANGE, 0.45)), border_w: 1.0, radius: 7.0 })
+        let text = v.style(type_style(13.5, 0.0, INK, FACE_MEDIUM))
+        v.row("chip", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(9.0, 0.0), align: .Center, style: box_style }) { mut v => v.text_box("t", words, .Hug, .Hug, text) }
+        gap(mut v, "chip-gap", 10.0)
+    }
+    draw_field(p, mut v)
+    gap(mut v, "tail-gap", FIELD_GAP)
+    v.row("tail", ui.Box { w: .Hug, h: .Fixed { pt: FIELD_LINE }, gap: 12.0, align: .Center }) { mut v => draw_tail(p, mut v) }
+}
+
+/// The field: its lines, the selection under them and the caret over them. All of it was worked
+/// out when the text changed.
+priv fn draw_field(p: Panel, mut v: ui.View<Msg>) {
+    let e = p.active()
+    let clip = v.style(ui.Style { clip_children: true })
+    let text = v.style(ui.Style { font: ui.Font { letter_spacing: -0.17, ..ui.Font.sized(17.0, FACE_TEXT) }, color: .Some(ink(INK)), skip_text_measure: true })
+    let faint = v.style(type_style(17.0, 0.0, INK_3))
+    let mark = v.style(ui.Style { bg: .Some(white(0.2)) })
+    let line = v.style(ui.Style { bg: .Some(ink(ORANGE)), radius: 1.0 })
+    let shown = e.shown()
+    let last = std.num.min(e.top + EDIT_ROWS + 1, e.lines.len())
+    v.stack("field", ui.Box { h: .Fixed { pt: p.tall.now(p.now) }, style: clip }) { mut v =>
+        for m in e.marks {
+            if m.line < e.top || m.line >= last { continue }
+            v.row_at("mark", m.line, ui.Box { pad: ui.Insets { left: m.left, top: (m.line - e.top).to_f32() * FIELD_LINE + 1.0 } }) { mut v =>
+                v.rect("m", ui.Box { w: .Fixed { pt: m.right - m.left }, h: .Fixed { pt: FIELD_LINE - 2.0 }, style: mark })
+            }
+        }
+        if shown.is_empty() { v.text_box("ask", p.asks(), .Fill, .Fixed { pt: FIELD_LINE }, faint) }
+        v.col("lines", ui.Box {}) { mut v =>
+            for i in e.top..last { v.text_box("line-${i}", shown[e.lines[i].lo..e.lines[i].hi], .Fixed { pt: p.field_w + 40.0 }, .Fixed { pt: FIELD_LINE }, text) }
+        }
+        if p.caret() {
+            v.row("caret", ui.Box { pad: ui.Insets { left: std.num.max<f32>(e.caret_x - 1.0, 0.0), top: (e.caret_line - e.top).to_f32() * FIELD_LINE + 2.0 } }) { mut v =>
+                v.rect("c", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 20.0 }, style: line })
+            }
+        }
+    }
+    v.on_input { move ev => hear(move ev, p.pressing) }
+    v.describe_label(p.chip() ?? "Capture a thought")
+}
+
+/// What the field makes of the keyboard and the mouse.
+priv fn hear(move ev: ui.InputEvent, pressing: bool) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Key { key, .. } => .Send(.Key { press: Press { key, mods: ev.mods } })
+        .Text { text } => .Send(.Text { text: text.clone() })
+        .Composing { text, caret } => .Send(.Composing { text: text.clone(), caret })
+        .Mods => .Send(.Mods { mods: ev.mods })
+        .Down { button, clicks } => if button == .Left { .Send(.Point { x: ev.x, y: ev.y, clicks, extend: ev.mods.shift }) } else { .Pass }
+        .Move => if pressing { .Send(.Point { x: ev.x, y: ev.y, clicks: 1, extend: true }) } else { .Pass }
+        .Up { .. } | .Cancel => .Send(.Lift)
+        _ => .Pass
+    }
+}
+
+/// What the mode expects or why it was refused, else a toast, else what Enter will save.
+priv fn draw_tail(p: Panel, mut v: ui.View<Msg>) {
+    let plain = v.style(type_style(13.0, 0.0, INK_3))
+    let strong = v.style(type_style(13.0, 0.0, INK_2, FACE_MEDIUM))
+    let warn = v.style(type_style(13.0, 0.0, ORANGE))
+    let toast = v.style(type_style(12.5, 0.0, INK_2))
+    let (note, bad) = p.note()
+    if !note.is_empty() {
+        let at = 0u64
+        for (key, words) in key_parts(note) {
+            if key.is_empty() { v.text_box("note-${at}", words, .Hug, .Hug, if bad { warn } else { plain }) } else { key_hint(mut v, "note-${at}", key, words) }
+            at += 1
+        }
+        return
+    }
+    if p.toast is .Some(t) { v.text_box("toast", t.words, .Hug, .Hug, toast); return }
+    v.row("hint", ui.Box { w: .Hug, gap: 3.6 }) { mut v =>
+        v.text_box("save", if p.intent.is_some() { "↵ save as" } else { "↵ save" }, .Hug, .Hug, plain)
+        if p.intent is .Some(i) { v.text_box("intent", i.name(), .Hug, .Hug, strong) }
+    }
+}
+
+// Below the field.
+
+priv fn draw_below(p: Panel, mut v: ui.View<Msg>) {
+    draw_tabs(p, mut v)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("clip", ui.Box { h: .Fill, style: clip }) { mut v =>
+        v.col("body", ui.Box { min_h: 120.0, pad: ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 26.0 } }) { mut v => draw_body(p, mut v) }
+    }
+    hairline(mut v, "foot-line")
+    draw_foot(p, mut v)
+}
+
+priv fn draw_tabs(p: Panel, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { h: .Fixed { pt: TABS_ROW }, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 4.0, right: 16.0 } }) { mut v =>
+        for t in [Tab.Notes, .Agents, .Hooks] { draw_tab(p, mut v, t) }
+        v.space()
+        if p.tab != .Settings && p.mode != .Searching { draw_sides(p, mut v) }
+        draw_tab(p, mut v, .Settings)
+    }
+}
+
+priv fn draw_tab(p: Panel, mut v: ui.View<Msg>, t: Tab) {
+    let on = p.mode != .Searching && p.tab == t
+    let gear = t == .Settings
+    let rgb = if on { INK } else { INK_2 }
+    let plain = ui.Style { radius: 7.0, hover_bg: .Some(white(0.03)) }
+    // The gear has no word to say it is picked, so the picked gear is raised.
+    let style = v.style(if gear && on { raised(plain) } else { plain })
+    let words = v.style(type_style(15.0, 0.0, rgb, FACE_MEDIUM))
+    let number = v.style(type_style(12.0, 0.0, INK_3))
+    v.row("tab-${t.name()}", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        if gear { v.canvas("gear", ui.Size { w: 17.0, h: 17.0 }) { mut c, _t => paint_gear(mut c, rgb) } } else { v.text_box("name", t.name(), .Hug, .Hug, words) }
+        if p.numbers { v.text_box("number", "⌘${t.digit()}", .Hug, .Hug, number) }
+    }
+    v.on_click(.Show { tab: t })
+    v.describe_label(t.name())
+}
+
+/// Summary and List as two keys in a tray, the picked one raised.
+priv fn draw_sides(p: Panel, mut v: ui.View<Msg>) {
+    let tray = v.style(ui.Style { bg: .Some(ink(0x161616)), border: .Some(ink(0x2a2a2a)), border_w: 1.0, radius: 9.0 })
+    v.row("view", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(3.0, 3.0), style: tray }) { mut v =>
+        for s in [Side.Summary, .List] {
+            let on = p.side_shown() == s
+            let plain = ui.Style { radius: 6.0, hover_bg: .Some(white(0.04)) }
+            let style = v.style(if on { raised(plain) } else { plain })
+            let words = v.style(type_style(13.5, 0.0, if on { INK } else { INK_2 }, FACE_MEDIUM))
+            v.row(s.name(), ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v => v.text_box("t", s.name(), .Hug, .Hug, words) }
+            v.on_click(.Turn { side: s })
+        }
+    }
+}
+
+priv fn gear_pt(r: f32, turn: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(8.5, 8.5 - r).rotate(ui.canvas.Pt.new(8.5, 8.5), turn) }
+
+/// Eight teeth around a ring, stroked like the text beside it.
+priv fn paint_gear(mut c: ui.canvas.Ctx, rgb: u32) {
+    let pen = ui.canvas.StrokeStyle { width: 1.2, ink: ink(rgb), caps: ui.CAP_ROUND }
+    let mid = ui.canvas.Pt.new(8.5, 8.5)
+    let eighth = std.f32.PI / 4.0
+    for tooth in 0..8u64 {
+        let turn = tooth.to_f32() * eighth
+        c.arc(mid, 7.3, turn - std.f32.PI / 2.0 - 0.2, turn - std.f32.PI / 2.0 + 0.2, pen)
+        c.line(gear_pt(7.3, turn + 0.2), gear_pt(5.6, turn + 0.29), pen)
+        c.arc(mid, 5.6, turn - std.f32.PI / 2.0 + 0.29, turn - std.f32.PI / 2.0 + eighth - 0.29, pen)
+        c.line(gear_pt(5.6, turn + eighth - 0.29), gear_pt(7.3, turn + eighth - 0.2), pen)
+    }
+    c.arc(mid, 2.2, 0.0, 2.0 * std.f32.PI, pen)
+}
+
+priv fn draw_foot(p: Panel, mut v: ui.View<Msg>) {
+    let words = v.style(type_style(12.5, 0.0, INK_3))
+    v.row("foot", ui.Box { h: .Fixed { pt: FOOT_ROW - 1.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, right: 16.0 } }) { mut v =>
+        v.text_box("status", p.status(), .Fill, .Fixed { pt: 16.0 }, words)
+        for (glyphs, does, press) in p.foot_keys() {
+            if press is .Some(k) { key_button(mut v, glyphs, does, k) } else {
+                v.row("key-${does}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 2.0) }) { mut v => key_hint(mut v, "k", glyphs, does) }
+            }
+        }
+    }
+}

@@ -1,0 +1,61 @@
+namespace sigil
+
+test "keys, typed text, composed text and clicks in the window reach the field" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = Panel.new(.None)?
+        p.step(.Toggle)
+        let w = ui.Scene.open<Msg>(256, WIDTH, FIELD_ROW)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut p, .Key { key: .Tab }, draw, by_step)
+        assert w.focused() == field_id()
+        w.input_with(mut p, .Commit { text: "hello" }, draw, by_step)
+        w.input_with(mut p, .Key { key: .Space }, draw, by_step)
+        assert p.edit.text == "hello " && p.opening.going == .Rest
+        w.invalidate()
+        let _ = w.step_with(p, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut p, .Down { x: FIELD_INSET + 9.0, y: 20.0 }, draw, by_step)
+        w.input_with(mut p, .Up { x: FIELD_INSET + 9.0, y: 20.0 }, draw, by_step)
+        assert p.edit.caret == 1 && !p.pressing && w.focused() == field_id()
+        w.input_with(mut p, .Key { key: .Enter }, draw, by_step)
+        assert p.edit.text == "" && p.toast.is_some()
+        w.input_with(mut p, .Key { key: .Escape }, draw, by_step)
+        assert p.folding()
+    }
+}
+
+priv fn by_step(mut p: Panel, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Random, ui.WindowHost } {
+    p.step(move m)
+    move c
+}
+
+test "the threads save a draft and a note, in order, and answer each job" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let home = std.path.join(std.sys.temp_dir(), "sigil-test-${NoteId.generate()?}")
+        defer remove_tree(home)
+        let paths = Paths.new(home, .None)
+        paths.ensure()?
+        let lanes = Lanes.open(paths)
+        defer lanes.close()
+        let d = Draft.new("one line")?
+        d.revision = 1
+        lanes.send(.SaveDraft { draft: d.clone() }, .Write)
+        lanes.send(.Commit { draft: d.clone() }, .Write)
+        let got: Vec<Done> = []
+        let tries = 0u64
+        while got.len() < 2 && tries < 2000 {
+            if lanes.take() is .Some(x) { got.push(move x) } else { std.sys.Clock.sleep(std.time.millis(1)) }
+            tries += 1
+        }
+        assert lanes.waiting == 0 && got[0] is .DraftSaved { .. }
+        assert got[1] is .Committed { path } && read_note(path)?.parsed is .Note { note } && note.body.trim() == "one line"
+        assert load_draft(paths)? is .None
+    }
+}
+
+/// Removes a folder a test made in the system's temporary folder.
+pub fn remove_tree(home: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/rm")
+    for a in ["-rf", home.clone()] { std.sys.arg(mut cmd, a) }
+    let _: Result<(), std.sys.IoError> = try { let _ = std.sys.Process.run_status(cmd)? }
+}

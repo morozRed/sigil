@@ -1,0 +1,22 @@
+/// One number on its way to another, such as a height that grows.
+namespace sigil
+
+@derive(Copy)
+pub struct Slide { priv from: f32 = 0.0, pub to: f32 = 0.0, priv since: u64 = 0, priv ms: u64 = 0 }
+
+pub fn Slide.at_rest(at: f32) -> Slide { Slide { from: at, to: at } }
+
+pub fn Slide.now(s: Slide, now: u64) -> f32 {
+    if !s.moving(now) { return s.to }
+    let t = ((now - s.since).to_f64() / (s.ms * 1_000_000).to_f64()).to_f32()
+    s.from + (s.to - s.from) * motion.ease_at(.Bezier { x1: 0.16, y1: 1.0, x2: 0.3, y2: 1.0 }, t)
+}
+
+pub fn Slide.moving(s: Slide, now: u64) -> bool { s.ms > 0 && now >= s.since && now - s.since < s.ms * 1_000_000 }
+
+/// Heads for `to` from wherever it is, or jumps there when `ms` is 0. The same goal again changes nothing.
+pub fn Slide.go(mut s: Slide, to: f32, now: u64, ms: u64) {
+    if ms == 0 { s = Slide.at_rest(to); return }
+    if (to - s.to).abs() < 0.01 { return }
+    s = Slide { from: s.now(now), to, since: now, ms }
+}

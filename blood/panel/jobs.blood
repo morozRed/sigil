@@ -1,0 +1,90 @@
+/// Work that must not hold up a frame: every disk write, every read of the notes and every process.
+/// Each lane is one thread that takes its jobs in order. A slow job gets a thread of its own.
+namespace sigil
+
+pub struct NoteRow {
+    pub path: str
+    pub id: Option<NoteId> = .None
+    pub time: str = ""
+    pub text: str = ""
+    /// The day this row is the first of, where the list goes on to an earlier day.
+    pub heading: Option<str> = .None
+}
+
+/// The first line with text on it.
+pub fn NoteRow.line(r: NoteRow) -> str {
+    for l in r.text.split("\n") { if !l.trim().is_empty() { return l.trim().clone() } }
+    ""
+}
+
+pub enum ConfigEdit {
+    Values { set: Vec<(Setting, Option<str>)> }
+    AddAgent { agent: Agent }
+    RemoveAgent { id: str }
+    AgentPolicy { id: str, policy: Policy }
+}
+
+pub enum Job {
+    SaveDraft { draft: Draft }
+    Commit { draft: Draft }
+    ClearDraft { draft: Draft }
+    SaveNote { path: str, body: str }
+    TrashNote { path: str }
+    Restore { from: str, to: str, tag: str }
+    ReadNote { path: str }
+}
+
+/// What came of a job.
+pub enum Done {
+    DraftSaved { id: NoteId, revision: u64 }
+    DraftFailed { id: NoteId, revision: u64, why: str }
+    Committed { path: str }
+    CommitFailed { draft: Draft, why: str }
+    NoteSaved { path: str }
+    NoteFailed { path: str, body: str, why: str }
+    Trashed { from: str, to: str }
+    Restored { path: str }
+    TrashFailed { path: str, why: str }
+    NoteRead { path: str, body: str }
+    /// The note is no text the field can edit, so the default app opens it.
+    NoteForeign { path: str }
+    NoteGone { path: str, why: str }
+    Nothing
+}
+
+/// Runs one job on the thread it was given to.
+pub fn run_job(p: Paths, move job: Job) -> Done needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match move job {
+        .SaveDraft { draft } => {
+            let done: Result<(), Trouble> = try { save_draft(p, draft)? }
+            match done { .Ok(_) => .DraftSaved { id: draft.id, revision: draft.revision }, .Err(e) => .DraftFailed { id: draft.id, revision: draft.revision, why: "${e}" } }
+        }
+        .Commit { draft } => {
+            let done: Result<Saved, Trouble> = try { commit_draft(p, draft)? }
+            match done { .Ok(s) => .Committed { path: s.path.clone() }, .Err(e) => .CommitFailed { draft: move draft, why: "${e}" } }
+        }
+        .ClearDraft { draft } => {
+            let done: Result<(), Trouble> = try { clear_draft(p, draft)? }
+            match done { .Ok(_) => .Nothing, .Err(e) => .DraftFailed { id: draft.id, revision: draft.revision, why: "${e}" } }
+        }
+        .SaveNote { path, body } => {
+            let done: Result<(), Trouble> = try { edit_body(path, body, std.sys.Clock.wall())? }
+            match done { .Ok(_) => .NoteSaved { path }, .Err(e) => .NoteFailed { path, body, why: "${e}" } }
+        }
+        .Restore { from, to, tag } => {
+            let done: Result<(), Trouble> = try { restore_note(p, from, to, tag)? }
+            match done { .Ok(_) => .Restored { path: to }, .Err(e) => .TrashFailed { path: to, why: "${e}" } }
+        }
+        .ReadNote { path } => {
+            let got: Result<Found, Trouble> = try { read_note(path)? }
+            match got {
+                .Ok(f) => match f.parsed {
+                    .Note { note } if note.kind != .AgentSession => .NoteRead { path, body: note.body.clone() }
+                    _ => .NoteForeign { path }
+                }
+                .Err(e) => .NoteGone { path, why: "${e}" }
+            }
+        }
+        .TrashNote { path } => .TrashFailed { path, why: "not ported" }
+    }
+}

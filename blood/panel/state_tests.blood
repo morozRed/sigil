@@ -1,0 +1,241 @@
+namespace sigil
+
+priv const SEC: u64 = 1_000_000_000
+priv const CMD: ui.Mods = ui.Mods { cmd: true }
+
+/// A settled panel that has the keyboard, holding `text`.
+priv fn open_with(text: str) -> Panel needs { std.sys.Clock, std.sys.Random, ui.WindowHost } fails { Trouble } {
+    let p = Panel.new(.None)?
+    p.now = SEC
+    p.step(.Toggle)
+    p.keys = true
+    if !text.is_empty() { p.step(.Text { text: text.clone() }) }
+    p.out.clear()
+    p
+}
+
+priv fn hit(mut p: Panel, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Clock, std.sys.Random, ui.WindowHost } { p.step(.Key { press: Press { key, mods } }) }
+
+/// The one job the panel asked for last.
+priv fn last_job(mut p: Panel) -> Option<Job> {
+    let got: Option<Job> = .None
+    for d in move std.mem.take(mut p.out) { if move d is .Work { job } { got = .Some(move job) } }
+    got
+}
+
+test "Enter saves the line, clears the field and starts the next draft in the same app" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("want to fix the router")?
+        p.draft.context = .Some(Context { app: "Safari", bundle_id: "com.apple.Safari" })
+        p.context = p.draft.context.clone()
+        let first = p.draft.id.clone()
+        hit(mut p, .Enter)
+        assert p.edit.text == "" && p.shown() && p.draft.id != first && p.draft.context == p.context
+        assert p.toast is .Some(t) && t.words == SAVED
+        assert last_job(mut p) is .Some(.Commit { draft }) && draft.id == first && draft.text == "want to fix the router" && draft.intent == Option.Some(Intent.Todo)
+        hit(mut p, .Enter)
+        assert last_job(mut p) is .None
+    }
+}
+
+test "a draft is saved 100 ms after the last key, and text of only spaces ends it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("one")?
+        assert p.due() == Option.Some(SEC + 100_000_000)
+        p.step(.Due)
+        assert last_job(mut p) is .None
+        p.now += 100_000_000
+        p.step(.Due)
+        assert last_job(mut p) is .Some(.SaveDraft { draft }) && draft.text == "one" && draft.revision == 1
+        assert p.draft_save == .Writing
+        p.step(.Did { done: .DraftSaved { id: p.draft.id.clone(), revision: 1 } })
+        assert p.draft_save == .Clean
+        let old = p.draft.id.clone()
+        for _ in 0..3 { hit(mut p, .Backspace) }
+        assert last_job(mut p) is .Some(.ClearDraft { draft: gone }) && gone.id == old
+        assert p.draft.id != old && p.draft_save == .Clean
+    }
+}
+
+test "Esc hands over an unsaved draft before the panel closes, and the text is there next time" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("half a thought")?
+        hit(mut p, .Escape)
+        assert last_job(mut p) is .Some(.SaveDraft { draft }) && draft.text == "half a thought"
+        assert p.folding()
+        // A key on the way out ends the close, so the panel stops taking keys at once.
+        hit(mut p, .Char { ch: 'x' })
+        assert !p.visible() && p.edit.text == "half a thought"
+        p.step(.Toggle)
+        assert p.shown() && p.edit.text == "half a thought" && p.edit.caret == p.edit.text.len()
+    }
+}
+
+test "a commit that failed puts its text back, but never over the next line" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("one")?
+        let d = p.draft.clone()
+        hit(mut p, .Enter)
+        p.step(.Did { done: .CommitFailed { draft: d.clone(), why: "disk full" } })
+        assert p.edit.text == "one" && p.draft.id == d.id && p.toast.is_none() && !p.problem.is_empty()
+        let q = open_with("one")?
+        hit(mut q, .Enter)
+        q.step(.Text { text: "two" })
+        q.step(.Did { done: .CommitFailed { draft: d, why: "disk full" } })
+        assert q.edit.text == "two"
+    }
+}
+
+test "the toast goes after its time" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("one")?
+        hit(mut p, .Enter)
+        p.now += 1_050_000_000 - 1
+        p.step(.Due)
+        assert p.toast.is_some()
+        p.now += 1
+        p.step(.Due)
+        assert p.toast.is_none() && p.due().is_none()
+    }
+}
+
+test "editing a note leaves the capture text alone, and only Esc or Enter leaves the edit" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("capture")?
+        let before = p.draft.clone()
+        p.step(.Did { done: .NoteRead { path: "/n/a.md", body: "the note\n" } })
+        assert p.active().text == "the note" && p.chip() == Option.Some("Note")
+        p.step(.Text { text: "!" })
+        assert p.holds() && !p.problem.is_empty()
+        hit(mut p, .Enter)
+        assert last_job(mut p) is .Some(.SaveNote { path, body }) && path == "/n/a.md" && body == "the note!"
+        assert p.mode == .Capture && p.edit.text == "capture" && p.draft.id == before.id && p.draft.text == before.text
+        p.step(.Did { done: .NoteRead { path: "/n/a.md", body: "the note" } })
+        hit(mut p, .Escape)
+        assert p.mode == .Capture && p.shown()
+        p.step(.Did { done: .NoteRead { path: "/n/a.md", body: "x" } })
+        hit(mut p, .Backspace)
+        hit(mut p, .Enter)
+        assert last_job(mut p) is .None && p.mode is .Editing { .. }
+    }
+}
+
+test "Command-Z puts a removed note back for five seconds, while nothing is typed" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("")?
+        p.step(.Did { done: .Trashed { from: "/n/a.md", to: "/t/a.md" } })
+        hit(mut p, .Char { ch: 'z' }, CMD)
+        assert last_job(mut p) is .Some(.Restore { from, to, .. }) && from == "/t/a.md" && to == "/n/a.md"
+        p.step(.Did { done: .Trashed { from: "/n/a.md", to: "/t/a.md" } })
+        p.now += 5 * SEC
+        p.step(.Due)
+        hit(mut p, .Char { ch: 'z' }, CMD)
+        assert last_job(mut p) is .None
+    }
+}
+
+test "the field grows a line at a time up to five, and a paste into a setting stays on one" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("one")?
+        assert p.opening.going == .Rest && p.tall.to == FIELD_LINE
+        hit(mut p, .Enter, ui.Mods { shift: true })
+        assert p.edit.text == "one\n" && p.tall.to == 2.0 * FIELD_LINE && p.tall.moving(p.now)
+        for _ in 0..9 { hit(mut p, .Enter, ui.Mods { shift: true }) }
+        assert p.tall.to == 5.0 * FIELD_LINE && p.edit.caret_line - p.edit.top == 4
+        p.start_edit(.AddAgent, "")
+        p.step(.Pasted { text: "npx\nagent" })
+        assert p.value.text == "npx agent" && p.tall.to == FIELD_LINE && !p.tall.moving(p.now)
+    }
+}
+
+test "the opening waits before the rows unfold, and the first key lands everything" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = Panel.new(.None)?
+        p.now = SEC
+        p.step(.Toggle)
+        assert p.fold.to == 0.0 && p.moving()
+        p.now += 1_092_000_000
+        p.step(.Due)
+        assert p.fold.to == 1.0 && p.fold.moving(p.now)
+        let q = Panel.new(.None)?
+        q.now = SEC
+        q.step(.Toggle)
+        q.step(.Text { text: "x" })
+        assert q.opening.going == .Rest && q.fold.now(q.now) == 1.0 && q.edit.text == "x" && !q.moving()
+    }
+}
+
+test "the rows fold before the bar rolls back, and a summon on the way out opens it again" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("x")?
+        hit(mut p, .Escape)
+        p.opening = Opening { going: .Rest }
+        p.fold = Slide.at_rest(1.0)
+        hit(mut p, .Escape)
+        assert p.folding() && p.fold.moving(p.now)
+        p.now += SEC
+        p.step(.Frame)
+        assert p.opening.going == .Close
+        p.step(.Toggle)
+        assert p.opening.going == .Open
+    }
+}
+
+test "the caret blinks when settled, a key makes it solid, and it rests after a minute" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("x")?
+        assert p.blinks() && p.caret()
+        p.step(.Blink)
+        assert !p.caret()
+        let touches = p.touches
+        hit(mut p, .Left)
+        assert p.caret() && p.touches != touches
+        for _ in 0..LAST_FLIP { p.step(.Blink) }
+        assert p.caret() && !p.blinks()
+        p.touches = 0
+        p.flips = 0
+        hit(mut p, .Char { ch: 'a' }, CMD)
+        assert !p.blinks()
+    }
+}
+
+test "holding Command alone for a moment shows the tab numbers" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let p = open_with("")?
+        p.step(.Mods { mods: CMD })
+        p.now += 250_000_000
+        p.step(.Due)
+        assert p.numbers
+        p.step(.Mods { mods: ui.Mods {} })
+        assert !p.numbers
+        p.step(.Mods { mods: CMD })
+        p.step(.Mods { mods: ui.Mods { cmd: true, shift: true } })
+        assert p.held_since.is_none()
+    }
+}
+
+test "a summon never repeats the last prompt, and evenings ask about tomorrow more" {
+    for last in 0..6u64 { for roll in 0..12u64 {
+        assert next_prompt(last, 9, roll) != last && next_prompt(last, 20, roll) != last
+    } }
+    let (day, evening) = (0u64, 0u64)
+    for roll in 0..40u64 {
+        if next_prompt(0, 9, roll) == 5 { day += 1 }
+        if next_prompt(0, 20, roll) == 5 { evening += 1 }
+    }
+    assert day == 8 && evening == 20
+}
+
+test "chords read as the config spells them, and a plain key is refused" {
+    assert read_chord("cmd+shift+space")? == Chord { code: 49, mods: ui.Mods { cmd: true, shift: true } }
+    assert read_chord("Alt + K")? == Chord { code: 40, mods: ui.Mods { opt: true } }
+    assert read_chord("f5")?.code == 96
+    for bad in ["space", "shift+a", "cmd+", "cmd+a+b", "cmd+what", ""] {
+        let got: Result<Chord, Refused> = try { read_chord(bad)? }
+        assert got.is_err()
+    }
+    assert chord_of(Press { key: .Space, mods: ui.Mods { cmd: true, shift: true } }) == Option.Some("cmd+shift+space")
+    assert chord_of(Press { key: .Char { ch: 'K' }, mods: ui.Mods { ctrl: true } }) == Option.Some("ctrl+k")
+    assert chord_of(Press { key: .Char { ch: 'k' } }) is .None
+    assert chord_of(Press { key: .F { n: 5 } }) == Option.Some("f5")
+}

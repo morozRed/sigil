@@ -1,19 +1,27 @@
 namespace sigil
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.Threads } {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "add" { return add(args[1]) }
         if args.len() == 1 && args[0] == "panel" { return panel() }
         // For design checks: one offscreen frame of the panel, holding TEXT, MS into the opening.
         if args.len() >= 2 && args.len() <= 4 && args[0] == "snap" {
-            let text = if args.len() > 2 { args[2] } else { "" }
+            let text = if args.len() > 2 { args[2].clone() } else { "" }
             let ms = if args.len() > 3 { args[3].parse_u64() ?? 0 } else { 10_000 }
-            return snap(args[1], text, ms)
+            return snap_text(args[1], text, ms)
         }
         std.sys.Stdio.eprintln("usage: sigil add TEXT | sigil panel")
         2
     }
+}
+
+priv fn snap_text(path: str, text: str, ms: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let made: Result<Panel, Trouble> = try { Panel.new(.None)? }
+    let .Ok(p) = move made else { return 1 }
+    p.edit = Edit.holding(text)
+    p.intent = infer(text)
+    if snap(path, mut p, ms) { 0 } else { std.sys.Stdio.eprintln("sigil: could not draw ${path}"); 1 }
 }
 
 priv fn add(text: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {

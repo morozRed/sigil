@@ -7,37 +7,39 @@ pub const CORNER: f32 = 14.0
 pub const FIELD_INSET: f32 = 54.0
 pub const FIELD_GAP: f32 = 16.0
 pub const FIELD_PAD: f32 = 20.0
+pub const FIELD_LINE: f32 = 24.0
+/// The field's width when nothing stands beside it.
+pub const FIELD_MAX: f32 = 630.0
 
-priv const PLATE: u32 = 0x1b1b1b
-priv const PLATE_EDGE: u32 = 0x3a3a3a
-priv const INK: u32 = 0xf2f2f2
-priv const INK_2: u32 = 0x8e8e8e
-priv const INK_3: u32 = 0x5f5f5f
-priv const ORANGE: u32 = 0xff6a1f
+pub const PLATE: u32 = 0x1b1b1b
+pub const PLATE_EDGE: u32 = 0x3a3a3a
+pub const HAIR: u32 = 0x2a2a2a
+pub const SEG: u32 = 0x242424
+pub const SEG_ON: u32 = 0x303030
+pub const INK: u32 = 0xf2f2f2
+pub const INK_2: u32 = 0x8e8e8e
+pub const INK_3: u32 = 0x5f5f5f
+pub const ORANGE: u32 = 0xff6a1f
 
-/// Inter Regular, with the design's `cv11` and `ss01` shapes. See `load_fonts`.
+pub const TABS_ROW: f32 = 46.0
+pub const FOOT_ROW: f32 = 44.0
+
+/// Inter Regular and Medium, with the design's `cv11` and `ss01` shapes. See `load_fonts`.
 pub const FACE_TEXT: u8 = 16
+pub const FACE_MEDIUM: u8 = 17
+/// Regular with digits of one width, for a column of times.
+pub const FACE_DIGITS: u8 = 18
 
 pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+pub fn white(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
+
+/// Text of one size and colour, with lines `lh` points apart.
+pub fn type_style(size: f32, lh: f32, rgb: u32, face: u8 = FACE_TEXT) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font { line_height: lh, trim_line_height: false, ..ui.Font.sized(size, face) } }
+}
 
 pub fn plate_style(opacity: f32) -> ui.Style {
     ui.Style { bg: .Some(ink(PLATE)), border: .Some(ink(PLATE_EDGE)), border_w: 1.0, radius: CORNER, opacity }
-}
-
-/// The capture field, with its caret drawn when `caret` is true: no box and no focus ring, only text and an orange caret.
-pub fn field_style(empty: bool, caret: bool) -> ui.Style {
-    let clear = Option<ui.Color>.Some(ui.Color.clear())
-    let font = ui.Font { letter_spacing: -0.17, ..ui.Font.sized(17.0, FACE_TEXT) }
-    ui.Style {
-        pad: ui.Insets.zero(), bg: clear, hover_bg: clear, pressed_bg: clear
-        color: .Some(ink(if empty { INK_3 } else { INK })), caret_ink: .Some(if caret { ink(ORANGE) } else { ui.Color.clear() })
-        font, focus_for: ui.key("no-ring")
-    }
-}
-
-pub fn hint_style() -> ui.Style { ui.Style { color: .Some(ink(INK_3)), font: ui.Font.sized(13.0, FACE_TEXT) } }
-pub fn toast_style(warn: bool) -> ui.Style {
-    ui.Style { color: .Some(ink(if warn { ORANGE } else { INK_2 })), font: ui.Font.sized(12.5, FACE_TEXT) }
 }
 
 pub const STAR: f32 = 28.0

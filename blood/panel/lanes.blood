@@ -1,0 +1,77 @@
+/// The threads that do the panel's work.
+namespace sigil
+
+pub enum Lane { Write, Read, Settings, Own }
+
+/// What one thread owns: its jobs, and where the answers go.
+priv linear struct Desk { jobs: std.sync.Channel<Job>, done: std.sync.Sink<Done>, paths: Paths }
+priv linear struct Errand { job: Job, done: std.sync.Sink<Done>, paths: Paths }
+
+/// Three threads that take their jobs in order, so a slow read never delays a save. A job that can
+/// take many seconds gets a thread of its own.
+pub linear struct Lanes {
+    priv write: std.sync.Sink<Job>
+    priv read: std.sync.Sink<Job>
+    priv settings: std.sync.Sink<Job>
+    priv done: std.sync.Channel<Done>
+    priv threads: Vec<std.sys.Thread<()>>
+    priv paths: Paths
+    /// Jobs not answered yet. While there are any, the panel looks for answers.
+    pub waiting: u64
+}
+
+priv fn serve(move d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let Desk { jobs, done, paths } = move d
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        let _ = done.send(run_job(paths, move job))
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Sink.release(move done)
+}
+
+priv fn start(paths: Paths, done: std.sync.Channel<Done>, mut threads: Vec<std.sys.Thread<()>>) -> std.sync.Sink<Job> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let sink = jobs.sink()
+    match move std.sys.Thread.spawn(Desk { jobs: move jobs, done: done.sink(), paths: paths.clone() }, { move d => serve(move d) }) {
+        .Ok(t) => threads.push_linear(move t)
+        .Err(e) => {
+            // The jobs run where they are sent from instead. See `Lanes.send`.
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Desk { jobs: j, done: d, .. } = move arg
+            std.sync.Channel.release(move j)
+            std.sync.Sink.release(move d)
+        }
+    }
+    move sink
+}
+
+pub fn Lanes.open(paths: Paths) -> Lanes needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let done = std.sync.Channel.unbounded<Done>()
+    let threads: Vec<std.sys.Thread<()>> = Vec.new_linear()
+    let write = start(paths, done, mut threads)
+    let read = start(paths, done, mut threads)
+    let settings = start(paths, done, mut threads)
+    Lanes { write: move write, read: move read, settings: move settings, done: move done, threads: move threads, paths: paths.clone(), waiting: 0 }
+}
+
+pub fn Lanes.send(mut l: Lanes, move job: Job, lane: Lane) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    l.waiting += 1
+    let sent = match lane { .Write | .Own => l.write.send(move job), .Read => l.read.send(move job), .Settings => l.settings.send(move job) }
+    if move sent is .Err(.Closed { item } | .Full { item }) { let _ = l.done.send(run_job(l.paths, move item)) }
+}
+
+/// The next answer that has come in, if any.
+pub fn Lanes.take(mut l: Lanes) -> Option<Done> {
+    match move l.done.try_recv() { .Ok(d) => { l.waiting -= 1; .Some(move d) }, .Err(_) => .None }
+}
+
+/// Lets every job given so far finish, then ends the threads.
+pub fn Lanes.close(move l: Lanes) {
+    let Lanes { write, read, settings, done, threads, .. } = move l
+    std.sync.Sink.release(move write)
+    std.sync.Sink.release(move read)
+    std.sync.Sink.release(move settings)
+    Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    std.sync.Channel.release(move done)
+}

@@ -1,0 +1,88 @@
+/// What the panel says about the mode it is in: the chip, the placeholder, the note beside the
+/// field, the footer's words and its keys.
+namespace sigil
+
+pub fn Tab.name(t: Tab) -> str { match t { .Notes => "Notes", .Agents => "Agents", .Hooks => "Hooks", .Settings => "Settings" } }
+pub fn Tab.digit(t: Tab) -> u64 { match t { .Notes => 1, .Agents => 2, .Hooks => 3, .Settings => 4 } }
+pub fn Side.name(s: Side) -> str { match s { .Summary => "Summary", .List => "List" } }
+
+/// What the field edits, in front of it while a mode holds it. A confirmation needs the whole row.
+pub fn Panel.chip(p: Panel) -> Option<str> {
+    match p.mode {
+        .Capture | .Confirming { .. } | .HookConfirm { .. } => .None
+        .Editing { target } => .Some(match target {
+            .Value { setting } => setting.title()
+            .AddAgent => "Custom agent"
+            .HookField { title, .. } => title.clone()
+            .NewHook => "New hook"
+            .FollowUp { .. } => "Continue"
+            .Note { .. } => "Note"
+        })
+        .Choosing { setting } | .Recording { setting } => .Some(setting.title())
+        .Searching => .Some("Search")
+    }
+}
+
+/// What the empty field asks for.
+pub fn Panel.asks(p: Panel) -> str {
+    match p.mode {
+        .Capture => PROMPTS[p.prompt ?? 0].clone()
+        .Editing { target } => match target {
+            .AddAgent => "command [args…]"
+            .NewHook => "Title of the new hook"
+            .HookField { field, .. } => field_hint(field)
+            .FollowUp { .. } => "What changed?"
+            .Note { .. } => ""
+            .Value { setting } => match setting.kind() { .Path => "~/Documents/Sigil", .Minutes => "Minutes", .Seconds => "Seconds", _ => "" }
+        }
+        .Choosing { .. } => "Type to filter · ↑ ↓ to pick"
+        .Recording { .. } => "Press the new shortcut"
+        .Searching => "Words in a note"
+        .Confirming { .. } | .HookConfirm { .. } => ""
+    }
+}
+
+/// What a hook field expects, where the format isn't obvious.
+pub fn field_hint(field: str) -> str {
+    match field { "at" => "HH:MM", "weekdays" => "mon,wed or weekdays or daily", "missed" => "skip or 12h", _ => "" }
+}
+
+/// The note beside the field, and whether it is a refusal. Empty leaves the place to the hint.
+pub fn Panel.note(p: Panel) -> (str, bool) {
+    if !p.problem.is_empty() { return (p.problem.clone(), true) }
+    let words = match p.mode {
+        .Capture => ""
+        .Editing { target } => match target {
+            .HookField { field, .. } => if field_hint(field).is_empty() { "↵ set · esc cancel" } else { "${field_hint(field)} · ↵ set · esc cancel" }
+            .Value { .. } => "↵ set · esc cancel"
+            .AddAgent => "↵ add · esc cancel"
+            .NewHook => "↵ create · esc cancel"
+            .FollowUp { .. } | .Note { .. } => "↵ save · esc cancel"
+        }
+        .Choosing { .. } => if p.value.text.is_empty() { "↵ pick · esc cancel" } else { "↵ pick · esc clear" }
+        .HookConfirm { agent, .. } => "Sends your notes to ${agent} · space or ↵ confirm · esc cancel"
+        .Confirming { value, .. } => "Sends your notes to ${value} · ↵ confirm · esc cancel"
+        .Recording { .. } => "esc cancel"
+        .Searching => if p.toast.is_none() { "esc back" } else { "" }
+    }
+    (words, false)
+}
+
+pub fn Panel.side_shown(p: Panel) -> Side { if p.tab == .Settings { .List } else { p.side ?? .List } }
+
+/// The footer's words on the left.
+pub fn Panel.status(p: Panel) -> str {
+    if p.mode == .Searching { return "Searching all notes" }
+    if p.mode == .Capture && !p.edit.text.is_empty() { return "⇧↵ new line · ${SAVED}" }
+    SAVED
+}
+
+pub fn Panel.foot_keys(p: Panel) -> Vec<(str, str, Option<Press>)> {
+    let out: Vec<(str, str, Option<Press>)> = []
+    out.push(("⌘1–4", "switch", .None))
+    out.push(("esc", if p.mode == .Capture { "hide" } else { "back" }, .Some(Press { key: .Escape })))
+    out
+}
+
+priv fn draw_nothing(mut v: ui.View<Msg>) { quiet(mut v, "Nothing captured today yet.") }
+pub fn draw_body(p: Panel, mut v: ui.View<Msg>) { let _ = p.tab; draw_nothing(mut v) }

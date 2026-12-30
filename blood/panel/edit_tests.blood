@@ -1,0 +1,83 @@
+namespace sigil
+
+/// Lays `text` out ten characters wide.
+priv fn laid(text: str) -> Edit needs { ui.WindowHost } {
+    let e = Edit.holding(text)
+    e.lay_out(80.0, true, Ruler {})
+    e
+}
+priv fn shown_lines(e: Edit) -> Vec<str> { [e.text[l.lo..l.hi].clone() for l in e.lines] }
+priv const NONE: ui.Mods = ui.Mods {}
+
+test "lines break after spaces, at newlines and inside a word too long for one line" {
+    provide { ui.WindowHost } {
+        assert shown_lines(laid("")) == [""]
+        assert shown_lines(laid("one two three")) == ["one two ", "three"]
+        assert shown_lines(laid("one two th")) == ["one two th"]
+        assert shown_lines(laid("a\n\nb")) == ["a", "", "b"]
+        assert shown_lines(laid("ab abcdefghijklm")) == ["ab ", "abcdefghij", "klm"]
+        assert shown_lines(laid("end\n")) == ["end", ""]
+    }
+}
+
+test "typing joins one undo step, and an edit after it is its own" {
+    provide { ui.WindowHost } {
+        let e = Edit {}
+        for c in ["a", "b", "c"] { let _ = e.insert(c, true) }
+        let _ = e.key(.Backspace, NONE, Ruler {})
+        assert e.text == "ab"
+        assert e.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, Ruler {}) == .Changed && e.text == "abc"
+        assert e.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, Ruler {}) == .Changed && e.text == ""
+        assert e.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, Ruler {}) == .Changed && e.text == "abc"
+    }
+}
+
+test "up and down keep their column across a short line" {
+    provide { ui.WindowHost } {
+        let e = laid("abcdef\nx\nabcdef")
+        assert e.key(.Up, NONE, Ruler {}) == .Moved && e.caret == 8
+        assert e.key(.Up, NONE, Ruler {}) == .Moved && e.caret == 6
+        assert e.key(.Up, NONE, Ruler {}) == .Moved && e.caret == 0
+        assert e.key(.Down, ui.Mods { cmd: true }, Ruler {}) == .Moved && e.caret == e.text.len()
+    }
+}
+
+test "a selection is replaced, cut and let go, and never splits a character" {
+    provide { ui.WindowHost } {
+        let e = laid("héllo 👍🏽 you")
+        e.select_all()
+        assert e.key(.Left, NONE, Ruler {}) == .Moved && e.caret == 0 && e.anchor == 0
+        let _ = e.key(.Right, ui.Mods { opt: true, shift: true }, Ruler {})
+        assert e.selected() == "héllo"
+        assert e.key(.Char { ch: 'x' }, ui.Mods { cmd: true }, Ruler {}) == .Cut
+        let _ = e.cut()
+        let _ = e.key(.Right, NONE, Ruler {})
+        let _ = e.key(.Right, NONE, Ruler {})
+        let _ = e.key(.Backspace, NONE, Ruler {})
+        assert e.text == "  you"
+    }
+}
+
+test "a click lands between characters, and the view follows the caret past five lines" {
+    provide { ui.WindowHost } {
+        let e = laid("abc\nd\ne\nf\ng\nh\ni")
+        assert e.lines.len() == 7 && e.top == 2 && e.caret_line == 6
+        assert e.at_point(100.0, 0.0, 24.0, Ruler {}) == 7
+        assert e.key(.Up, ui.Mods { cmd: true }, Ruler {}) == .Moved
+        e.lay_out(80.0, true, Ruler {})
+        assert e.top == 0 && e.at_point(13.0, 5.0, 24.0, Ruler {}) == 2
+        e.press(1, 2, false)
+        assert e.selected() == "abc"
+    }
+}
+
+test "composing shows in place without entering the text" {
+    provide { ui.WindowHost } {
+        let e = laid("ab")
+        e.composing = "に"
+        e.lay_out(80.0, true, Ruler {})
+        assert e.text == "ab" && e.shown() == "abに" && e.caret_x == 24.0
+        let _ = e.insert("日", true)
+        assert e.text == "ab日" && e.composing.is_empty()
+    }
+}
